@@ -8,7 +8,29 @@ export interface ToolMeta {
   description: string;
   /** What the tool accepts, for the file picker. */
   accept: string;
+  /** What the user chooses, in words (for /llms.txt and the per-tool Markdown docs). */
+  input: string;
+  /**
+   * Settings a link can pre-fill, e.g. /split?mode=ranges&pages=1-3,4-6. Read once when the page
+   * opens (src/lib/params.ts) and documented in /llms.txt and /<tool>.md. Options only: never
+   * passwords, file names or anything personal.
+   */
+  params?: readonly ToolParam[];
 }
+
+export type ToolParam = { name: string; description: string } & (
+  | { kind: 'choice'; values: readonly string[] }
+  | { kind: 'list'; values: readonly string[] }
+  | { kind: 'int'; min: number; max: number }
+  | { kind: 'pages' }
+  | { kind: 'text'; max: number }
+);
+
+const PAGES_PARAM = {
+  name: 'pages',
+  kind: 'pages',
+  description: 'Page numbers and ranges, e.g. 1-3,7,10- (empty means every page)',
+} as const;
 
 export const TOOLS: readonly ToolMeta[] = [
   {
@@ -17,6 +39,7 @@ export const TOOLS: readonly ToolMeta[] = [
     tab: 'Merge',
     description: 'Combine several PDFs into one file, in the order you choose.',
     accept: 'application/pdf,.pdf',
+    input: 'Two or more PDF files',
   },
   {
     path: '/split',
@@ -24,6 +47,28 @@ export const TOOLS: readonly ToolMeta[] = [
     tab: 'Split',
     description: 'Extract pages or split a PDF into several files by ranges or every few pages.',
     accept: 'application/pdf,.pdf',
+    input: 'One PDF file',
+    params: [
+      {
+        name: 'mode',
+        kind: 'choice',
+        values: ['extract', 'ranges', 'every'],
+        description:
+          'extract: chosen pages into one PDF; ranges: one PDF per range; every: a new file every N pages',
+      },
+      {
+        ...PAGES_PARAM,
+        description:
+          'Pages to extract, or the ranges to split into (mode extract or ranges), e.g. 1-3,4-6',
+      },
+      {
+        name: 'every',
+        kind: 'int',
+        min: 1,
+        max: 10000,
+        description: 'Pages per file (mode every)',
+      },
+    ],
   },
   {
     path: '/organize',
@@ -31,6 +76,7 @@ export const TOOLS: readonly ToolMeta[] = [
     tab: 'Organize',
     description: 'Reorder, rotate and delete pages, with a thumbnail of every page.',
     accept: 'application/pdf,.pdf',
+    input: 'One PDF file',
   },
   {
     path: '/page-numbers',
@@ -38,6 +84,36 @@ export const TOOLS: readonly ToolMeta[] = [
     tab: 'Numbers',
     description: 'Add page numbers in the corner or centre you choose.',
     accept: 'application/pdf,.pdf',
+    input: 'One PDF file',
+    params: [
+      {
+        name: 'position',
+        kind: 'choice',
+        values: [
+          'bottom-center',
+          'bottom-right',
+          'bottom-left',
+          'top-center',
+          'top-right',
+          'top-left',
+        ],
+        description: 'Where the number goes',
+      },
+      {
+        name: 'format',
+        kind: 'choice',
+        values: ['{n}', 'Page {n}', '{n} of {total}', 'Page {n} of {total}'],
+        description: 'How the number reads ({n} is the page number, {total} the page count)',
+      },
+      {
+        name: 'start',
+        kind: 'int',
+        min: 0,
+        max: 100000,
+        description: 'Number on the first numbered page',
+      },
+      { ...PAGES_PARAM, description: 'Which pages get a number, e.g. 2- to skip a cover' },
+    ],
   },
   {
     path: '/watermark',
@@ -45,6 +121,24 @@ export const TOOLS: readonly ToolMeta[] = [
     tab: 'Watermark',
     description: 'Stamp text such as DRAFT or CONFIDENTIAL across your pages.',
     accept: 'application/pdf,.pdf',
+    input: 'One PDF file',
+    params: [
+      { name: 'text', kind: 'text', max: 60, description: 'The watermark text, e.g. DRAFT' },
+      {
+        name: 'color',
+        kind: 'choice',
+        values: ['gray', 'red', 'blue'],
+        description: 'Text colour',
+      },
+      { name: 'opacity', kind: 'int', min: 5, max: 100, description: 'Opacity in percent' },
+      {
+        name: 'angle',
+        kind: 'choice',
+        values: ['45', '-45', '0'],
+        description: 'Direction: 45 rising diagonal, -45 falling diagonal, 0 horizontal',
+      },
+      PAGES_PARAM,
+    ],
   },
   {
     path: '/compress',
@@ -52,6 +146,15 @@ export const TOOLS: readonly ToolMeta[] = [
     tab: 'Compress',
     description: 'Make a PDF smaller by re-encoding its images, with three quality levels.',
     accept: 'application/pdf,.pdf',
+    input: 'One PDF file',
+    params: [
+      {
+        name: 'level',
+        kind: 'choice',
+        values: ['high', 'balanced', 'smallest'],
+        description: 'high quality, balanced, or smallest file',
+      },
+    ],
   },
   {
     path: '/images-to-pdf',
@@ -59,6 +162,21 @@ export const TOOLS: readonly ToolMeta[] = [
     tab: 'Images to PDF',
     description: 'Turn JPG, PNG, HEIC (iPhone) and other images into one PDF.',
     accept: 'image/*,.heic,.heif,.avif',
+    input: 'One or more images: JPG, PNG, HEIC/HEIF (iPhone), AVIF, WebP, GIF or BMP',
+    params: [
+      {
+        name: 'size',
+        kind: 'choice',
+        values: ['fit', 'a4', 'letter'],
+        description: 'Page size: fit each image, A4, or US Letter',
+      },
+      {
+        name: 'margin',
+        kind: 'choice',
+        values: ['yes', 'no'],
+        description: 'White margin around each image (A4 and Letter)',
+      },
+    ],
   },
   {
     path: '/pdf-to-images',
@@ -66,6 +184,17 @@ export const TOOLS: readonly ToolMeta[] = [
     tab: 'PDF to images',
     description: 'Save each page of a PDF as a PNG or JPG image.',
     accept: 'application/pdf,.pdf',
+    input: 'One PDF file',
+    params: [
+      { name: 'format', kind: 'choice', values: ['png', 'jpeg'], description: 'Image format' },
+      {
+        name: 'dpi',
+        kind: 'choice',
+        values: ['72', '150', '300'],
+        description: 'Resolution: 72 screen, 150 standard, 300 print',
+      },
+      PAGES_PARAM,
+    ],
   },
   {
     path: '/fill-form',
@@ -73,6 +202,15 @@ export const TOOLS: readonly ToolMeta[] = [
     tab: 'Fill form',
     description: 'Fill in a PDF form and optionally flatten it so the answers cannot be changed.',
     accept: 'application/pdf,.pdf',
+    input: 'One PDF with form fields',
+    params: [
+      {
+        name: 'flatten',
+        kind: 'choice',
+        values: ['yes', 'no'],
+        description: 'Flatten so the answers can no longer be changed',
+      },
+    ],
   },
   {
     path: '/sign',
@@ -81,6 +219,7 @@ export const TOOLS: readonly ToolMeta[] = [
     description:
       'Draw, type or upload your signature and place it on the page (a visual signature).',
     accept: 'application/pdf,.pdf',
+    input: 'One PDF file, plus a signature you draw, type or upload',
   },
   {
     path: '/protect',
@@ -88,6 +227,7 @@ export const TOOLS: readonly ToolMeta[] = [
     tab: 'Protect',
     description: 'Add a password to a PDF with AES-256 encryption.',
     accept: 'application/pdf,.pdf',
+    input: 'One PDF file and a password you type (never pre-filled from a link)',
   },
   {
     path: '/unlock',
@@ -95,6 +235,7 @@ export const TOOLS: readonly ToolMeta[] = [
     tab: 'Unlock',
     description: 'Remove the password from a PDF you can open.',
     accept: 'application/pdf,.pdf',
+    input: 'One password-protected PDF and its password',
   },
   {
     path: '/ocr',
@@ -102,6 +243,16 @@ export const TOOLS: readonly ToolMeta[] = [
     tab: 'OCR',
     description: 'Recognise the text in a scanned PDF so you can search, select and copy it.',
     accept: 'application/pdf,.pdf',
+    input: 'One scanned PDF',
+    params: [
+      {
+        name: 'lang',
+        kind: 'list',
+        values: ['eng', 'deu', 'fra', 'spa'],
+        description:
+          'Languages in the document, comma-separated: eng English, deu German, fra French, spa Spanish',
+      },
+    ],
   },
 ];
 

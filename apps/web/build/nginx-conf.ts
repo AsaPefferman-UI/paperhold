@@ -12,9 +12,15 @@ console.info(`server {
   server_name _;
   root /usr/share/nginx/html;
   server_tokens off;
+  # Clean URLs as on Cloudflare Pages: /merge serves merge.html; /merge/ redirects to /merge.
+  rewrite ^/(.+)/$ /$1 permanent;
   location / {
 ${headers}
-    try_files $uri $uri/index.html =404;
+    try_files $uri $uri.html =404;
+  }
+  location ~ \\.md$ {
+${headers}
+    default_type "text/markdown; charset=utf-8";
   }
   location /assets/ {
 ${headers}

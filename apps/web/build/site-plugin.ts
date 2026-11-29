@@ -16,7 +16,7 @@ import { createRequire } from 'node:module';
 import { dirname, join, normalize, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Plugin } from 'vite';
-import { jsonLd, llmsTxt, staticBody } from './ai.ts';
+import { jsonLd, llmsFullTxt, llmsTxt, staticBody, toolMarkdown } from './ai.ts';
 import { securityHeaders } from '../security-headers.ts';
 import type { SiteConfig } from '../site.config.ts';
 import { PAGES, slugOf, TOOLS } from '../src/tools.ts';
@@ -67,6 +67,9 @@ export function headFor(site: SiteConfig, r: RouteMeta): string {
     `<meta property="og:image:height" content="630" />`,
     `<meta name="twitter:card" content="summary_large_image" />`,
     jsonLd(site, r),
+    ...(TOOLS.some((t) => t.path === r.path)
+      ? [`<link rel="alternate" type="text/markdown" href="${e(`${r.path}.md`)}" />`]
+      : []),
   ].join('\n    ');
 }
 
@@ -99,6 +102,9 @@ export function headersFile(site: SiteConfig): string {
     '  Content-Type: application/manifest+json',
     '/llms.txt',
     '  Content-Type: text/plain; charset=utf-8',
+    '/llms-full.txt',
+    '  Content-Type: text/plain; charset=utf-8',
+    ...TOOLS.flatMap((t) => [`${t.path}.md`, '  Content-Type: text/markdown; charset=utf-8']),
     '',
   ].join('\n');
 }
@@ -160,10 +166,18 @@ export function precacheList(outDir: string): string[] {
     .filter(
       (p) =>
         !p.endsWith('.map') &&
+        !p.endsWith('.md') &&
         !p.endsWith('.wasm') &&
         !/^\/(ocr|pdfjs)-/.test(p) &&
         !/^\/og\//.test(p) &&
-        !['/sw.js', '/_headers', '/robots.txt', '/sitemap.xml', '/llms.txt'].includes(p),
+        ![
+          '/sw.js',
+          '/_headers',
+          '/robots.txt',
+          '/sitemap.xml',
+          '/llms.txt',
+          '/llms-full.txt',
+        ].includes(p),
     )
     .sort();
 }
@@ -247,9 +261,17 @@ export function sitePlugin(site: SiteConfig): Plugin {
       server.middlewares.use((req, res, next) => {
         for (const [k, v] of Object.entries(headers)) res.setHeader(k, v);
         if (req.url === '/sw.js') res.setHeader('Cache-Control', 'no-cache');
-        // Clean URLs, as on the static host: /merge serves merge/index.html.
+        // Clean URLs, as on the static host: /merge serves merge.html.
         const [path = '/', query = ''] = (req.url ?? '/').split('?');
-        const page = path === '/' ? 'index.html' : `${path.replace(/^\/+|\/+$/g, '')}/index.html`;
+        // Like Cloudflare Pages, redirect file URLs to clean ones (/index.html to /, /merge.html
+        // to /merge), so tests meet the redirects the service worker must cope with.
+        if (req.method === 'GET' && /\.html$/.test(path)) {
+          const clean = path === '/index.html' ? '/' : path.replace(/\.html$/, '');
+          res.statusCode = 308;
+          res.setHeader('Location', `${clean}${query ? `?${query}` : ''}`);
+          return res.end();
+        }
+        const page = path === '/' ? 'index.html' : `${path.replace(/^\/+|\/+$/g, '')}.html`;
         if (req.method === 'GET' && !/\.[a-z0-9]+$/i.test(path) && existsSync(join(outDir, page))) {
           req.url = `/${page}${query ? `?${query}` : ''}`;
         }
@@ -268,12 +290,12 @@ export function sitePlugin(site: SiteConfig): Plugin {
     },
     closeBundle() {
       const index = readFileSync(join(outDir, 'index.html'), 'utf8');
+      // One `<route>.html` file per route: static hosts serve /merge from merge.html directly.
+      // merge/index.html would make Cloudflare Pages redirect /merge to /merge/.
       for (const r of routes(site)) {
         if (r.path === '/') continue;
-        const dir = join(outDir, r.path.slice(1));
-        mkdirSync(dir, { recursive: true });
         writeFileSync(
-          join(dir, 'index.html'),
+          join(outDir, `${r.path.slice(1)}.html`),
           index.replace(SEO_BLOCK, wrap(headFor(site, r))).replace(ROOT, root(staticBody(site, r))),
         );
       }
@@ -304,6 +326,9 @@ export function sitePlugin(site: SiteConfig): Plugin {
       );
       writeFileSync(join(outDir, 'manifest.webmanifest'), webManifest(site));
       writeFileSync(join(outDir, 'llms.txt'), llmsTxt(site));
+      writeFileSync(join(outDir, 'llms-full.txt'), llmsFullTxt(site));
+      for (const t of TOOLS)
+        writeFileSync(join(outDir, `${t.path.slice(1)}.md`), toolMarkdown(site, t));
       mkdirSync(join(outDir, OCR_BASE), { recursive: true });
       for (const a of ocrAssets()) cpSync(a.source, join(outDir, OCR_BASE, a.name));
       writeFileSync(

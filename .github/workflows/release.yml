@@ -54,7 +54,7 @@ jobs:
       - name: GitHub release with hashes
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" pdf-tools-site.tar.gz SHA256SUMS --verify-tag --generate-notes
+        run: gh release create "$GITHUB_REF_NAME" paperhold-site.tar.gz SHA256SUMS --verify-tag --generate-notes
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: site

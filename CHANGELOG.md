@@ -6,22 +6,6 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
-### Added
-
-- AI assistant and crawler readiness: every page's HTML now carries its text and links for
-  crawlers that do not run JavaScript (GPTBot, ClaudeBot, PerplexityBot and others), schema.org
-  `WebApplication` data, and a new `/llms.txt` describing every tool. `robots.txt` points to it.
-
-### Changed
-
-- Header navigation: three group tabs (Arrange, Convert, Sign & secure), each opening a menu of
-  its tools, replace the sideways-scrolling row of 13 tool tabs. Groups live in `tools.ts`,
-  shared with the home index.
-- Lighter manila band and ground, with a faint paper grain (an inline SVG noise tile, no
-  request). Focus rings on the band use the band's ink, which keeps 3:1 contrast in dark mode.
-- Landing hero screenshot regenerated with the new header, now `merge-tool.webp` (67 KB; the
-  grain made the PNG 323 KB).
-
 ## [1.0.0] - 2026-11-28
 
 First public release.
@@ -56,6 +40,9 @@ First public release.
   - Lighthouse gate in CI (performance >= 90, accessibility = 100 on every page).
   - Release workflow gated by a reviewed environment and a `main` check; Cloudflare Pages
     config, deploy runbook and launch checklist.
+- AI assistant and crawler readiness: every page's HTML now carries its text and links for
+  crawlers that do not run JavaScript (GPTBot, ClaudeBot, PerplexityBot and others), schema.org
+  `WebApplication` data, and a new `/llms.txt` describing every tool. `robots.txt` points to it.
 
 ### Changed
 
@@ -88,6 +75,13 @@ First public release.
 - New `docs/ARCHITECTURE.md` (maintainer guide: request flow, adding a tool, engine upgrades,
   testing layers) and `docs/README.md` (index of current vs historical docs). `SPEC.md` and
   `STANDARDS.md` marked historical. `docs/STATUS.md` and `docs/LAUNCH.md` brought up to date.
+- Header navigation: three group tabs (Arrange, Convert, Sign & secure), each opening a menu of
+  its tools, replace the sideways-scrolling row of 13 tool tabs. Groups live in `tools.ts`,
+  shared with the home index.
+- Lighter manila band and ground, with a faint paper grain (an inline SVG noise tile, no
+  request). Focus rings on the band use the band's ink, which keeps 3:1 contrast in dark mode.
+- Landing hero screenshot regenerated with the new header, now `merge-tool.webp` (67 KB; the
+  grain made the PNG 323 KB).
 
 [Unreleased]: https://github.com/AsaPefferman-UI/paperhold/compare/v1.0.0...HEAD
 [1.0.0]: https://github.com/AsaPefferman-UI/paperhold/releases/tag/v1.0.0

@@ -3,6 +3,7 @@ import { useState } from 'react';
 import { RunPanel } from '../components/RunPanel.tsx';
 import { SingleFile } from '../components/SingleFile.tsx';
 import { ToolPage } from '../components/ToolPage.tsx';
+import { urlParam } from '../lib/params.ts';
 import { isPdf, type PickedFile } from '../lib/files.ts';
 import { useOperation } from '../lib/useOperation.ts';
 import type { ToolMeta } from '../tools.ts';
@@ -18,7 +19,9 @@ const SLOW_BYTES = 50 * 1024 * 1024;
 
 export default function Compress({ tool }: { tool: ToolMeta }) {
   const [file, setFile] = useState<PickedFile | null>(null);
-  const [preset, setPreset] = useState<CompressPreset>('balanced');
+  const [preset, setPreset] = useState<CompressPreset>(
+    () => (urlParam(tool, 'level') as CompressPreset | undefined) ?? 'balanced',
+  );
   const { state, run, cancel, reset } = useOperation('compress');
 
   const go = () =>

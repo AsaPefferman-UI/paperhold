@@ -10,8 +10,30 @@ const VERSIONED_DIRS = __VERSIONED_DIRS__;
 const SHELL = `shell-${VERSION}`;
 const RUNTIME = 'runtime';
 
+// Browsers refuse a redirected response for a page navigation. Static hosts redirect file URLs
+// such as /index.html to /, so store a plain copy of the body instead.
+const unredirect = async (res) =>
+  res.redirected
+    ? new Response(await res.blob(), {
+        status: res.status,
+        statusText: res.statusText,
+        headers: res.headers,
+      })
+    : res;
+
 self.addEventListener('install', (event) => {
-  event.waitUntil(caches.open(SHELL).then((cache) => cache.addAll(PRECACHE)));
+  event.waitUntil(
+    (async () => {
+      const cache = await caches.open(SHELL);
+      await Promise.all(
+        PRECACHE.map(async (url) => {
+          const res = await fetch(url, { cache: 'reload' });
+          if (!res.ok) throw new Error(`Precache failed: ${url} ${res.status}`);
+          await cache.put(url, await unredirect(res));
+        }),
+      );
+    })(),
+  );
 });
 
 self.addEventListener('message', (event) => {
@@ -40,13 +62,13 @@ self.addEventListener('activate', (event) => {
 
 const routeKey = (pathname) => {
   const path = pathname.replace(/\/+$/, '') || '/';
-  return path === '/' ? '/index.html' : `${path}/index.html`;
+  return path === '/' ? '/index.html' : `${path}.html`;
 };
 
 async function navigate(request) {
   const shell = await caches.open(SHELL);
   const cached = await shell.match(routeKey(new URL(request.url).pathname), { ignoreVary: true });
-  if (cached) return cached;
+  if (cached) return unredirect(cached);
   try {
     return await fetch(request);
   } catch {

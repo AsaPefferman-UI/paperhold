@@ -34,9 +34,13 @@ describe('site config', () => {
         ...SITE_CONFIG,
         url: 'https://pdf-tools.example',
         repoUrl: 'https://github.com/OWNER/pdf-tools',
-        contact: { security: 'security@pdf-tools.example', conduct: 'conduct@pdf-tools.example' },
+        contact: {
+          security: 'security@pdf-tools.example',
+          conduct: 'conduct@pdf-tools.example',
+          feedback: 'feedback@pdf-tools.example',
+        },
       }),
-    ).toEqual(['url', 'repoUrl', 'contact.security', 'contact.conduct']);
+    ).toEqual(['url', 'repoUrl', 'contact.security', 'contact.conduct', 'contact.feedback']);
   });
 
   it('ships the real Paperhold config with no placeholders left', () => {

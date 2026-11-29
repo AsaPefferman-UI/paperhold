@@ -38,6 +38,22 @@ test('works offline after the first visit: load once, go offline, merge', async 
   await context.setOffline(false);
 });
 
+test('a returning visitor gets every page from the service worker, with no redirects', async ({
+  page,
+}) => {
+  // Regression: the host redirects /index.html and /merge.html to clean URLs. Cached redirected
+  // responses make browsers fail every navigation once the service worker is in control.
+  await page.goto('/');
+  await waitForServiceWorker(page);
+  for (const path of ['/', '/compress', '/privacy']) {
+    const res = await page.goto(path);
+    expect(res?.ok(), path).toBe(true);
+    await expect(page.getByRole('heading', { level: 1 }), path).toBeVisible();
+  }
+  const direct = await page.request.get('/merge', { maxRedirects: 0 });
+  expect(direct.status()).toBe(200);
+});
+
 test('a new version waits, and the update button is disabled while a task runs', async ({
   page,
   browserName,

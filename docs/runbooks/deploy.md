@@ -27,7 +27,14 @@ curl -s -o /dev/null -w '%{http_code}\n' https://<your-domain>/nope  # 404
 curl -s https://<your-domain>/sw.js | head -8                        # new VERSION string
 ```
 
-Then open the site, run Merge, and follow `/privacy` step 1 (Network tab: no uploads).
+Then open the site, run Merge, and follow `/privacy` step 1 (Network tab: no uploads). Click
+"It worked" and check the one `POST /api/vote` returns 204.
+
+**Feedback votes** need a D1 database bound in `wrangler.toml` (`VOTES`): create it once
+(dashboard, or `wrangler d1 create paperhold-votes`), run `migrations/0001_votes.sql` in its
+console, and put its id in `wrangler.toml`. The deploy token needs **D1: Edit** besides
+**Cloudflare Pages: Edit** if Cloudflare refuses the binding. Read the totals with the query in
+[ADR 0007](../adr/0007-feedback-votes.md).
 Optional: compare deployed files with the release's `SHA256SUMS`, and run
 `gh attestation verify paperhold-site.tar.gz --repo <owner>/<repo>`.
 

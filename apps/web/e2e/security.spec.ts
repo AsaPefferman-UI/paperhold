@@ -43,3 +43,22 @@ test.fail('the network guard fails a test that sends a file-sized body', async (
     fetch('/', { method: 'POST', body: 'x'.repeat(4096) }).catch(() => undefined),
   );
 });
+
+// Self-test: the vote exception is exact. A vote carrying anything extra still fails the test.
+test.fail(
+  'the network guard fails a vote that carries anything more than the vote',
+  async ({ page }) => {
+    await page.goto('/merge');
+    await page.evaluate(() =>
+      fetch('/api/vote', {
+        method: 'POST',
+        body: JSON.stringify({
+          tool: '/merge',
+          vote: 'up',
+          version: '1.0.0',
+          file: 'contract.pdf',
+        }),
+      }).catch(() => undefined),
+    );
+  },
+);

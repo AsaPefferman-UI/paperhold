@@ -20,6 +20,8 @@ export interface SiteConfig {
     security: string;
     /** Code of conduct reports. */
     conduct: string;
+    /** Bug reports and feedback from the thumbs-down button on tool pages. */
+    feedback: string;
   };
   analytics:
     | { provider: 'none' }
@@ -35,6 +37,7 @@ export const SITE_CONFIG: SiteConfig = {
   contact: {
     security: 'security@paperhold.app',
     conduct: 'conduct@paperhold.app',
+    feedback: 'feedback@paperhold.app',
   },
   // Analytics are OFF unless you opt in. To enable Cloudflare Web Analytics:
   //   analytics: { provider: 'cloudflare', token: '<beacon token>' },
@@ -75,5 +78,6 @@ export function placeholders(site: SiteConfig): string[] {
   if (/\/OWNER\//.test(site.repoUrl)) bad.push('repoUrl');
   if (/\.example\b/.test(site.contact.security)) bad.push('contact.security');
   if (/\.example\b/.test(site.contact.conduct)) bad.push('contact.conduct');
+  if (/\.example\b/.test(site.contact.feedback)) bad.push('contact.feedback');
   return bad;
 }

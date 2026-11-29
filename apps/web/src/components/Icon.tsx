@@ -13,6 +13,10 @@ const PATHS = {
   rotateLeft: 'M4 4v5h5M4.6 9A8 8 0 1 1 4 13',
   rotateRight: 'M20 4v5h-5M19.4 9A8 8 0 1 0 20 13',
   trash: 'M4 7h16M10 11v6m4-6v6M6 7l1 13h10l1-13M9 7V4h6v3',
+  thumbUp:
+    'M7 10v10M7 10H4v10h3m0-10 4-7a2 2 0 0 1 3 2l-1 5h5a2 2 0 0 1 2 2.3l-1.2 6A2 2 0 0 1 16.8 20H7',
+  thumbDown:
+    'M7 14V4M7 14H4V4h3m0 10 4 7a2 2 0 0 0 3-2l-1-5h5a2 2 0 0 0 2-2.3l-1.2-6A2 2 0 0 0 16.8 4H7',
   alert:
     'M12 8v5m0 3.5v.01M10.3 3.9 2.6 17.5A2 2 0 0 0 4.3 20.5h15.4a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z',
 } as const;

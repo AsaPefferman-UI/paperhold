@@ -4,6 +4,7 @@ import { FileDrop } from '../components/FileDrop.tsx';
 import { FileList } from '../components/FileList.tsx';
 import { RunPanel } from '../components/RunPanel.tsx';
 import { ToolPage } from '../components/ToolPage.tsx';
+import { urlParam } from '../lib/params.ts';
 import { isImage, pickFiles, type PickedFile } from '../lib/files.ts';
 import { useOperation } from '../lib/useOperation.ts';
 import type { ToolMeta } from '../tools.ts';
@@ -17,8 +18,10 @@ const SIZES: { value: PageSizeChoice; label: string }[] = [
 export default function ImagesToPdf({ tool }: { tool: ToolMeta }) {
   const [files, setFiles] = useState<PickedFile[]>([]);
   const [refused, setRefused] = useState<string[]>([]);
-  const [pageSize, setPageSize] = useState<PageSizeChoice>('fit');
-  const [margin, setMargin] = useState(true);
+  const [pageSize, setPageSize] = useState<PageSizeChoice>(
+    () => (urlParam(tool, 'size') as PageSizeChoice | undefined) ?? 'fit',
+  );
+  const [margin, setMargin] = useState(() => urlParam(tool, 'margin') !== 'no');
   const { state, run, cancel, reset } = useOperation('imagesToPdf');
 
   const add = (list: File[]) => {

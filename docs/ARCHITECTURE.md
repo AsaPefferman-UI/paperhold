@@ -36,7 +36,7 @@ browser tab
 | `packages/core` entry `@pdf-tools/core` | UI-safe exports only (types, errors, limits, ranges). | |
 | `packages/core` entry `@pdf-tools/core/run` | `runOp()` and every op. Imported **only** by workers, so PDF libraries never land in the page bundle. | |
 | `apps/web/src` | The React app: tool pages, components, worker pool, service worker client. | `@pdf-tools/core` (page), `@pdf-tools/core/run` (workers only) |
-| `apps/web/build` | Vite plugin that emits per-route HTML, `_headers`, sitemap, manifest, `sw.js`, and copies versioned engine data. | |
+| `apps/web/build` | Vite plugin that emits per-route HTML, `_headers`, sitemap, manifest, `sw.js`, and copies versioned engine data. `ai.ts` adds what AI assistants read: plain HTML inside `#root` for crawlers that do not run JavaScript, schema.org JSON-LD, and `/llms.txt`, all generated from `TOOLS`. | |
 | `apps/web/security-headers.ts` | The single source of truth for CSP and security headers (preview server, Cloudflare `_headers`, nginx config). | |
 | `apps/web/site.config.ts` | Name, URL, repo, contacts, analytics. The only file a fork edits to rebrand. | |
 

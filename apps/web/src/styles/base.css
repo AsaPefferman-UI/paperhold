@@ -16,7 +16,7 @@
     min-height: 100vh;
     display: flex;
     flex-direction: column;
-    background: var(--manila-ground);
+    background: var(--grain), var(--manila-ground);
     color: var(--ink);
     font-family: var(--font-ui);
     font-size: 1rem;

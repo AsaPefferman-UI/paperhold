@@ -11,6 +11,13 @@ All notable changes to this project are documented here. The format is based on
 - Product named **Paperhold** (paperhold.app): launch config, Cloudflare project, docs, icons and
   social images. Release artifact renamed to `paperhold-site.tar.gz`.
 - Tool routes moved to `apps/web/src/routes.tsx`, with a test that every tool has a route.
+- Header navigation: three group tabs (Arrange, Convert, Sign & secure), each opening a menu of
+  its tools, replace the sideways-scrolling row of 13 tool tabs. Groups live in `tools.ts`,
+  shared with the home index.
+- Lighter manila band and ground, with a faint paper grain (an inline SVG noise tile, no
+  request). Focus rings on the band use the band's ink, which keeps 3:1 contrast in dark mode.
+- Landing hero screenshot regenerated with the new header, now `merge-tool.webp` (67 KB; the
+  grain made the PNG 323 KB).
 - CI fixes from the first GitHub runs: reviewed gitleaks false positive ignored by fingerprint;
   self-host image on nginx mainline with `apk upgrade` (Trivy clean); Lighthouse retries only on
   tool crashes; axe scans quarantined in Firefox (page-process crash, see `docs/STATUS.md`);

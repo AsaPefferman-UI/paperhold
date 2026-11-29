@@ -2,7 +2,7 @@
 export interface ToolMeta {
   path: `/${string}`;
   name: string;
-  /** Label on the folder tab (kept short so every tool fits on one row). */
+  /** Short label: its first letter marks the tool on the home index. */
   tab: string;
   /** One sentence, used on the page and as the meta description. */
   description: string;
@@ -103,6 +103,30 @@ export const TOOLS: readonly ToolMeta[] = [
     description: 'Recognise the text in a scanned PDF so you can search, select and copy it.',
     accept: 'application/pdf,.pdf',
   },
+];
+
+/** How tools are grouped, on the home index and in the header menus. Every tool is in one group. */
+export interface ToolGroup {
+  title: string;
+  /** Label on the header's folder tab. */
+  tab: string;
+  tools: readonly ToolMeta[];
+}
+
+const group = (title: string, tab: string, paths: readonly ToolMeta['path'][]): ToolGroup => ({
+  title,
+  tab,
+  tools: paths.map((p) => {
+    const tool = TOOLS.find((t) => t.path === p);
+    if (!tool) throw new Error(`Unknown tool in group ${title}: ${p}`);
+    return tool;
+  }),
+});
+
+export const TOOL_GROUPS: readonly ToolGroup[] = [
+  group('Arrange', 'Arrange', ['/merge', '/split', '/organize', '/page-numbers', '/watermark']),
+  group('Convert', 'Convert', ['/compress', '/images-to-pdf', '/pdf-to-images', '/ocr']),
+  group('Sign and secure', 'Sign & secure', ['/fill-form', '/sign', '/protect', '/unlock']),
 ];
 
 /** Non-tool pages with their own route, title, and description (for SEO and the sitemap). */

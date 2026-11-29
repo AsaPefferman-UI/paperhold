@@ -3,16 +3,8 @@ import { contentSecurityPolicy } from '../../security-headers.ts';
 import { Icon } from '../components/Icon.tsx';
 import { Link } from '../router.tsx';
 import { SITE } from '../site.ts';
-import { PAGES, TOOLS, type ToolMeta } from '../tools.ts';
+import { PAGES, TOOL_GROUPS } from '../tools.ts';
 import '../landing.css';
-
-const GROUPS: { title: string; paths: string[] }[] = [
-  { title: 'Arrange', paths: ['/merge', '/split', '/organize', '/page-numbers', '/watermark'] },
-  { title: 'Convert', paths: ['/compress', '/images-to-pdf', '/pdf-to-images', '/ocr'] },
-  { title: 'Sign and secure', paths: ['/fill-form', '/sign', '/protect', '/unlock'] },
-];
-
-const byPath = (p: string) => TOOLS.find((t) => t.path === p) as ToolMeta;
 
 export default function Home() {
   useEffect(() => {
@@ -40,7 +32,7 @@ export default function Home() {
         </div>
         <figure className="hero-shot">
           <img
-            src="/landing/merge-tool.png"
+            src="/landing/merge-tool.webp"
             width={1280}
             height={720}
             alt="The Merge tool with three PDFs listed in order, each with a numbered index tab."
@@ -52,11 +44,11 @@ export default function Home() {
       <section id="tools" className="index" aria-labelledby="tools-title">
         <h2 id="tools-title">Every tool, in one folder</h2>
         <div className="index-groups">
-          {GROUPS.map((g) => (
+          {TOOL_GROUPS.map((g) => (
             <div key={g.title} className="index-group">
               <h3>{g.title}</h3>
               <ul>
-                {g.paths.map(byPath).map((t, i) => (
+                {g.tools.map((t, i) => (
                   <li key={t.path}>
                     <Link href={t.path} className="index-link">
                       <span className="tab" data-tone={i % 4} aria-hidden="true">

@@ -2,8 +2,8 @@
 @layer tokens {
   :root {
     color-scheme: light;
-    --manila: #e3c46e;
-    --manila-ground: #efdca6;
+    --manila: #ecd38f;
+    --manila-ground: #f6ebcb;
     --manila-edge: #b8953f;
     --on-manila: #1b2130;
     --paper: #ffffff;
@@ -25,6 +25,8 @@
     --on-tab: #ffffff;
     --shadow: 0 1px 1px rgb(60 45 10 / 0.08), 0 6px 16px -6px rgb(60 45 10 / 0.25);
     --selection: #f3d985;
+    /* Faint paper grain laid over the manila band and ground (an SVG noise tile, no request). */
+    --grain: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180'%3E%3Cfilter id='g'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9 .55' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 .36 0 0 0 0 .27 0 0 0 0 .08 0 0 0 2.4 -1.05'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23g)' opacity='.3'/%3E%3C/svg%3E");
 
     /* Derived from the tokens above, so it follows each theme with no override. Mix in oklab:
        oklch interpolates hue and turned dark-mode blue + cream into pink.
@@ -49,8 +51,8 @@
   @media (prefers-color-scheme: dark) {
     :root {
       color-scheme: dark;
-      --manila: #b8912f;
-      --manila-ground: #211d14;
+      --manila: #c9a548;
+      --manila-ground: #262117;
       --manila-edge: #d0aa48;
       --on-manila: #17140c;
       --paper: #191c24;
@@ -71,6 +73,7 @@
       --on-tab: #10131b;
       --shadow: 0 1px 1px rgb(0 0 0 / 0.3), 0 8px 18px -8px rgb(0 0 0 / 0.6);
       --selection: #6b5a24;
+      --grain: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180'%3E%3Cfilter id='g'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9 .55' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 .95 0 0 0 0 .88 0 0 0 0 .7 0 0 0 2.4 -1.05'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23g)' opacity='.08'/%3E%3C/svg%3E");
     }
   }
 }

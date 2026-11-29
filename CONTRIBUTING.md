@@ -37,7 +37,9 @@ and the guide win.
 - TypeScript strict, ESLint strict with zero warnings, Prettier.
 - Unit coverage on `packages/core` at 80% or more.
 - E2E: every test fails if a request leaves our origin, uses a method other than GET/HEAD, or
-  carries a body over 1 KB, and if any CSP violation happens.
+  carries a body over 1 KB, and if any CSP violation happens. The only exception is a POST to
+  `/api/vote` whose body is exactly a valid vote (`apps/web/src/lib/vote.ts`). Never add a field
+  to the vote that could describe the user's file or device.
 - `pnpm audit --audit-level=high`, gitleaks on full history, CodeQL, license allowlist.
 - No install scripts: dependencies that need build scripts must be added to
   `onlyBuiltDependencies` in `pnpm-workspace.yaml` with a justification in the PR.

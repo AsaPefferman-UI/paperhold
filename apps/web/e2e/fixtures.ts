@@ -1,10 +1,13 @@
 // Every e2e test runs under these guards:
 //  1. No request may leave our origin, use a non-GET method, or carry a body over 1 KB.
+//     The one exception is a feedback vote the user clicks: a POST to /api/vote whose body is
+//     exactly a valid vote (src/lib/vote.ts: tool, up/down, version, error code; under 200 B).
 //  2. Zero CSP violations.
 // Together they make the privacy claim ("your files are never uploaded") a build-breaking test.
 import { test as base, expect, type Request } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { parseVote, VOTE_PATH } from '../src/lib/vote.ts';
 
 export const FIXTURES = join(import.meta.dirname, '../../../packages/core/fixtures/corpus');
 export const fixture = (name: string) => join(FIXTURES, name);
@@ -25,6 +28,11 @@ export const test = base.extend<{ guard: Violation[] }>({
         if (url.startsWith('blob:') || url.startsWith('data:')) return;
         if (new URL(url).origin !== origin) violations.push({ url, reason: 'foreign host' });
         const body = req.postDataBuffer();
+        const isVote =
+          req.method() === 'POST' &&
+          new URL(url).pathname === VOTE_PATH &&
+          parseVote(body?.toString() ?? '') !== null;
+        if (isVote) return;
         if (body && body.length > 1024) violations.push({ url, reason: `body ${body.length} B` });
         if (req.method() !== 'GET' && req.method() !== 'HEAD') {
           violations.push({ url, reason: `method ${req.method()}` });

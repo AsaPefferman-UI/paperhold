@@ -5,9 +5,10 @@ this before your first non-trivial change. Decisions and their reasons live in [
 
 ## The one rule
 
-Files never leave the device. Everything below serves that: there is no server code, every
-library and data file is self-hosted, and the e2e suite fails the build if any request leaves
-the origin, uses a method other than GET/HEAD, carries a body over 1 KB, or triggers a CSP
+Files never leave the device. Everything below serves that: the only server code is a tiny
+feedback-vote endpoint (below), every library and data file is self-hosted, and the e2e suite
+fails the build if any request leaves the origin, uses a method other than GET/HEAD (except a
+valid feedback vote), carries a body over 1 KB, or triggers a CSP
 violation (`apps/web/e2e/fixtures.ts`).
 
 ## Shape of the system
@@ -123,6 +124,14 @@ Hosts redirect file URLs to clean ones (Cloudflare Pages sends `/index.html` to 
 browsers refuse a redirected response for a page navigation. The service worker therefore
 stores a plain copy of each precached page (`unredirect` in the template). The preview server
 copies those redirects so the offline e2e tests meet them too.
+
+## Feedback votes
+
+The site's only server code is `functions/api/vote.ts`, a Cloudflare Pages Function. After a
+tool runs, `Feedback.tsx` asks for a thumbs up or down; a click POSTs exactly
+`{tool, vote, version, error?}` to `/api/vote`, validated by `src/lib/vote.ts` in the page, the
+Function, the preview server and the e2e guard. D1 keeps daily totals only. Reasons and the
+query to read the totals: [ADR 0007](adr/0007-feedback-votes.md).
 
 ## Testing layers
 

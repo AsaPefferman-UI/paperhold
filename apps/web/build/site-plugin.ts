@@ -16,6 +16,7 @@ import { createRequire } from 'node:module';
 import { dirname, join, normalize, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Plugin } from 'vite';
+import { parseVote, VOTE_MAX_BYTES, VOTE_PATH } from '../src/lib/vote.ts';
 import { jsonLd, llmsFullTxt, llmsTxt, staticBody, toolMarkdown } from './ai.ts';
 import { securityHeaders } from '../security-headers.ts';
 import type { SiteConfig } from '../site.config.ts';
@@ -151,6 +152,10 @@ const pdfjsVersion = (
   JSON.parse(readFileSync(join(pdfjsDir, 'package.json'), 'utf8')) as { version: string }
 ).version;
 export const PDFJS_BASE = `/pdfjs-${pdfjsVersion}/`;
+/** The app's own version (apps/web/package.json), sent with feedback votes. */
+const appVersion = (
+  JSON.parse(readFileSync(join(here, '../package.json'), 'utf8')) as { version: string }
+).version;
 const PDFJS_DIRS = ['cmaps', 'standard_fonts', 'wasm', 'iccs'];
 const shipPdfjsFile = (rel: string) => !/quickjs/i.test(rel);
 
@@ -173,6 +178,7 @@ export function precacheList(outDir: string): string[] {
         ![
           '/sw.js',
           '/_headers',
+          '/_routes.json',
           '/robots.txt',
           '/sitemap.xml',
           '/llms.txt',
@@ -205,6 +211,7 @@ export function sitePlugin(site: SiteConfig): Plugin {
           __PDFJS_BASE__: JSON.stringify(PDFJS_BASE),
           __OCR_MANIFEST__: JSON.stringify(ocrManifest()),
           __SITE__: JSON.stringify(publicSite),
+          __APP_VERSION__: JSON.stringify(appVersion),
         },
       };
     },
@@ -258,6 +265,18 @@ export function sitePlugin(site: SiteConfig): Plugin {
     },
     configurePreviewServer(server) {
       const headers = securityHeaders(site.analytics);
+      // Stand-in for functions/api/vote.ts: same validation, nothing stored.
+      server.middlewares.use(VOTE_PATH, (req, res) => {
+        let body = '';
+        req.on('data', (chunk: Buffer) => {
+          body += chunk.toString();
+          if (body.length > VOTE_MAX_BYTES) req.destroy();
+        });
+        req.on('end', () => {
+          res.statusCode = req.method !== 'POST' ? 405 : parseVote(body) ? 204 : 400;
+          res.end();
+        });
+      });
       server.middlewares.use((req, res, next) => {
         for (const [k, v] of Object.entries(headers)) res.setHeader(k, v);
         if (req.url === '/sw.js') res.setHeader('Cache-Control', 'no-cache');
@@ -318,6 +337,11 @@ export function sitePlugin(site: SiteConfig): Plugin {
           ),
       );
       writeFileSync(join(outDir, '_headers'), headersFile(site));
+      // Cloudflare Pages: only /api/* reaches functions/; every other path is a static file.
+      writeFileSync(
+        join(outDir, '_routes.json'),
+        `${JSON.stringify({ version: 1, include: ['/api/*'], exclude: [] })}\n`,
+      );
       writeFileSync(join(outDir, 'sitemap.xml'), sitemap(site));
       writeFileSync(
         join(outDir, 'robots.txt'),

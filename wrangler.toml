@@ -4,3 +4,12 @@
 name = "paperhold"
 pages_build_output_dir = "apps/web/dist"
 compatibility_date = "2026-11-01"
+
+# Feedback votes (functions/api/vote.ts): daily totals per tool, version and vote.
+# Create the database once (dashboard or `wrangler d1 create paperhold-votes`), run
+# migrations/0001_votes.sql in it, and put its id here. A fork without it still deploys;
+# votes are then accepted and dropped.
+[[d1_databases]]
+binding = "VOTES"
+database_name = "paperhold-votes"
+database_id = "4c97fef7-7181-46c8-b7d2-5ce3711b7c1a"

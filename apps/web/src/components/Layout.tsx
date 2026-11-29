@@ -1,19 +1,40 @@
-import { useEffect, useRef, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { Link } from '../router.tsx';
 import { SITE } from '../site.ts';
-import { TOOLS } from '../tools.ts';
+import { TOOL_GROUPS } from '../tools.ts';
+import { Icon } from './Icon.tsx';
 import { UpdateBanner } from './UpdateBanner.tsx';
 import './Layout.css';
 
-/** Manila band with folder tabs; the current tool's tab joins the sheet below it. */
+/**
+ * Manila band with one folder tab per tool group. Each tab opens a menu of its tools (the
+ * disclosure pattern: a button and a list of links); the current tool's group tab joins the
+ * sheet below it.
+ */
 export function Layout({ path, children }: { path: string; children: ReactNode }) {
   const nav = useRef<HTMLElement>(null);
-  // On narrow screens the tab strip scrolls; keep the current tool's tab in view.
+  const [open, setOpen] = useState<string | null>(null);
+
+  // Close on a click or focus anywhere outside the tabs (choosing a tool closes it too).
   useEffect(() => {
-    nav.current
-      ?.querySelector('[aria-current="page"]')
-      ?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-  }, [path]);
+    if (open === null) return;
+    const outside = (e: Event) => {
+      if (!nav.current?.contains(e.target as Node)) setOpen(null);
+    };
+    document.addEventListener('pointerdown', outside);
+    document.addEventListener('focusin', outside);
+    return () => {
+      document.removeEventListener('pointerdown', outside);
+      document.removeEventListener('focusin', outside);
+    };
+  }, [open]);
+
+  const onKeyDown = (e: KeyboardEvent<HTMLElement>) => {
+    if (e.key !== 'Escape' || open === null) return;
+    nav.current?.querySelector<HTMLButtonElement>(`[aria-controls="menu-${open}"]`)?.focus();
+    setOpen(null);
+  };
+
   return (
     <>
       <a className="skip-link" href="#main">
@@ -24,19 +45,42 @@ export function Layout({ path, children }: { path: string; children: ReactNode }
           <Link className="wordmark" href="/">
             {SITE.name}
           </Link>
-          <nav aria-label="Tools" ref={nav}>
+          <nav aria-label="Tools" ref={nav} onKeyDown={onKeyDown}>
             <ul className="tabs">
-              {TOOLS.map((t) => (
-                <li key={t.path}>
-                  <Link
-                    className="tab-link"
-                    href={t.path}
-                    aria-current={path === t.path ? 'page' : undefined}
-                  >
-                    {t.tab}
-                  </Link>
-                </li>
-              ))}
+              {TOOL_GROUPS.map((g, i) => {
+                const id = `menu-${i}`;
+                const expanded = open === String(i);
+                const current = g.tools.some((t) => t.path === path);
+                return (
+                  <li key={g.title} className="tab-group">
+                    <button
+                      type="button"
+                      className="tab-link"
+                      aria-expanded={expanded}
+                      aria-controls={id}
+                      data-current={current || undefined}
+                      onClick={() => setOpen(expanded ? null : String(i))}
+                    >
+                      {g.tab}
+                      <Icon name="chevronDown" size={16} />
+                    </button>
+                    <ul className="tab-menu" id={id} hidden={!expanded}>
+                      {g.tools.map((t) => (
+                        <li key={t.path}>
+                          <Link
+                            className="tab-menu-link"
+                            href={t.path}
+                            aria-current={path === t.path ? 'page' : undefined}
+                            onClick={() => setOpen(null)}
+                          >
+                            {t.name}
+                          </Link>
+                        </li>
+                      ))}
+                    </ul>
+                  </li>
+                );
+              })}
             </ul>
           </nav>
         </div>

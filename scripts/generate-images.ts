@@ -1,9 +1,9 @@
 // Regenerates committed raster assets: app icons, Open Graph images, and the landing-page
-// screenshot. Run after renaming the site (docs/LAUNCH.md):
+// screenshot (WebP). Run after renaming the site (docs/LAUNCH.md):
 //   pnpm build && pnpm preview   (in another terminal)
 //   pnpm images
 import { chromium } from '@playwright/test';
-import { mkdirSync, readFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { resolveSite } from '../apps/web/site.config.ts';
 import { PAGES, slugOf, TOOLS } from '../apps/web/src/tools.ts';
@@ -66,8 +66,19 @@ try {
     .getByLabel('Choose PDFs or drop them here')
     .setInputFiles([`${corpus}/simple.pdf`, `${corpus}/acroform.pdf`, `${corpus}/pdf-2.0.pdf`]);
   await shot.waitForTimeout(400); // let colour transitions settle
-  await shot.screenshot({ path: join(pub, 'landing', 'merge-tool.png') });
-  await shot.screenshot({ path: 'docs/screenshot-merge.png' });
+  const png = await shot.screenshot({ path: 'docs/screenshot-merge.png' });
+  // The hero ships as WebP: the paper grain makes the PNG several times larger.
+  const webp = await shot.evaluate(async (b64) => {
+    const img = new Image();
+    img.src = `data:image/png;base64,${b64}`;
+    await img.decode();
+    const canvas = document.createElement('canvas');
+    canvas.width = img.width;
+    canvas.height = img.height;
+    canvas.getContext('2d')!.drawImage(img, 0, 0);
+    return canvas.toDataURL('image/webp', 0.7).split(',')[1]!;
+  }, png.toString('base64'));
+  writeFileSync(join(pub, 'landing', 'merge-tool.webp'), Buffer.from(webp, 'base64'));
 } finally {
   await browser.close();
 }

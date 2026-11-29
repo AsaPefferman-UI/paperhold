@@ -12,6 +12,16 @@ All notable changes to this project are documented here. The format is based on
   crawlers that do not run JavaScript (GPTBot, ClaudeBot, PerplexityBot and others), schema.org
   `WebApplication` data, and a new `/llms.txt` describing every tool. `robots.txt` points to it.
 
+### Changed
+
+- Header navigation: three group tabs (Arrange, Convert, Sign & secure), each opening a menu of
+  its tools, replace the sideways-scrolling row of 13 tool tabs. Groups live in `tools.ts`,
+  shared with the home index.
+- Lighter manila band and ground, with a faint paper grain (an inline SVG noise tile, no
+  request). Focus rings on the band use the band's ink, which keeps 3:1 contrast in dark mode.
+- Landing hero screenshot regenerated with the new header, now `merge-tool.webp` (67 KB; the
+  grain made the PNG 323 KB).
+
 ## [1.0.0] - 2026-11-28
 
 First public release.

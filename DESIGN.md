@@ -9,8 +9,8 @@ separately with their own brief.
 
 | Role                                      | Light                                   | Dark                  |
 | ----------------------------------------- | --------------------------------------- | --------------------- |
-| Band (folder edge, tabs strip) `--manila` | `#e3c46e`                               | `#b8912f`             |
-| Ground `--manila-ground`                  | `#efdca6`                               | `#211d14`             |
+| Band (folder edge, tabs strip) `--manila` | `#ecd38f`                               | `#c9a548`             |
+| Ground `--manila-ground`                  | `#f6ebcb`                               | `#262117`             |
 | Band/edge line `--manila-edge`            | `#b8953f`                               | `#d0aa48`             |
 | Text on band `--on-manila`                | `#1b2130`                               | `#17140c`             |
 | Sheet (work area) `--paper`               | `#ffffff`                               | `#191c24`             |
@@ -21,11 +21,13 @@ separately with their own brief.
 | Index tabs 0-3                            | `#c13a22` `#2a7d45` `#2f5fd0` `#6f42b8` | lighter variants      |
 
 Type: system UI stack, body 16px/1.5, h1 clamp 28-40px, tabular numerals for sizes and counts.
-Spacing scale 4/8/12/16/24/32/48px. One radius (6px). One shadow (soft, offset).
+Spacing scale 4/8/12/16/24/32/48px. One radius (6px). One shadow (soft, offset). A faint paper
+grain (`--grain`, an inline SVG noise tile) lies over the band and ground, never over sheets.
 
 ## Components
 
-- **Band and folder tabs**: the header is the folder edge; each tool is a tab; the current tab
+- **Band and folder tabs**: the header is the folder edge; each tool group is a tab that opens a
+  menu of its tools (a disclosure: button plus links, Escape closes); the current tool's group tab
   takes the ground colour and joins the page below it.
 - **Sheet**: white work area with hairline edge and soft shadow; one per step ("1. Add PDFs",
   "2. Merge"). On screens 64rem and wider the steps sit side by side and the run step is sticky.

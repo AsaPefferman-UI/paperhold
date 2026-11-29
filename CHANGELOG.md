@@ -6,29 +6,9 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
-### Changed
+## [1.0.0] - 2026-11-28
 
-- Product named **Paperhold** (paperhold.app): launch config, Cloudflare project, docs, icons and
-  social images. Release artifact renamed to `paperhold-site.tar.gz`.
-- Tool routes moved to `apps/web/src/routes.tsx`, with a test that every tool has a route.
-- CI fixes from the first GitHub runs: reviewed gitleaks false positive ignored by fingerprint;
-  self-host image on nginx mainline with `apk upgrade` (Trivy clean); Lighthouse retries only on
-  tool crashes; axe scans quarantined in Firefox (page-process crash, see `docs/STATUS.md`);
-  offline test skipped in Firefox (Playwright limitation); slower CI WebKit allowed more time for
-  the 1000-page thumbnail test.
-
-- Styles split by job: `src/styles/` (tokens, base, shared components, layout utilities) plus a
-  CSS file beside each component that owns styles, ordered with cascade layers declared once in
-  `src/styles/index.css`. Native nesting for states and children; `.stack` and `.cluster` layout
-  helpers. Tool-only CSS now ships with its lazy tool chunk (home page CSS 18.6 KB to 12.9 KB).
-  Pixel-identical on every page in light and dark at desktop and phone widths, except the
-  primary hover colour, now derived with `color-mix(in oklab, ...)` (contrast 9.2 light, 10.0 dark).
-
-### Documentation
-
-- New `docs/ARCHITECTURE.md` (maintainer guide: request flow, adding a tool, engine upgrades,
-  testing layers) and `docs/README.md` (index of current vs historical docs). `SPEC.md` and
-  `STANDARDS.md` marked historical. `docs/STATUS.md` and `docs/LAUNCH.md` brought up to date.
+First public release.
 
 ### Added
 
@@ -61,6 +41,24 @@ All notable changes to this project are documented here. The format is based on
   - Release workflow gated by a reviewed environment and a `main` check; Cloudflare Pages
     config, deploy runbook and launch checklist.
 
+### Changed
+
+- Product named **Paperhold** (paperhold.app): launch config, Cloudflare project, docs, icons and
+  social images. Release artifact renamed to `paperhold-site.tar.gz`.
+- Tool routes moved to `apps/web/src/routes.tsx`, with a test that every tool has a route.
+- CI fixes from the first GitHub runs: reviewed gitleaks false positive ignored by fingerprint;
+  self-host image on nginx mainline with `apk upgrade` (Trivy clean); Lighthouse retries only on
+  tool crashes; axe scans quarantined in Firefox (page-process crash, see `docs/STATUS.md`);
+  offline test skipped in Firefox (Playwright limitation); slower CI WebKit allowed more time for
+  the 1000-page thumbnail test.
+
+- Styles split by job: `src/styles/` (tokens, base, shared components, layout utilities) plus a
+  CSS file beside each component that owns styles, ordered with cascade layers declared once in
+  `src/styles/index.css`. Native nesting for states and children; `.stack` and `.cluster` layout
+  helpers. Tool-only CSS now ships with its lazy tool chunk (home page CSS 18.6 KB to 12.9 KB).
+  Pixel-identical on every page in light and dark at desktop and phone widths, except the
+  primary hover colour, now derived with `color-mix(in oklab, ...)` (contrast 9.2 light, 10.0 dark).
+
 ### Fixed
 
 - Protect now repairs slightly damaged PDFs (pdf-lib) before encrypting, instead of failing.
@@ -68,3 +66,12 @@ All notable changes to this project are documented here. The format is based on
 - Fill form handles field names such as `__proto__` safely.
 - Two inputs found by fuzzing that made pdf-lib spin (a cross-reference stream with absurd
   field widths, a truncated PNG) are now rejected immediately with a clear error.
+
+### Documentation
+
+- New `docs/ARCHITECTURE.md` (maintainer guide: request flow, adding a tool, engine upgrades,
+  testing layers) and `docs/README.md` (index of current vs historical docs). `SPEC.md` and
+  `STANDARDS.md` marked historical. `docs/STATUS.md` and `docs/LAUNCH.md` brought up to date.
+
+[Unreleased]: https://github.com/AsaPefferman-UI/paperhold/compare/v1.0.0...HEAD
+[1.0.0]: https://github.com/AsaPefferman-UI/paperhold/releases/tag/v1.0.0

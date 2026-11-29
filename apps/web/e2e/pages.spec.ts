@@ -29,7 +29,10 @@ test('privacy page shows exactly the policy the server sends', async ({ page, re
   const header = (await request.get('/privacy')).headers()['content-security-policy'];
   expect(header).toBe(contentSecurityPolicy());
   await page.goto('/privacy');
-  const shown = (await page.locator('.policy code').textContent())!.replace(/;\n/g, '; ');
+  const shown = (await page.locator('.policy:not(.vote-sample) code').textContent())!.replace(
+    /;\n/g,
+    '; ',
+  );
   expect(shown).toBe(header);
   await expect(page.getByText('This site runs no analytics at all.')).toBeVisible();
 });

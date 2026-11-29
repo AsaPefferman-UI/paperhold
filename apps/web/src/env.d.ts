@@ -17,5 +17,8 @@ declare module 'tesseract.js-core/tesseract-core-lstm.js' {
   export default factory;
 }
 
+/** The app version from apps/web/package.json, e.g. "1.0.1". */
+declare const __APP_VERSION__: string;
+
 /** Public site settings from site.config.ts, injected at build time. */
 declare const __SITE__: import('./site.ts').PublicSite;

@@ -1,6 +1,7 @@
 import { formatBytes } from '@pdf-tools/core';
 import type { ReactNode } from 'react';
 import type { OperationState } from '../lib/useOperation.ts';
+import { Feedback } from './Feedback.tsx';
 import { Icon } from './Icon.tsx';
 import './RunPanel.css';
 
@@ -58,6 +59,7 @@ export function RunPanel({ state, busyLabel, onCancel, onReset, children }: Prop
         <button type="button" className="button button-quiet" onClick={onReset}>
           Start over
         </button>
+        <Feedback />
       </div>
     );
   }
@@ -69,6 +71,7 @@ export function RunPanel({ state, busyLabel, onCancel, onReset, children }: Prop
         </p>
       )}
       {children}
+      {state.status === 'error' && <Feedback error={state.error.code} />}
     </div>
   );
 }

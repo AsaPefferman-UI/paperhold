@@ -17,6 +17,12 @@ All notable changes to this project are documented here. The format is based on
 
 ### Added
 
+- Feedback after each tool: a thumbs up / down that sends nothing until clicked, then only the
+  tool name, the vote, the app version and (after a failure) the error type, to `/api/vote` on
+  the same origin. A Cloudflare Pages Function keeps daily totals in D1, with no IP, browser
+  details or time. Thumbs down also offers a pre-filled GitHub issue or email to
+  `feedback@paperhold.app`. The e2e network guard allows exactly that vote and nothing more.
+  Explained on `/privacy`, in the README, SECURITY.md and ADR 0007.
 - Pre-filled tool links: settings in the URL open a tool ready to use, e.g.
   `/split?mode=ranges&pages=1-3,4-6` or `/watermark?text=DRAFT`. Each setting is declared and
   validated; invalid values are ignored, and passwords are never accepted.

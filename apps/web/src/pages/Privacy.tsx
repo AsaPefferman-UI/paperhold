@@ -42,7 +42,9 @@ export default function Privacy() {
         You will see only <code>GET</code> requests to this site for its own files: scripts, styles,
         fonts, and on some tools the PDF engine, image decoders or OCR language data. None of them
         carries your file, and no request goes to any other address
-        {analyticsOn ? ' except the analytics beacon described below' : ''}.
+        {analyticsOn ? ' except the analytics beacon described below' : ''}. The only time this page
+        sends anything is when you click a <a href="#feedback">feedback button</a>: then you will
+        see one small <code>POST</code> to <code>/api/vote</code>.
       </p>
 
       <h2>2. Pull the plug</h2>
@@ -61,16 +63,19 @@ export default function Privacy() {
       </pre>
       <p>
         <code>connect-src</code> lists the only places this page may send data to.{' '}
-        <code>&apos;self&apos;</code> means this site, and the site has no endpoint that accepts
-        files: it is a set of static files. Your browser blocks every other destination, even for
-        code we did not write.
+        <code>&apos;self&apos;</code> means this site, which is a set of static files plus one tiny
+        endpoint, <code>/api/vote</code>, that accepts nothing but a feedback vote of under 200
+        bytes. It has no endpoint that accepts files. Your browser blocks every other destination,
+        even for code we did not write.
       </p>
 
       <h2>4. Our tests check it on every change</h2>
       <p>
         The automated browser tests that guard every change to this project fail if any request
         leaves this site, uses anything other than <code>GET</code>, or carries more than 1 KB, and
-        if the browser reports any policy violation. The test code is public in{' '}
+        if the browser reports any policy violation. The single exception is a feedback vote that a
+        test clicks, and only if its body is exactly a valid vote; a vote carrying anything more
+        fails the tests too. The test code is public in{' '}
         <a href={`${SITE.repoUrl}/blob/main/apps/web/e2e/fixtures.ts`} rel="noopener">
           apps/web/e2e/fixtures.ts
         </a>
@@ -98,6 +103,28 @@ export default function Privacy() {
       ) : (
         <p>This site runs no analytics at all.</p>
       )}
+
+      <h2 id="feedback">Feedback buttons</h2>
+      <p>
+        After a tool finishes, it asks whether it worked. With no tracking, that is the only way we
+        learn that a tool broke. Nothing is sent unless you click. A click sends exactly this, and
+        you can watch it in the Network tab:
+      </p>
+      <pre className="policy vote-sample">
+        <code>{`{"tool":"/merge","vote":"up","version":"${__APP_VERSION__}"}`}</code>
+      </pre>
+      <p>
+        After an error, the vote also names the error type (for example <code>damaged</code>), never
+        the message, the file name, its size or its contents. We keep only a daily count per tool,
+        version and vote: no IP address, browser details or time of day. The code is{' '}
+        <a href={`${SITE.repoUrl}/blob/main/functions/api/vote.ts`} rel="noopener">
+          functions/api/vote.ts
+        </a>
+        . If you choose to tell us more, the report opens pre-filled as a GitHub issue or an email
+        to <a href={`mailto:${SITE.contact.feedback}`}>{SITE.contact.feedback}</a> for you to read,
+        edit and send yourself. Self-hosted copies have no vote endpoint, so their buttons send
+        nothing anywhere.
+      </p>
 
       <h2>Things we cannot see</h2>
       <p>

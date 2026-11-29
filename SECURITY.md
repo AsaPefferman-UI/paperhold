@@ -42,4 +42,7 @@ should track the latest tag.
 The response headers include a strict Content Security Policy whose `connect-src` is `'self'`,
 so the page cannot open connections to any other host. Open DevTools, go to the Network tab,
 run any tool, and confirm that no request carries your file. Our end-to-end tests fail the
-build if any request leaves the origin or carries a body larger than 1 KB.
+build if any request leaves the origin or carries a body larger than 1 KB. The only `POST` the
+site ever makes is a feedback vote the user clicks, to `/api/vote` on the same origin; its body
+is validated to exactly `{tool, vote, version, error?}` in the browser tests and on the server
+(`apps/web/src/lib/vote.ts`).

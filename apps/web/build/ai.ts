@@ -112,6 +112,9 @@ export function llmsTxt(site: SiteConfig): string {
       '`<input type="file">` and every control has an accessible name.',
     '- "Sign" makes a visual signature (an image of a signature), not a certificate-based ' +
       'digital signature. "Protect" uses AES-256 encryption.',
+    '- No analytics or tracking. The only thing the site ever sends is an optional thumbs up or ' +
+      'down the user clicks after a tool runs (tool name, vote, app version), never anything ' +
+      'about the file.',
     '',
     '## More',
     '',

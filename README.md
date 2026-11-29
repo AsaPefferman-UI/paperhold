@@ -15,7 +15,10 @@ anyone, including us.
 - The site is served with a strict Content Security Policy: `connect-src 'self'`. Even if a
   dependency were compromised, the page cannot open a connection to another host.
 - Our end-to-end tests fail the build if any request leaves our origin or carries more than
-  1 KB, and if any CSP violation occurs.
+  1 KB, and if any CSP violation occurs. The one exception is the optional feedback vote a user
+  clicks after a tool runs (tool name, up or down, app version), and only if it is exactly that.
+- No analytics or tracking. The thumbs up/down after a tool runs sends nothing until clicked;
+  the server keeps only daily totals per tool and version (`functions/api/vote.ts`).
 - Check it yourself: open DevTools, Network tab, run a tool, and watch nothing get uploaded.
   The site's `/privacy` page walks through it.
 
@@ -48,7 +51,8 @@ docker compose up --build      # http://localhost:8080
 
 The image is unprivileged nginx serving the static build with the same security headers as
 production. Optional build-time settings are documented in `.env.example` (an analytics origin
-and the public URL for the sitemap). There are no secrets and no server-side state.
+and the public URL for the sitemap). There are no secrets and no server-side state; the
+feedback endpoint exists only on the Cloudflare deploy, so self-hosted copies send nothing.
 
 It also deploys to any static host. For Cloudflare Pages, the build emits `_headers`; see
 [docs/deploy.md](docs/deploy.md).

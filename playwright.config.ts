@@ -1,6 +1,7 @@
 import { defineConfig, devices } from '@playwright/test';
 
-const PORT = 3103;
+// E2E_PORT lets the suite run while another preview or dev server holds 3103.
+const PORT = Number(process.env.E2E_PORT ?? 3103);
 
 export default defineConfig({
   testDir: 'apps/web/e2e',

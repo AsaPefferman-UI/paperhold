@@ -62,6 +62,34 @@ test('sitemap, robots and web manifest', async ({ request }) => {
   );
 });
 
+test('crawlers that do not run JavaScript still get content, links and structured data', async ({
+  request,
+}) => {
+  for (const { path } of [...PAGES, ...TOOLS]) {
+    const html = await (await request.get(path)).text();
+    const body = /<div id="root">([\s\S]*?)<\/div>/.exec(html)?.[1] ?? '';
+    expect(body, path).toMatch(/<h1>[^<]{5,}<\/h1>/);
+    for (const tool of TOOLS) expect(body, path).toContain(`<a href="${tool.path}">`);
+    const ld = /<script type="application\/ld\+json">([^<]+)<\/script>/.exec(html)?.[1];
+    expect(JSON.parse(ld!), path).toMatchObject({
+      '@type': 'WebApplication',
+      isAccessibleForFree: true,
+    });
+  }
+  const llms = await request.get('/llms.txt');
+  expect(llms.headers()['content-type']).toContain('text/plain');
+  const text = await llms.text();
+  expect(text).toMatch(/^# \S/);
+  for (const tool of TOOLS) expect(text).toContain(`(${URL_BASE}${tool.path})`);
+  expect(await (await request.get('/robots.txt')).text()).toContain(`${URL_BASE}/llms.txt`);
+});
+
+test('the crawler content is replaced once the app runs', async ({ page }) => {
+  await page.goto('/merge');
+  await expect(page.getByRole('heading', { level: 1 })).toHaveCount(1);
+  await expect(page.locator('#static-content')).toHaveCount(0);
+});
+
 test('unknown paths get the 404 page, marked noindex', async ({ page, request }) => {
   const res = await request.get('/definitely-not-here');
   expect(res.status()).toBe(404);

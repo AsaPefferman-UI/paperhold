@@ -16,6 +16,7 @@ import { createRequire } from 'node:module';
 import { dirname, join, normalize, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Plugin } from 'vite';
+import { jsonLd, llmsTxt, staticBody } from './ai.ts';
 import { securityHeaders } from '../security-headers.ts';
 import type { SiteConfig } from '../site.config.ts';
 import { PAGES, slugOf, TOOLS } from '../src/tools.ts';
@@ -65,11 +66,15 @@ export function headFor(site: SiteConfig, r: RouteMeta): string {
     `<meta property="og:image:width" content="1200" />`,
     `<meta property="og:image:height" content="630" />`,
     `<meta name="twitter:card" content="summary_large_image" />`,
+    jsonLd(site, r),
   ].join('\n    ');
 }
 
 const SEO_BLOCK = /<!--seo:start-->[\s\S]*?<!--seo:end-->/;
 const wrap = (head: string) => `<!--seo:start-->\n    ${head}\n    <!--seo:end-->`;
+// #root holds plain HTML for crawlers that do not run JavaScript; React replaces it on mount.
+const ROOT = /<div id="root">[\s\S]*?<\/div>/;
+const root = (body: string) => `<div id="root">${body}</div>`;
 
 function analyticsTag(site: SiteConfig): string {
   if (site.analytics.provider !== 'cloudflare') return '';
@@ -92,6 +97,8 @@ export function headersFile(site: SiteConfig): string {
     '  Cache-Control: no-cache',
     '/manifest.webmanifest',
     '  Content-Type: application/manifest+json',
+    '/llms.txt',
+    '  Content-Type: text/plain; charset=utf-8',
     '',
   ].join('\n');
 }
@@ -156,7 +163,7 @@ export function precacheList(outDir: string): string[] {
         !p.endsWith('.wasm') &&
         !/^\/(ocr|pdfjs)-/.test(p) &&
         !/^\/og\//.test(p) &&
-        !['/sw.js', '/_headers', '/robots.txt', '/sitemap.xml'].includes(p),
+        !['/sw.js', '/_headers', '/robots.txt', '/sitemap.xml', '/llms.txt'].includes(p),
     )
     .sort();
 }
@@ -193,6 +200,7 @@ export function sitePlugin(site: SiteConfig): Plugin {
     transformIndexHtml(html) {
       return html
         .replace('<!--seo-->', wrap(headFor(site, home)))
+        .replace(ROOT, root(staticBody(site, home)))
         .replace('</body>', `${analyticsTag(site)}</body>`);
     },
     configureServer(server) {
@@ -264,7 +272,10 @@ export function sitePlugin(site: SiteConfig): Plugin {
         if (r.path === '/') continue;
         const dir = join(outDir, r.path.slice(1));
         mkdirSync(dir, { recursive: true });
-        writeFileSync(join(dir, 'index.html'), index.replace(SEO_BLOCK, wrap(headFor(site, r))));
+        writeFileSync(
+          join(dir, 'index.html'),
+          index.replace(SEO_BLOCK, wrap(headFor(site, r))).replace(ROOT, root(staticBody(site, r))),
+        );
       }
       writeFileSync(
         join(outDir, '404.html'),
@@ -288,9 +299,11 @@ export function sitePlugin(site: SiteConfig): Plugin {
       writeFileSync(join(outDir, 'sitemap.xml'), sitemap(site));
       writeFileSync(
         join(outDir, 'robots.txt'),
-        `User-agent: *\nAllow: /\n\nSitemap: ${site.url}/sitemap.xml\n`,
+        // Every crawler is welcome, AI crawlers included: the site holds no user data.
+        `User-agent: *\nAllow: /\n\n# For language models: ${site.url}/llms.txt\nSitemap: ${site.url}/sitemap.xml\n`,
       );
       writeFileSync(join(outDir, 'manifest.webmanifest'), webManifest(site));
+      writeFileSync(join(outDir, 'llms.txt'), llmsTxt(site));
       mkdirSync(join(outDir, OCR_BASE), { recursive: true });
       for (const a of ocrAssets()) cpSync(a.source, join(outDir, OCR_BASE, a.name));
       writeFileSync(

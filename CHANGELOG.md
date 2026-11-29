@@ -6,6 +6,12 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Added
+
+- AI assistant and crawler readiness: every page's HTML now carries its text and links for
+  crawlers that do not run JavaScript (GPTBot, ClaudeBot, PerplexityBot and others), schema.org
+  `WebApplication` data, and a new `/llms.txt` describing every tool. `robots.txt` points to it.
+
 ## [1.0.0] - 2026-11-28
 
 First public release.

@@ -3,6 +3,7 @@ import { useState } from 'react';
 import { RunPanel } from '../components/RunPanel.tsx';
 import { SingleFile } from '../components/SingleFile.tsx';
 import { ToolPage } from '../components/ToolPage.tsx';
+import { urlParam } from '../lib/params.ts';
 import { isPdf, type PickedFile } from '../lib/files.ts';
 import { useOperation } from '../lib/useOperation.ts';
 import type { ToolMeta } from '../tools.ts';
@@ -25,11 +26,13 @@ const FORMATS = [
 
 export default function PageNumbers({ tool }: { tool: ToolMeta }) {
   const [file, setFile] = useState<PickedFile | null>(null);
-  const [position, setPosition] = useState<NumberPosition>('bottom-center');
-  const [format, setFormat] = useState('{n}');
-  const [startAt, setStartAt] = useState(1);
+  const [position, setPosition] = useState<NumberPosition>(
+    () => (urlParam(tool, 'position') as NumberPosition | undefined) ?? 'bottom-center',
+  );
+  const [format, setFormat] = useState(() => urlParam(tool, 'format') ?? '{n}');
+  const [startAt, setStartAt] = useState(() => Number(urlParam(tool, 'start') ?? 1));
   const [fontSize, setFontSize] = useState(11);
-  const [pages, setPages] = useState('');
+  const [pages, setPages] = useState(() => urlParam(tool, 'pages') ?? '');
   const { state, run, cancel, reset } = useOperation('pageNumbers');
 
   const go = () =>

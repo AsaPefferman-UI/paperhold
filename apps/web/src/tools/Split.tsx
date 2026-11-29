@@ -4,6 +4,7 @@ import { PageGrid } from '../components/PageGrid.tsx';
 import { RunPanel } from '../components/RunPanel.tsx';
 import { SingleFile } from '../components/SingleFile.tsx';
 import { ToolPage } from '../components/ToolPage.tsx';
+import { urlParam } from '../lib/params.ts';
 import { isPdf, type PickedFile } from '../lib/files.ts';
 import { useOperation } from '../lib/useOperation.ts';
 import { useThumbnails } from '../lib/useThumbnails.ts';
@@ -24,9 +25,11 @@ const KINDS: { kind: Kind; label: string; hint: string }[] = [
 
 export default function Split({ tool }: { tool: ToolMeta }) {
   const [file, setFile] = useState<PickedFile | null>(null);
-  const [kind, setKind] = useState<Kind>('extract');
-  const [ranges, setRanges] = useState('');
-  const [every, setEvery] = useState(1);
+  const [kind, setKind] = useState<Kind>(
+    () => (urlParam(tool, 'mode') as Kind | undefined) ?? 'extract',
+  );
+  const [ranges, setRanges] = useState(() => urlParam(tool, 'pages') ?? '');
+  const [every, setEvery] = useState(() => Number(urlParam(tool, 'every') ?? 1));
   const thumbs = useThumbnails(file?.file ?? null);
   const { state, run, cancel, reset } = useOperation('split');
 

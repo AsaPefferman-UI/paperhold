@@ -3,15 +3,18 @@ import { useState } from 'react';
 import { RunPanel } from '../components/RunPanel.tsx';
 import { SingleFile } from '../components/SingleFile.tsx';
 import { ToolPage } from '../components/ToolPage.tsx';
+import { urlParam } from '../lib/params.ts';
 import { isPdf, type PickedFile } from '../lib/files.ts';
 import { useOperation } from '../lib/useOperation.ts';
 import type { ToolMeta } from '../tools.ts';
 
 export default function PdfToImages({ tool }: { tool: ToolMeta }) {
   const [file, setFile] = useState<PickedFile | null>(null);
-  const [type, setType] = useState<ImageType>('png');
-  const [dpi, setDpi] = useState(150);
-  const [pages, setPages] = useState('');
+  const [type, setType] = useState<ImageType>(
+    () => (urlParam(tool, 'format') as ImageType | undefined) ?? 'png',
+  );
+  const [dpi, setDpi] = useState(() => Number(urlParam(tool, 'dpi') ?? 150));
+  const [pages, setPages] = useState(() => urlParam(tool, 'pages') ?? '');
   // The result is produced on this page (pdf.js needs a canvas); the hook still gives progress and cancel.
   const { state, runLocal, cancel, reset } = useOperation();
 

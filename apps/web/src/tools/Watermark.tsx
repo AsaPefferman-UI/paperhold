@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { RunPanel } from '../components/RunPanel.tsx';
 import { SingleFile } from '../components/SingleFile.tsx';
 import { ToolPage } from '../components/ToolPage.tsx';
+import { urlParam } from '../lib/params.ts';
 import { isPdf, type PickedFile } from '../lib/files.ts';
 import { useOperation } from '../lib/useOperation.ts';
 import type { ToolMeta } from '../tools.ts';
@@ -10,12 +11,14 @@ type Color = 'gray' | 'red' | 'blue';
 
 export default function Watermark({ tool }: { tool: ToolMeta }) {
   const [file, setFile] = useState<PickedFile | null>(null);
-  const [text, setText] = useState('CONFIDENTIAL');
+  const [text, setText] = useState(() => urlParam(tool, 'text') ?? 'CONFIDENTIAL');
   const [fontSize, setFontSize] = useState(64);
-  const [opacity, setOpacity] = useState(25);
-  const [angle, setAngle] = useState(45);
-  const [color, setColor] = useState<Color>('gray');
-  const [pages, setPages] = useState('');
+  const [opacity, setOpacity] = useState(() => Number(urlParam(tool, 'opacity') ?? 25));
+  const [angle, setAngle] = useState(() => Number(urlParam(tool, 'angle') ?? 45));
+  const [color, setColor] = useState<Color>(
+    () => (urlParam(tool, 'color') as Color | undefined) ?? 'gray',
+  );
+  const [pages, setPages] = useState(() => urlParam(tool, 'pages') ?? '');
   const { state, run, cancel, reset } = useOperation('watermark');
 
   const go = () =>

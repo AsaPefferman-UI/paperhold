@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react';
 import { RunPanel } from '../components/RunPanel.tsx';
 import { SingleFile } from '../components/SingleFile.tsx';
 import { ToolPage } from '../components/ToolPage.tsx';
+import { urlParam } from '../lib/params.ts';
 import { isPdf, type PickedFile } from '../lib/files.ts';
 import { useOperation } from '../lib/useOperation.ts';
 import type { ToolMeta } from '../tools.ts';
@@ -124,7 +125,7 @@ export default function FillForm({ tool }: { tool: ToolMeta }) {
   const [file, setFile] = useState<PickedFile | null>(null);
   // A Map, not an object: field names come from the file and may be "__proto__" or similar.
   const [values, setValues] = useState<Map<string, FieldValue>>(new Map());
-  const [flatten, setFlatten] = useState(false);
+  const [flatten, setFlatten] = useState(() => urlParam(tool, 'flatten') === 'yes');
   const inspect = useOperation('inspectForm');
   const fill = useOperation('fillForm');
   const { run: inspectRun } = inspect;

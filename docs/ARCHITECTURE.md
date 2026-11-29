@@ -36,7 +36,7 @@ browser tab
 | `packages/core` entry `@pdf-tools/core` | UI-safe exports only (types, errors, limits, ranges). | |
 | `packages/core` entry `@pdf-tools/core/run` | `runOp()` and every op. Imported **only** by workers, so PDF libraries never land in the page bundle. | |
 | `apps/web/src` | The React app: tool pages, components, worker pool, service worker client. | `@pdf-tools/core` (page), `@pdf-tools/core/run` (workers only) |
-| `apps/web/build` | Vite plugin that emits per-route HTML, `_headers`, sitemap, manifest, `sw.js`, and copies versioned engine data. `ai.ts` adds what AI assistants read: plain HTML inside `#root` for crawlers that do not run JavaScript, schema.org JSON-LD, and `/llms.txt`, all generated from `TOOLS`. | |
+| `apps/web/build` | Vite plugin that emits per-route HTML, `_headers`, sitemap, manifest, `sw.js`, and copies versioned engine data. `ai.ts` adds what AI assistants read: plain HTML inside `#root` for crawlers that do not run JavaScript, schema.org JSON-LD, `/llms.txt`, `/llms-full.txt` and a Markdown page per tool (`/merge.md`), all generated from `TOOLS`. Routes are written as `merge.html` so static hosts serve `/merge` without a trailing-slash redirect. | |
 | `apps/web/security-headers.ts` | The single source of truth for CSP and security headers (preview server, Cloudflare `_headers`, nginx config). | |
 | `apps/web/site.config.ts` | Name, URL, repo, contacts, analytics. The only file a fork edits to rebrand. | |
 
@@ -81,8 +81,11 @@ Touch these places, in order. CI catches most omissions, but not all.
    `fixtures/generate.ts` if needed (`pnpm fixtures`). Add the op to the fuzzer
    (`packages/core/fuzz/fuzz.ts`) if it parses PDFs.
 5. **Metadata**: add an entry to `TOOLS` in `apps/web/src/tools.ts` (path, name, short tab label,
-   one-sentence description, accepted types). Titles, meta tags, sitemap, the landing page list
-   and OG images all read from here.
+   one-sentence description, accepted types, `input` in words). Titles, meta tags, sitemap, the
+   landing page list, OG images, `/llms.txt` and `/<tool>.md` all read from here. To let links
+   pre-fill a setting, declare it in `params` and initialise the state with
+   `urlParam(tool, name)` (`src/lib/params.ts` validates it). Never declare passwords or anything
+   personal.
 6. **Route**: add the lazy import and route in `apps/web/src/routes.tsx`. `routes.test.ts` fails
    if `TOOLS` and `ROUTES` disagree.
 7. **Page**: `apps/web/src/tools/<Tool>.tsx`, built from `ToolPage`, `SingleFile`/`FileDrop`,
@@ -115,6 +118,11 @@ parses untrusted input: read its release notes for security fixes before merging
 build output. It precaches the app shell and every route, and caches the versioned engine folders
 on first use. A new version waits; the page shows "Reload for update", disabled while any task is
 running (`src/lib/busy.ts`), so code is never swapped mid-operation.
+
+Hosts redirect file URLs to clean ones (Cloudflare Pages sends `/index.html` to `/`), and
+browsers refuse a redirected response for a page navigation. The service worker therefore
+stores a plain copy of each precached page (`unredirect` in the template). The preview server
+copies those redirects so the offline e2e tests meet them too.
 
 ## Testing layers
 

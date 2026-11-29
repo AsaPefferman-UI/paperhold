@@ -3,6 +3,7 @@ import { useState } from 'react';
 import { RunPanel } from '../components/RunPanel.tsx';
 import { SingleFile } from '../components/SingleFile.tsx';
 import { ToolPage } from '../components/ToolPage.tsx';
+import { urlParam } from '../lib/params.ts';
 import { isPdf, type PickedFile } from '../lib/files.ts';
 import { downloadSize, makeSearchable, type OcrProgress } from '../lib/ocr.ts';
 import { useOperation } from '../lib/useOperation.ts';
@@ -24,7 +25,9 @@ function describe(p: OcrProgress | null): string {
 
 export default function Ocr({ tool }: { tool: ToolMeta }) {
   const [file, setFile] = useState<PickedFile | null>(null);
-  const [languages, setLanguages] = useState<OcrLanguage[]>(['eng']);
+  const [languages, setLanguages] = useState<OcrLanguage[]>(
+    () => (urlParam(tool, 'lang')?.split(',') as OcrLanguage[] | undefined) ?? ['eng'],
+  );
   const [progress, setProgress] = useState<OcrProgress | null>(null);
   const { state, runLocal, cancel, reset } = useOperation();
 

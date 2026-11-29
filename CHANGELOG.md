@@ -6,6 +6,23 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Fixed
+
+- Returning visitors got a browser error page on every page load: the service worker had cached
+  the host's redirects (`/index.html` to `/`), which browsers refuse for navigations. It now
+  stores plain copies, and an e2e test meets the same redirects locally.
+- Tool URLs no longer redirect to a trailing slash (`/merge` used to answer 308 to `/merge/`),
+  so canonical URLs, the sitemap and `/llms.txt` point at pages that answer directly. Routes are
+  built as `merge.html`; the self-host nginx config and preview server match.
+
+### Added
+
+- Pre-filled tool links: settings in the URL open a tool ready to use, e.g.
+  `/split?mode=ranges&pages=1-3,4-6` or `/watermark?text=DRAFT`. Each setting is declared and
+  validated; invalid values are ignored, and passwords are never accepted.
+- A Markdown page per tool (`/merge.md`: steps, limits, pre-fill settings) linked from each tool
+  page, and `/llms-full.txt` with everything in one file, for AI assistants and agents.
+
 ## [1.0.0] - 2026-11-28
 
 First public release.

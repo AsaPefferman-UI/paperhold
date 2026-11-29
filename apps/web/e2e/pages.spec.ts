@@ -84,6 +84,39 @@ test('crawlers that do not run JavaScript still get content, links and structure
   expect(await (await request.get('/robots.txt')).text()).toContain(`${URL_BASE}/llms.txt`);
 });
 
+test('every tool has Markdown details, linked from its page and from llms-full.txt', async ({
+  request,
+}) => {
+  const full = await (await request.get('/llms-full.txt')).text();
+  for (const tool of TOOLS) {
+    const md = await request.get(`${tool.path}.md`);
+    expect(md.status(), tool.path).toBe(200);
+    expect(md.headers()['content-type'], tool.path).toContain('text/markdown');
+    const text = await md.text();
+    expect(text, tool.path).toContain(`# ${tool.name}`);
+    for (const p of tool.params ?? []) expect(text, tool.path).toContain(`| \`${p.name}\` |`);
+    expect(full).toContain(`# ${tool.name}`);
+    const html = await (await request.get(tool.path)).text();
+    expect(html).toContain(`<link rel="alternate" type="text/markdown" href="${tool.path}.md" />`);
+  }
+});
+
+test('tool pages load at their clean URL with no redirect', async ({ request }) => {
+  for (const { path } of [...PAGES, ...TOOLS]) {
+    expect((await request.get(path, { maxRedirects: 0 })).status(), path).toBe(200);
+  }
+});
+
+test('a link can pre-fill a tool, and invalid settings are ignored', async ({ page }) => {
+  await page.goto('/split?mode=every&every=3');
+  await expect(page.getByRole('radio', { name: /Split every N pages/ })).toBeChecked();
+  await expect(page.getByLabel('Pages per file')).toHaveValue('3');
+  await page.goto('/watermark?text=DRAFT&color=red&opacity=500');
+  await expect(page.getByLabel('Text', { exact: true })).toHaveValue('DRAFT');
+  await expect(page.getByLabel('Colour')).toHaveValue('red');
+  await expect(page.getByText('Opacity: 25%')).toBeVisible();
+});
+
 test('the crawler content is replaced once the app runs', async ({ page }) => {
   await page.goto('/merge');
   await expect(page.getByRole('heading', { level: 1 })).toHaveCount(1);

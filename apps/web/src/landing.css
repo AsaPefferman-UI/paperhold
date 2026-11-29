@@ -1,4 +1,4 @@
-/* Hallmark · v2.0.0 · system: DESIGN.md (manila folder and index tabs, locked; no theme dealt) · genre: editorial · job: try a tool · shape: Workbench, a hero with the real tool beside the promise, the tool index, the proof, the facts · nav: folder tabs (DESIGN.md) · footer: one line (DESIGN.md) · hero: split, copy on columns 1-5, the Merge screenshot on 6-12 · signature: the live connect-src line, rendered from the same code that sets the header · material: real: 13 tools, the CSP, AGPL, offline use; pictures: a screenshot of the Merge tool; absent: metrics, quotes, logos */
+/* Hallmark · v2.0.0 · system: DESIGN.md (manila folder and index tabs, locked; no theme dealt) · genre: editorial · job: try a tool · shape: Workbench, a centred promise, the tool index, the proof, the facts · nav: folder tabs (DESIGN.md) · footer: one line (DESIGN.md) · hero: centred copy, no picture · signature: the live connect-src line, rendered from the same code that sets the header · material: real: 13 tools, the CSP, AGPL, offline use; pictures: none; absent: metrics, quotes, logos */
 /* Hallmark · pre-emit critique: P4 H4 E4 S4 R5 V4 · weakest: H, the hero picture is a plain screenshot; kept it because it is the product doing its job, framed as a sheet on the folder rather than a fake browser */
 /* waive 58: the privacy page's H1 is the title the brief names ("How to verify we never upload your files"), 8 words on a Read page */
 /* waive 42: nav and footer are the tool UI's own folder tabs and one-line footer from DESIGN.md, shared by every page */
@@ -28,17 +28,12 @@
   }
 
   /* Hero: the promise beside the product doing its job. */
+  /* Hero: the promise, centred, with no picture beside it. */
   .hero {
     display: grid;
-    gap: var(--space-6);
-    align-items: center;
-  }
-
-  @media (min-width: 64rem) {
-    .hero {
-      grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
-      min-height: min(30rem, calc(100dvh - 10rem));
-    }
+    justify-items: center;
+    text-align: center;
+    padding-block: var(--space-6);
   }
 
   .hero h1 {
@@ -55,33 +50,29 @@
     font-size: 1.25rem;
     color: var(--ink-soft);
     max-width: 34ch;
+    margin-inline: auto;
     text-wrap: pretty;
   }
 
   .hero-actions {
     display: flex;
     flex-wrap: wrap;
+    justify-content: center;
     align-items: center;
     gap: var(--space-3) var(--space-5);
     margin-top: var(--space-5);
   }
 
-  .hero-shot {
-    margin: 0;
-    min-width: 0;
+  /* Tool index: the folder's contents, grouped like divider sections. Focus lands here from
+     "Choose a tool" so Tab continues into the list; the section itself shows no ring. */
+  .index {
+    scroll-margin-top: var(--space-5);
+
+    &:focus {
+      outline: none;
+    }
   }
 
-  .hero-shot img {
-    display: block;
-    width: 100%;
-    height: auto;
-    border: 1px solid var(--paper-edge);
-    border-radius: var(--radius);
-    box-shadow: var(--shadow);
-    background: var(--paper);
-  }
-
-  /* Tool index: the folder's contents, grouped like divider sections. */
   .index h2,
   .facts h2 {
     font-size: clamp(1.5rem, 1.2rem + 1vw, 2rem);
@@ -120,10 +111,19 @@
     grid-template-areas: 'tab name' 'tab desc';
     column-gap: var(--space-3);
     align-items: start;
-    padding: var(--space-3) 0;
+    /* Bleeds into the card's padding so the hover fill has room around the text. */
+    margin-inline: calc(-1 * var(--space-2));
+    padding: var(--space-3) var(--space-2);
     border-top: 1px solid var(--paper-edge);
+    border-radius: var(--radius);
     color: var(--ink);
     text-decoration: none;
+    transition: background-color 140ms var(--ease-out);
+
+    &:hover,
+    &:focus-visible {
+      background: color-mix(in oklab, var(--primary) 8%, var(--paper));
+    }
   }
 
   .index-group li:first-child .index-link {
@@ -269,7 +269,8 @@
   }
 
   @media (prefers-reduced-motion: reduce) {
-    .index-name {
+    .index-name,
+    .index-link {
       transition: none;
     }
   }

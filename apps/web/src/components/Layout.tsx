@@ -3,6 +3,7 @@ import { Link } from '../router.tsx';
 import { SITE } from '../site.ts';
 import { TOOL_GROUPS } from '../tools.ts';
 import { Icon } from './Icon.tsx';
+import { Logo } from './Logo.tsx';
 import { UpdateBanner } from './UpdateBanner.tsx';
 import './Layout.css';
 
@@ -42,8 +43,8 @@ export function Layout({ path, children }: { path: string; children: ReactNode }
       </a>
       <header className="band">
         <div className="band-inner">
-          <Link className="wordmark" href="/">
-            {SITE.name}
+          <Link className="wordmark" href="/" aria-current={path === '/' ? 'page' : undefined}>
+            <Logo />
           </Link>
           <nav aria-label="Tools" ref={nav} onKeyDown={onKeyDown}>
             <ul className="tabs">

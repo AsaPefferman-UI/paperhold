@@ -1,10 +1,20 @@
-import { useEffect } from 'react';
+import { useEffect, type MouseEvent } from 'react';
 import { contentSecurityPolicy } from '../../security-headers.ts';
 import { Icon } from '../components/Icon.tsx';
 import { Link } from '../router.tsx';
 import { SITE } from '../site.ts';
 import { PAGES, TOOL_GROUPS } from '../tools.ts';
 import '../landing.css';
+
+/** Glide to the tool index (instant under reduced motion) and start keyboard focus there. */
+function toTools(e: MouseEvent<HTMLAnchorElement>) {
+  const target = document.getElementById('tools');
+  if (!target) return;
+  e.preventDefault();
+  const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  target.scrollIntoView({ behavior: reduce ? 'auto' : 'smooth', block: 'start' });
+  target.focus({ preventScroll: true });
+}
 
 export default function Home() {
   useEffect(() => {
@@ -22,7 +32,7 @@ export default function Home() {
           <h1 id="hero-title">Your PDFs never leave this tab</h1>
           <p className="hero-lede">Merge, split, compress, sign and OCR, all on your own device.</p>
           <div className="hero-actions">
-            <a className="button button-primary" href="#tools">
+            <a className="button button-primary" href="#tools" onClick={toTools}>
               Choose a tool
             </a>
             <Link className="text-link" href="/privacy">
@@ -30,19 +40,13 @@ export default function Home() {
             </Link>
           </div>
         </div>
-        <figure className="hero-shot">
-          <img
-            src="/landing/merge-tool.webp"
-            width={1280}
-            height={720}
-            alt="The Merge tool with three PDFs listed in order, each with a numbered index tab."
-            fetchPriority="high"
-          />
-        </figure>
       </section>
 
-      <section id="tools" className="index" aria-labelledby="tools-title">
-        <h2 id="tools-title">Every tool, in one folder</h2>
+      <section id="tools" className="index" aria-labelledby="tools-title" tabIndex={-1}>
+        {/* Kept for screen readers and the heading outline; not shown. */}
+        <h2 id="tools-title" className="visually-hidden">
+          All tools
+        </h2>
         <div className="index-groups">
           {TOOL_GROUPS.map((g) => (
             <div key={g.title} className="index-group">

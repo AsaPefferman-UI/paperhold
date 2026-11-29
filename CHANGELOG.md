@@ -6,6 +6,19 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Changed
+
+- Brand pack: the folder-lock mark and "paperhold.app" wordmark (sources in `docs/brand/`) in the
+  header, favicon (SVG plus `favicon.ico`), app icons, Open Graph images and landing screenshot.
+  Browser theme colour and manifest colours follow the lighter manila.
+- Home page: a folder tab rises behind the logo and joins the page, as the current tab does on
+  tool pages (still under reduced motion; hidden on phones, where the logo has its own row).
+  Active header tabs get a faint shadow; the header has 4px more room above the tabs.
+- Switching to a tool in another group replays the same rise on its header tab.
+- Home page: the hero screenshot is gone and the title, subtitle and buttons are centred;
+  "Choose a tool" glides to the tool index (instant under reduced motion). The index heading is
+  visually hidden, and tool rows get a hover fill.
+
 ## [1.0.0] - 2026-11-28
 
 First public release.

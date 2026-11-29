@@ -31,7 +31,7 @@
   .band-inner {
     max-width: 72rem;
     margin: 0 auto;
-    padding: var(--space-3) var(--space-4) 0;
+    padding: var(--space-4) var(--space-4) 0;
     display: flex;
     flex-wrap: wrap;
     align-items: end;
@@ -48,17 +48,83 @@
     }
   }
 
+  /* The logo sits in a folder tab's box; on the home page the tab rises up behind it. */
   .wordmark {
-    font-weight: 800;
-    font-size: 1.125rem;
-    letter-spacing: -0.01em;
+    position: relative;
+    isolation: isolate;
+    display: block;
+    margin-bottom: -1px;
+    padding: var(--space-2) var(--space-3) calc(var(--space-1) + 1px);
+    border-radius: var(--radius) var(--radius) 0 0;
     color: var(--on-manila);
-    text-decoration: none;
-    /* Centres the wordmark on the 44px tabs it sits beside. */
-    padding-bottom: var(--space-2);
 
     &:hover {
       color: var(--on-manila);
+    }
+
+    /* Only where the logo shares the tab row, so the tab can join the page below it. */
+    @media (min-width: 40.0625rem) {
+      &[aria-current='page'] {
+        color: var(--ink);
+
+        &::before {
+          transform: none;
+          clip-path: inset(-6px -6px 0 -6px);
+          animation: tab-rise 420ms var(--ease-out);
+        }
+      }
+    }
+  }
+
+  /* The folder tab itself, shared by the logo and the group tabs. It waits below the band's edge;
+     when its tab becomes current it slides up, the clip moving with it so it rises out of the page.
+     Switching to a tool in another group (or going home) replays the rise. */
+  .wordmark::before,
+  .tab-link::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    border: 1px solid var(--manila-edge);
+    border-bottom: 0;
+    border-radius: var(--radius) var(--radius) 0 0;
+    background: var(--grain), var(--manila-ground);
+    box-shadow: var(--tab-shadow);
+    transform: translateY(101%);
+    clip-path: inset(-6px -6px 101% -6px);
+
+    @media (prefers-reduced-motion: reduce) {
+      animation: none !important;
+    }
+  }
+
+  @keyframes tab-rise {
+    from {
+      transform: translateY(101%);
+      clip-path: inset(-6px -6px 101% -6px);
+    }
+  }
+
+  /* Brand mark: ink follows the band's text colour, the folder keeps its brand manila. */
+  .logo {
+    display: block;
+    height: 2.5rem;
+    width: auto;
+
+    & .logo-ink {
+      fill: currentColor;
+    }
+
+    & .logo-keyhole {
+      fill: var(--on-manila);
+    }
+
+    & .logo-folder {
+      fill: var(--logo-folder);
+    }
+
+    & .logo-folder-back {
+      fill: var(--logo-folder-back);
     }
   }
 
@@ -81,6 +147,8 @@
   }
 
   .tab-link {
+    position: relative;
+    isolation: isolate;
     display: inline-flex;
     align-items: center;
     gap: var(--space-1);
@@ -110,22 +178,43 @@
       background: color-mix(in srgb, var(--paper) 45%, transparent);
     }
 
-    /* The current tool's group: the tab joins the page below it. */
-    &[data-current] {
-      color: var(--ink);
-      background: var(--grain), var(--manila-ground);
-      border-color: var(--manila-edge);
+    /* Covers the 1px transparent border too, so the tab's edge lines up with the band's. */
+    &::before {
+      inset: -1px -1px 0;
     }
 
-    /* Open: the tab is pulled up out of the folder with its menu. */
+    /* The current tool's group: the tab rises and joins the page below it. */
+    &[data-current] {
+      color: var(--ink);
+
+      &::before {
+        transform: none;
+        clip-path: inset(-6px -6px 0 -6px);
+        animation: tab-rise 420ms var(--ease-out);
+      }
+    }
+
+    /* Open: the tab is pulled up out of the folder with its menu, at once. */
     &[aria-expanded='true'] {
       color: var(--ink);
-      background: var(--paper);
-      border-color: var(--paper-edge);
+
+      &::before {
+        transform: none;
+        clip-path: inset(-6px -6px 0 -6px);
+        animation: none;
+        background: var(--paper);
+        border-color: var(--paper-edge);
+        box-shadow: none;
+      }
 
       & .icon {
         transform: rotate(180deg);
       }
+    }
+
+    /* The current group's tab keeps its rise while open, so closing the menu doesn't replay it. */
+    &[data-current][aria-expanded='true']::before {
+      animation: tab-rise 420ms var(--ease-out);
     }
 
     @media (prefers-reduced-motion: reduce) {

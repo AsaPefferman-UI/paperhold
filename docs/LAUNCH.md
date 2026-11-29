@@ -32,7 +32,7 @@ two secrets in step 14.
    corepack pnpm check:launch                        # must print "Launch config OK"
    corepack pnpm build && corepack pnpm test:e2e
    ```
-   Commit the changed files (`site.config.ts`, `wrangler.toml`, `apps/web/public/{icons,og,landing}`,
+   Commit the changed files (`site.config.ts`, `wrangler.toml`, `apps/web/public/{icons,og}`,
    `docs/screenshot-merge.png`).
 
 ## B. Repository

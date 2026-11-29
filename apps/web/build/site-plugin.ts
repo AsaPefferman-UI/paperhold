@@ -126,8 +126,8 @@ export function webManifest(site: SiteConfig): string {
       start_url: '/',
       scope: '/',
       display: 'standalone',
-      background_color: '#efdca6',
-      theme_color: '#e3c46e',
+      background_color: '#f6ebcb',
+      theme_color: '#ecd38f',
       icons: [
         { src: '/icons/icon-192.png', sizes: '192x192', type: 'image/png' },
         { src: '/icons/icon-512.png', sizes: '512x512', type: 'image/png' },

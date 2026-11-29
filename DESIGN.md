@@ -21,8 +21,19 @@ separately with their own brief.
 | Index tabs 0-3                            | `#c13a22` `#2a7d45` `#2f5fd0` `#6f42b8` | lighter variants      |
 
 Type: system UI stack, body 16px/1.5, h1 clamp 28-40px, tabular numerals for sizes and counts.
-Spacing scale 4/8/12/16/24/32/48px. One radius (6px). One shadow (soft, offset). A faint paper
+Spacing scale 4/8/12/16/24/32/48px. One radius (6px). One shadow (soft, offset) for sheets, plus a faint
+`--tab-shadow` that lifts the active header tab (up and out, never below its edge). A faint paper
 grain (`--grain`, an inline SVG noise tile) lies over the band and ground, never over sheets.
+
+## Brand
+
+The mark (a folder with a padlock shackle) and the traced "paperhold.app" wordmark live in
+[docs/brand/](docs/brand/README.md) as editable SVGs, with colour, inverted and one-colour variants.
+The header draws the full mark inline (`Logo.tsx`): ink follows `--on-manila`, the folder keeps
+`--logo-folder` / `--logo-folder-back`. On the home page a folder tab rises behind the mark and joins the
+page (where the mark shares the tab row); on that ground the lettering takes `--ink`, so dark mode
+shows the inverted variant. `favicon.svg` and `favicon.ico` come from the pack; app
+icons, Open Graph images and the landing screenshot are regenerated from them with `pnpm images`.
 
 ## Components
 

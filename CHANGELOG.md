@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+## [1.0.1] - 2026-11-29
+
 ### Fixed
 
 - Returning visitors got a browser error page on every page load: the service worker had cached
@@ -119,5 +121,6 @@ First public release.
 - Landing hero screenshot regenerated with the new header, now `merge-tool.webp` (67 KB; the
   grain made the PNG 323 KB).
 
-[Unreleased]: https://github.com/AsaPefferman-UI/paperhold/compare/v1.0.0...HEAD
+[Unreleased]: https://github.com/AsaPefferman-UI/paperhold/compare/v1.0.1...HEAD
+[1.0.1]: https://github.com/AsaPefferman-UI/paperhold/compare/v1.0.0...v1.0.1
 [1.0.0]: https://github.com/AsaPefferman-UI/paperhold/releases/tag/v1.0.0

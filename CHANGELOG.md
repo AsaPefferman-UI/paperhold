@@ -6,6 +6,14 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Fixed
+
+- Three damaged PDFs found by the nightly fuzzer are now refused in milliseconds: a
+  cross-reference stream with a negative field width made Fill form hang forever, and one with
+  `/Size 999999999` and no `/Index` made Merge and Unlock take about 8 seconds before failing.
+- The cross-reference pre-check no longer mistakes a font's glyph-width table (`/W [1 10 500]`)
+  for a cross-reference stream, which could refuse a valid PDF as damaged.
+
 ## [1.0.1] - 2026-11-29
 
 ### Fixed

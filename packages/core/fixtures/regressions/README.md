@@ -5,3 +5,8 @@ op now finishes quickly with a typed error.
 - `xref-huge-field-width.pdf`: xref stream with `/W [1 2 999999999]` (pdf-lib spun on it).
 - `png-truncated-idat.png`: PNG whose IDAT chunk claims more bytes than the file has (pdf-lib's
   PNG decoder spun on it).
+- `xref-huge-size-merge.pdf`, `xref-huge-size-unlock.pdf`: xref stream with `/Size 999999999`
+  and no `/Index`, so pdf-lib walked a billion entries (about 8 s locally, over the CI budget)
+  before failing.
+- `xref-negative-width.pdf`: xref stream with `/W [1 -1 2147483648]`; the negative width put
+  pdf-lib's parser in an endless loop (Fill form's inspection never finished).

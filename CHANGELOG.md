@@ -6,8 +6,13 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+## [1.0.2] - 2026-12-04
+
 ### Fixed
 
+- Images to PDF refuses an image whose header claims an enormous size (a 1×1 GIF whose frame
+  claimed 4306×105174 pixels) before decoding it, instead of trying to allocate the full canvas
+  and hanging. GIF, WebP and BMP headers are now checked before decoding.
 - Three damaged PDFs found by the nightly fuzzer are now refused in milliseconds: a
   cross-reference stream with a negative field width made Fill form hang forever, and one with
   `/Size 999999999` and no `/Index` made Merge and Unlock take about 8 seconds before failing.
@@ -129,6 +134,7 @@ First public release.
 - Landing hero screenshot regenerated with the new header, now `merge-tool.webp` (67 KB; the
   grain made the PNG 323 KB).
 
-[Unreleased]: https://github.com/AsaPefferman-UI/paperhold/compare/v1.0.1...HEAD
+[Unreleased]: https://github.com/AsaPefferman-UI/paperhold/compare/v1.0.2...HEAD
+[1.0.2]: https://github.com/AsaPefferman-UI/paperhold/compare/v1.0.1...v1.0.2
 [1.0.1]: https://github.com/AsaPefferman-UI/paperhold/compare/v1.0.0...v1.0.1
 [1.0.0]: https://github.com/AsaPefferman-UI/paperhold/releases/tag/v1.0.0

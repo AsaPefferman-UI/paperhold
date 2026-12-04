@@ -1,7 +1,7 @@
 {
   "name": "pdf-tools",
   "private": true,
-  "version": "1.0.1",
+  "version": "1.0.2",
   "description": "Free, private PDF tools that run entirely in your browser.",
   "license": "AGPL-3.0-only",
   "type": "module",

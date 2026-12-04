@@ -5,6 +5,8 @@ op now finishes quickly with a typed error.
 - `xref-huge-field-width.pdf`: xref stream with `/W [1 2 999999999]` (pdf-lib spun on it).
 - `png-truncated-idat.png`: PNG whose IDAT chunk claims more bytes than the file has (pdf-lib's
   PNG decoder spun on it).
+- `gif-huge-frame.gif`: 1×1 GIF whose frame descriptor claims 4306×105174 pixels. Decoders
+  allocated the full ~450-megapixel canvas before the size check ran (nightly fuzz, Dec 2026).
 - `xref-huge-size-merge.pdf`, `xref-huge-size-unlock.pdf`: xref stream with `/Size 999999999`
   and no `/Index`, so pdf-lib walked a billion entries (about 8 s locally, over the CI budget)
   before failing.

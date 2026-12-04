@@ -7,6 +7,63 @@ export type ImageFormat = 'jpeg' | 'png' | 'heic' | 'webp' | 'gif' | 'bmp' | 'av
 const ascii = (b: Uint8Array, at: number, len: number) =>
   String.fromCharCode(...b.subarray(at, at + len));
 
+/** Largest image we convert, in pixels. Checked before decoding as well as after. */
+export const MAX_IMAGE_PIXELS = 100_000_000;
+
+const u16le = (b: Uint8Array, at: number) => b[at]! | (b[at + 1]! << 8);
+const u24le = (b: Uint8Array, at: number) => u16le(b, at) | (b[at + 2]! << 16);
+
+/**
+ * Largest pixel area a GIF, WebP or BMP will decode to, read from its headers without decoding;
+ * undefined when the headers can't be read (the decoder then reports the damage). A GIF counts
+ * every frame's extent, since a frame can claim to be far larger than the logical screen.
+ */
+export function declaredPixels(b: Uint8Array, format: ImageFormat): number | undefined {
+  if (format === 'gif') {
+    if (b.length < 13) return undefined;
+    let max = u16le(b, 6) * u16le(b, 8);
+    let o = 13 + (b[10]! & 0x80 ? 3 << ((b[10]! & 7) + 1) : 0);
+    const skipSubBlocks = () => {
+      while (o < b.length && b[o] !== 0) o += b[o]! + 1;
+      o++;
+    };
+    while (o < b.length) {
+      const block = b[o]!;
+      if (block === 0x2c) {
+        if (o + 10 > b.length) break;
+        const right = u16le(b, o + 1) + u16le(b, o + 5);
+        const bottom = u16le(b, o + 3) + u16le(b, o + 7);
+        max = Math.max(max, right * bottom);
+        const packed = b[o + 9]!;
+        o += 10 + (packed & 0x80 ? 3 << ((packed & 7) + 1) : 0) + 1; // + LZW minimum code size
+        skipSubBlocks();
+      } else if (block === 0x21) {
+        o += 2;
+        skipSubBlocks();
+      } else break; // trailer (0x3b) or damage
+    }
+    return max;
+  }
+  if (format === 'webp') {
+    if (b.length < 30) return undefined;
+    const chunk = ascii(b, 12, 4);
+    if (chunk === 'VP8X') return (u24le(b, 24) + 1) * (u24le(b, 27) + 1);
+    if (chunk === 'VP8 ') return (u16le(b, 26) & 0x3fff) * (u16le(b, 28) & 0x3fff);
+    if (chunk === 'VP8L') {
+      const bits = (b[21]! | (b[22]! << 8) | (b[23]! << 16) | (b[24]! << 24)) >>> 0;
+      return ((bits & 0x3fff) + 1) * (((bits >>> 14) & 0x3fff) + 1);
+    }
+    return undefined;
+  }
+  if (format === 'bmp') {
+    if (b.length < 26) return undefined;
+    const view = new DataView(b.buffer, b.byteOffset, b.byteLength);
+    if (view.getUint32(14, true) === 12) return u16le(b, 18) * u16le(b, 20); // OS/2 core header
+    return Math.abs(view.getInt32(18, true)) * Math.abs(view.getInt32(22, true));
+  }
+  return undefined;
+}
+
 /** Identify an image by its magic bytes, never by file name or MIME type. */
 export function sniffImage(b: Uint8Array): ImageFormat {
   if (b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return 'jpeg';
@@ -165,7 +222,7 @@ export function validatePng(b: Uint8Array): void {
   ) {
     throw bad('incomplete');
   }
-  if (width * height > 100_000_000)
+  if (width * height > MAX_IMAGE_PIXELS)
     throw new PdfToolsError('too_large', 'This image is too large to convert.');
   // Raw size: each row is a filter byte plus packed samples; Adam7 passes each have their own rows.
   const rowBytes = (w: number) => 1 + Math.ceil((w * channels * bitDepth) / 8);

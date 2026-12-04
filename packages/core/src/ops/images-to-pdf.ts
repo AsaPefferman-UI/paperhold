@@ -1,6 +1,13 @@
 import { degrees, PDFDocument, type PDFImage } from 'pdf-lib';
 import { PdfToolsError } from '../errors.ts';
-import { jpegOrientation, orientationDegrees, sniffImage, validatePng } from '../images.ts';
+import {
+  declaredPixels,
+  jpegOrientation,
+  MAX_IMAGE_PIXELS,
+  orientationDegrees,
+  sniffImage,
+  validatePng,
+} from '../images.ts';
 import { PDF_MIME } from '../output.ts';
 import type { OpContext, OpOutput } from '../protocol.ts';
 
@@ -35,6 +42,11 @@ export async function imagesToPdf(args: ImagesToPdfArgs, ctx: OpContext): Promis
     if (format !== 'jpeg' && format !== 'png') {
       if (format === 'unknown') {
         throw new PdfToolsError('unsupported', `${file.name}: this is not an image we can read.`);
+      }
+      // Reject before decoding: a decoder allocates the full canvas first, which takes seconds
+      // and gigabytes for a damaged header claiming hundreds of millions of pixels.
+      if ((declaredPixels(bytes, format) ?? 0) > MAX_IMAGE_PIXELS) {
+        throw new PdfToolsError('too_large', `${file.name}: This image is too large to convert.`);
       }
       if (!ctx.services?.decodeImage) {
         throw new PdfToolsError(

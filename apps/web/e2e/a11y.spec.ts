@@ -15,6 +15,11 @@ test.skip(
 );
 
 async function expectNoAxeViolations(page: Page) {
+  // Let colour transitions finish first: axe measured a button halfway through its
+  // disabled-to-enabled fade (contrast 1.15 to 1.43, different each run) and failed at random.
+  await page.evaluate(() =>
+    Promise.all(document.getAnimations().map((a) => a.finished.catch(() => undefined))),
+  );
   // Full details for violations only: same rules and verdicts, smaller result payload.
   const results = await new AxeBuilder({ page })
     .withTags(TAGS)

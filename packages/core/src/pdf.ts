@@ -14,32 +14,54 @@ export function looksLikePdf(bytes: Uint8Array): boolean {
   return false;
 }
 
+/** More objects than any real PDF under the 1 GB size limit has. */
+const MAX_XREF_ENTRIES = 10_000_000;
+
 /**
  * Reject structures that make pdf-lib's parser spin for minutes on a tiny file (found by the
- * fuzzer): cross-reference streams with absurd field widths (`/W`) or entry counts (`/Index`).
- * Scans in overlapping chunks so large files are not decoded to one huge string.
+ * fuzzer): cross-reference streams with absurd or negative field widths (`/W`, a negative width
+ * loops forever) or entry counts (`/Index`, or `/Size` when there is no `/Index`: pdf-lib then
+ * walks every one of them however short the stream is).
+ * Only cross-reference stream dictionaries (`/Type /XRef`) are checked: fonts use `/W` too,
+ * for glyph widths, and must not be mistaken for one. Each dictionary is read from its `obj`
+ * keyword to its `stream` keyword. Scans in overlapping chunks so large files are not decoded
+ * to one huge string.
  */
 export function preflight(bytes: Uint8Array): void {
   const CHUNK = 4 * 1024 * 1024;
-  const OVERLAP = 256;
+  const WINDOW = 4096; // how far a dictionary may reach either side of its /Type entry
+  const OVERLAP = 2 * WINDOW;
   const decoder = new TextDecoder('latin1');
-  const widths = /\/W\s*\[\s*(\d+)\s+(\d+)\s+(\d+)\s*\]/g;
-  const index = /\/Index\s*\[([\d\s]{1,2000})\]/g;
+  const xref = /\/Type\s*\/XRef\b/g;
+  const num = String.raw`([-+]?(?:\d+\.?\d*|\.\d+))`;
+  const widths = new RegExp(String.raw`\/W\s*\[\s*${num}\s+${num}\s+${num}\s*\]`);
+  const index = /\/Index\s*\[([\d\s]{1,2000})\]/;
+  const size = /\/Size\s+(\d{1,20})/;
+  const invalid = () =>
+    new PdfToolsError('damaged', 'This PDF has an invalid cross-reference table.');
   for (let start = 0; start < bytes.length; start += CHUNK) {
     const text = decoder.decode(
       bytes.subarray(start, Math.min(bytes.length, start + CHUNK + OVERLAP)),
     );
-    for (const m of text.matchAll(widths)) {
-      if ([m[1], m[2], m[3]].some((w) => Number(w) > 8)) {
-        throw new PdfToolsError('damaged', 'This PDF has an invalid cross-reference table.');
-      }
-    }
-    for (const m of text.matchAll(index)) {
-      const nums = m[1]!.trim().split(/\s+/).map(Number);
-      let total = 0;
-      for (let i = 1; i < nums.length; i += 2) total += nums[i]!;
-      if (total > 10_000_000) {
-        throw new PdfToolsError('damaged', 'This PDF has an invalid cross-reference table.');
+    for (const m of text.matchAll(xref)) {
+      const at = m.index;
+      const obj = text.lastIndexOf('obj', at);
+      const stream = text.indexOf('stream', at);
+      const dict = text.slice(
+        obj >= 0 && at - obj <= WINDOW ? obj : Math.max(0, at - WINDOW),
+        stream >= 0 && stream - at <= WINDOW ? stream : at + WINDOW,
+      );
+      const w = widths.exec(dict);
+      if (w && [w[1], w[2], w[3]].map(Number).some((x) => !Number.isInteger(x) || x < 0 || x > 8))
+        throw invalid();
+      const s = size.exec(dict);
+      if (s && Number(s[1]) > MAX_XREF_ENTRIES) throw invalid();
+      const ix = index.exec(dict);
+      if (ix) {
+        const nums = ix[1]!.trim().split(/\s+/).map(Number);
+        let total = 0;
+        for (let i = 1; i < nums.length; i += 2) total += nums[i]!;
+        if (total > MAX_XREF_ENTRIES) throw invalid();
       }
     }
   }

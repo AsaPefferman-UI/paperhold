@@ -21,6 +21,16 @@
     --gap: var(--space-2);
   }
 
+  /* "Existing text" is a toggle: show when it is on. */
+  .edit-add .button[aria-pressed='true'] {
+    background: color-mix(in oklab, var(--primary) 18%, var(--paper));
+    box-shadow: inset 0 0 0 2px var(--primary);
+
+    @media (forced-colors: active) {
+      outline: 2px solid ButtonText;
+    }
+  }
+
   .edit-layout {
     display: grid;
     gap: var(--space-5);
@@ -217,5 +227,73 @@
       font-weight: 700;
       background: color-mix(in oklab, var(--primary) 14%, var(--paper));
     }
+  }
+
+  /* Text already on the page, shown while "Existing text" is on. */
+  .edit-run {
+    position: absolute;
+    box-sizing: border-box;
+    min-width: 0;
+    min-height: 0;
+    padding: 0;
+    border: 1px solid color-mix(in oklab, var(--primary) 70%, transparent);
+    border-radius: 2px;
+    background: color-mix(in oklab, var(--primary) 8%, transparent);
+    cursor: pointer;
+
+    &[data-state='fixed'] {
+      border-style: dashed;
+      border-color: color-mix(in oklab, var(--ink) 45%, transparent);
+      background: none;
+    }
+
+    &[data-state='removed'] {
+      border-color: var(--danger);
+    }
+
+    &:hover {
+      background: color-mix(in oklab, var(--primary) 18%, transparent);
+    }
+
+    &[data-selected],
+    &:focus-visible {
+      outline: 2px solid var(--focus);
+      outline-offset: 2px;
+      box-shadow: 0 0 0 4px var(--paper);
+    }
+
+    @media (forced-colors: active) {
+      border-color: CanvasText;
+
+      &[data-selected],
+      &:focus-visible {
+        outline-color: Highlight;
+      }
+    }
+  }
+
+  /* Text marked for removal: struck through, never painted over (it is not a cover). */
+  .edit-removed {
+    position: absolute;
+    box-sizing: border-box;
+    border: 1px solid var(--danger);
+    background: repeating-linear-gradient(
+      -45deg,
+      color-mix(in oklab, var(--danger) 55%, transparent) 0 1px,
+      transparent 1px 5px
+    );
+    pointer-events: none;
+
+    @media (forced-colors: active) {
+      border-color: CanvasText;
+      background: none;
+      forced-color-adjust: none;
+      outline: 1px dashed CanvasText;
+    }
+  }
+
+  .edit-text-list {
+    max-height: 24rem;
+    overflow-y: auto;
   }
 }

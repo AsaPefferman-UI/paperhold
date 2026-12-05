@@ -407,7 +407,10 @@ describe('removeText on the fuzz content corpus', () => {
       expect(data.removed, name).toEqual([{ page: 0, runs: editable.length }]);
       await expectValidPdf(bytes);
       const left = (await inspect(bytes))[0]!.runs;
-      expect(left.filter((r) => r.editable === true), name).toEqual([]);
+      expect(
+        left.filter((r) => r.editable === true),
+        name,
+      ).toEqual([]);
     }
   });
 });

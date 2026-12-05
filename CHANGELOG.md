@@ -6,6 +6,24 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Added
+
+- Edit PDF can remove or replace text already on a page. "Existing text" outlines the text it can
+  reach; Remove takes those words out of the page itself, and Replace removes them and adds new
+  text in their place in the closest standard font. Before the download is offered, the saved
+  file is read back twice (by Paperhold and by pdf.js) to check the words are gone, that the rest
+  of the page is unchanged and that no old copy of the page is left in the file.
+- Text Edit PDF can't remove is listed with the reason (for example Type 3 or vertical fonts,
+  clipping text, or text the document's accessibility tags describe). Removal does not reach
+  pictures of text, embedded graphics, form fields, comments, bookmarks, attachments, metadata or
+  the letter shapes in embedded fonts, and the tool says so. It is not certified redaction.
+- Edit PDF warns that any edit breaks a PDF's digital signature.
+
+### Fixed
+
+- Edit PDF: Undo no longer needs an extra press after a settings field was focused without a
+  change.
+
 ## [1.1.0] - 2026-12-05
 
 ### Added

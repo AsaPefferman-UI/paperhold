@@ -37,7 +37,8 @@ export const TOOLS: readonly ToolMeta[] = [
     path: '/edit',
     name: 'Edit PDF',
     tab: 'Edit',
-    description: 'Add text, images, shapes and highlights to a PDF, or cover parts of a page.',
+    description:
+      'Add text, images, shapes and highlights to a PDF, and replace or delete text that is already there.',
     accept: 'application/pdf,.pdf',
     input:
       'One PDF file, then the text you type, images you choose and shapes you place on its pages',

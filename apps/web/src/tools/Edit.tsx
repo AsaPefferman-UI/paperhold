@@ -2,6 +2,7 @@ import {
   EDIT_LIMITS,
   LINE_HEIGHT,
   listCharacters,
+  shapeStroke,
   TEXT_ASCENT,
   toOpError,
   unsupportedCharacters,
@@ -287,8 +288,10 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
   const stage = useRef<HTMLDivElement>(null);
   const imageInput = useRef<HTMLInputElement>(null);
   const nextId = useRef(1);
-  /** Images picked so far: indexes are taken before the image loads, so quick picks differ. */
-  const imageCount = useRef(0);
+  /** Next image index: taken before the image loads, so quick picks get different indexes. */
+  const nextImage = useRef(0);
+  /** Images added or still loading, towards EDIT_LIMITS.images. A failed pick gives its slot back. */
+  const imageSlots = useRef(0);
   const imageUrls = useRef<string[]>([]);
   const drag = useRef<{
     id: number;
@@ -317,7 +320,10 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
   const unsaved = items.length > 0 && state.status !== 'done';
   useEffect(() => {
     if (!unsaved) return;
-    const onBeforeUnload = (e: BeforeUnloadEvent) => e.preventDefault();
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = ''; // older browsers prompt only when this is set
+    };
     window.addEventListener('beforeunload', onBeforeUnload);
     const removeGuard = setLeaveGuard(() => LEAVE_MESSAGE);
     return () => {
@@ -435,11 +441,12 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
       setImageError('Choose a PNG or JPG image.');
       return;
     }
-    if (imageCount.current >= EDIT_LIMITS.images) {
+    if (imageSlots.current >= EDIT_LIMITS.images) {
       setImageError(`You can add up to ${EDIT_LIMITS.images} images.`);
       return;
     }
-    const index = imageCount.current++;
+    imageSlots.current++;
+    const index = nextImage.current++;
     const url = URL.createObjectURL(f);
     imageUrls.current.push(url);
     const aspect = await new Promise<number>((resolve) => {
@@ -449,6 +456,7 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
       img.src = url;
     });
     if (!aspect) {
+      imageSlots.current--;
       URL.revokeObjectURL(url);
       setImageError('That image could not be read.');
       return;
@@ -638,6 +646,7 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
   const coveredAfterSave =
     state.status === 'done' ? ((state.data as EditResult | undefined)?.coveredAnnotations ?? 0) : 0;
   const ptWidth = view.info?.width ?? 612;
+  const ptHeight = view.info?.height ?? 792;
 
   return (
     <ToolPage
@@ -658,7 +667,8 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
             setSelected(null);
             dispatch({ type: 'clear' });
             setImages([]);
-            imageCount.current = 0;
+            nextImage.current = 0;
+            imageSlots.current = 0;
             forgetImages();
             reset();
           }}
@@ -778,6 +788,7 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
                     key={item.id}
                     item={item}
                     image={item.kind === 'image' ? images[item.image]?.url : undefined}
+                    pagePt={{ width: ptWidth, height: ptHeight }}
                     selected={item.id === selected}
                     onFocus={() => setSelected(item.id)}
                     onKeyDown={(e) => onItemKeyDown(e, item)}
@@ -904,6 +915,7 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
 function ItemView({
   item,
   image,
+  pagePt,
   selected,
   onFocus,
   onKeyDown,
@@ -913,6 +925,8 @@ function ItemView({
 }: {
   item: Item;
   image: string | undefined;
+  /** Page size as displayed, in points. */
+  pagePt: { width: number; height: number };
   selected: boolean;
   onFocus: () => void;
   onKeyDown: (e: KeyboardEvent<HTMLElement>) => void;
@@ -966,7 +980,15 @@ function ItemView({
         Object.assign(style, {
           '--stroke': item.stroke ?? 'transparent',
           '--fill': item.fill ?? 'transparent',
-          '--stroke-width': String(item.stroke ? item.strokeWidth : 0),
+          '--stroke-width': String(
+            item.stroke
+              ? shapeStroke(
+                  item.strokeWidth,
+                  item.width * pagePt.width,
+                  item.height * pagePt.height,
+                )
+              : 0,
+          ),
         });
       }
       if (item.kind === 'highlight' || item.kind === 'cover') style['--fill'] = item.color;

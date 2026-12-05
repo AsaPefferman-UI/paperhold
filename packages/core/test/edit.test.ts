@@ -441,3 +441,182 @@ describe('edit fidelity', () => {
     expect(unsupportedCharacters('Tab\there\nnext “quoted” €5 – Ω 漢漢')).toEqual(['Ω', '漢']);
   });
 });
+
+/** Insert an EXIF APP1 segment with an orientation tag right after the JPEG SOI marker. */
+function withOrientation(jpeg: Uint8Array, orientation: number): ArrayBuffer {
+  // Little-endian TIFF header, IFD at 8, one SHORT entry 0x0112, no next IFD.
+  const tiff = [0x49, 0x49, 0x2a, 0, 8, 0, 0, 0, 1, 0, 0x12, 0x01, 3, 0, 1, 0, 0, 0];
+  const payload = [0x45, 0x78, 0x69, 0x66, 0, 0, ...tiff, orientation, 0, 0, 0, 0, 0, 0, 0];
+  const len = payload.length + 2;
+  const out = new Uint8Array([
+    ...jpeg.subarray(0, 2),
+    0xff,
+    0xe1,
+    len >> 8,
+    len & 255,
+    ...payload,
+    ...jpeg.subarray(2),
+  ]);
+  return out.buffer;
+}
+
+const QUADRANTS = {
+  red: [220, 30, 30],
+  green: [30, 180, 30],
+  blue: [30, 30, 220],
+  yellow: [240, 220, 30],
+} as const;
+
+/** A 160 x 80 JPEG stored with red, green / blue, yellow quadrants (top-left first). */
+async function quadrantJpeg(): Promise<Uint8Array> {
+  const { createCanvas } = await import('@napi-rs/canvas');
+  const c = createCanvas(160, 80);
+  const g = c.getContext('2d');
+  const fill = (rgbv: readonly number[], x: number, y: number) => {
+    g.fillStyle = `rgb(${rgbv.join(',')})`;
+    g.fillRect(x, y, 80, 40);
+  };
+  fill(QUADRANTS.red, 0, 0);
+  fill(QUADRANTS.green, 80, 0);
+  fill(QUADRANTS.blue, 0, 40);
+  fill(QUADRANTS.yellow, 80, 40);
+  return new Uint8Array(await c.encode('jpeg', 95));
+}
+
+describe('edit second-round fidelity', () => {
+  it('shows every EXIF orientation, mirrors included, as a browser does', async () => {
+    const jpeg = await quadrantJpeg();
+    // Where a stored point (x, y; origin top-left) shows for each orientation (EXIF spec).
+    const show: Record<number, (x: number, y: number) => [number, number]> = {
+      1: (x, y) => [x, y],
+      2: (x, y) => [1 - x, y],
+      3: (x, y) => [1 - x, 1 - y],
+      4: (x, y) => [x, 1 - y],
+      5: (x, y) => [y, x],
+      6: (x, y) => [1 - y, x],
+      7: (x, y) => [1 - y, 1 - x],
+      8: (x, y) => [y, 1 - x],
+    };
+    const src = await PDFDocument.create();
+    src.addPage([800, 400]);
+    const edits: EditItem[] = [];
+    const images: ArrayBuffer[] = [];
+    for (let o = 1; o <= 8; o++) {
+      const sideways = o >= 5;
+      // Displayed size: 160 x 80, or 80 x 160 when turned. Scale 1 pt per pixel.
+      const [w, h] = sideways ? [80, 160] : [160, 80];
+      const col = (o - 1) % 4;
+      const row = o > 4 ? 1 : 0;
+      images.push(withOrientation(jpeg, o));
+      edits.push(
+        imageItem({
+          x: (20 + col * 195) / 800,
+          y: (20 + row * 200) / 400,
+          width: w / 800,
+          height: h / 400,
+          image: o - 1,
+        }),
+      );
+    }
+    const out = await run(edits, images, 'orient.pdf', await src.save());
+    const r = await renderPage(out.bytes, 1, 1);
+    const stored: [keyof typeof QUADRANTS, number, number][] = [
+      ['red', 0.25, 0.25],
+      ['green', 0.75, 0.25],
+      ['blue', 0.25, 0.75],
+      ['yellow', 0.75, 0.75],
+    ];
+    for (let o = 1; o <= 8; o++) {
+      const e = edits[o - 1] as Extract<EditItem, { kind: 'image' }>;
+      for (const [name, x, y] of stored) {
+        const [dx, dy] = show[o]!(x, y);
+        const got = pixelAt(r, e.x + dx * e.width, e.y + dy * e.height);
+        expect(near(got, QUADRANTS[name], 40), `orientation ${o}: ${name} at ${dx},${dy}`).toBe(
+          true,
+        );
+      }
+    }
+    await expectMatchesGolden(r, 'edit-exif-all-orientations');
+  });
+
+  it('draws a thick outline on a small shape as a solid box inside its bounds', async () => {
+    const src = await PDFDocument.create();
+    src.addPage([400, 400]);
+    const box = (x: number, y: number, w: number, h: number, sw: number, kind: string) =>
+      ({
+        ...rect({ x: x / 400, y: y / 400, width: w / 400, height: h / 400 }),
+        kind,
+        stroke: '#ff0000',
+        strokeWidth: sw,
+      }) as EditItem;
+    const out = await run(
+      [
+        box(40, 40, 12, 12, 12, 'rectangle'),
+        box(100, 40, 12, 12, 40, 'rectangle'),
+        box(160, 40, 12, 12, 13, 'ellipse'),
+        box(40, 120, 12, 60, 40, 'rectangle'),
+        box(100, 120, 12, 60, 40, 'ellipse'),
+      ],
+      [],
+      'small.pdf',
+      await src.save(),
+    );
+    const r = await renderPage(out.bytes, 1, 2);
+    const red = [255, 0, 0];
+    const white = [255, 255, 255];
+    const at = (x: number, y: number) => pixelAt(r, x / 400, y / 400);
+    // Solid inside, nothing outside.
+    expect(near(at(46, 46), red)).toBe(true);
+    expect(near(at(106, 46), red)).toBe(true);
+    expect(near(at(166, 46), red)).toBe(true);
+    expect(near(at(37, 46), white)).toBe(true);
+    expect(near(at(55, 46), white)).toBe(true);
+    expect(near(at(115, 46), white)).toBe(true);
+    // 12 x 60 with a 40 pt line: solid, and the stroke stays within 40..52 across.
+    expect(near(at(46, 150), red)).toBe(true);
+    expect(near(at(37, 150), white)).toBe(true);
+    expect(near(at(55, 150), white)).toBe(true);
+    expect(near(at(46, 117), white)).toBe(true);
+    expect(near(at(46, 183), white)).toBe(true);
+    expect(near(at(106, 150), red)).toBe(true);
+    expect(near(at(115, 150), white)).toBe(true);
+  });
+
+  it('does not count popups or annotations that are never shown', async () => {
+    const src = await PDFDocument.create();
+    const page = src.addPage([612, 792]);
+    const ctx = src.context;
+    const popup = ctx.register(
+      ctx.obj({ Type: 'Annot', Subtype: 'Popup', Rect: [72, 600, 300, 700] }),
+    );
+    const noView = ctx.register(
+      ctx.obj({
+        Type: 'Annot',
+        Subtype: 'Link',
+        Rect: [72, 600, 300, 700],
+        F: 32,
+        Border: [0, 0, 0],
+      }),
+    );
+    const hidden = ctx.register(
+      ctx.obj({
+        Type: 'Annot',
+        Subtype: 'Link',
+        Rect: [72, 600, 300, 700],
+        F: 2,
+        Border: [0, 0, 0],
+      }),
+    );
+    page.node.set(PDFName.of('Annots'), ctx.obj([popup, noView, hidden]));
+    const out = await runOp(
+      'edit',
+      {
+        file: bytesFile('hidden.pdf', await src.save()),
+        images: [],
+        edits: [{ kind: 'cover', page: 0, x: 0, y: 0, width: 1, height: 1, color: '#ffffff' }],
+      },
+      noopCtx,
+    );
+    expect((out.data as EditResult).coveredAnnotations).toBe(0);
+  });
+});

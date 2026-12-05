@@ -58,3 +58,11 @@ export const LINE_HEIGHT = 1.2;
  * size (the standard fonts' ascender). The editor's preview offsets its text to match.
  */
 export const TEXT_ASCENT = { sans: 0.718, serif: 0.683, mono: 0.629 } as const;
+
+/**
+ * Edit PDF: a shape's outline is at most half its shorter side (in points), so it never spills
+ * out of the box; at that width the shape is solid. The op and the editor's preview both use it.
+ */
+export function shapeStroke(strokeWidth: number, widthPt: number, heightPt: number): number {
+  return Math.min(strokeWidth, widthPt / 2, heightPt / 2);
+}

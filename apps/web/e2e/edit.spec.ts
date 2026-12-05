@@ -123,6 +123,16 @@ test('edit: Alt+arrow keys resize and never go Back or Forward', async ({ page }
   await expect(page).toHaveURL(/\/edit$/);
   await expect(rect).toBeFocused();
   expect(await rect.evaluate((el) => (el as HTMLElement).style.width)).not.toBe(width);
+  // The page cancels the key, so the browser never treats it as Back or Forward.
+  const cancelled = await rect.evaluate((el) =>
+    ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].map(
+      (key) =>
+        !el.dispatchEvent(
+          new KeyboardEvent('keydown', { key, altKey: true, bubbles: true, cancelable: true }),
+        ),
+    ),
+  );
+  expect(cancelled).toEqual([true, true, true, true]);
 });
 
 test('edit: asks before leaving with unsaved edits', async ({ page }) => {
@@ -205,4 +215,106 @@ test('no axe violations on edit with items placed', async ({ page, browserName }
     .options({ resultTypes: ['violations'] })
     .analyze();
   expect(results.violations).toEqual([]);
+});
+
+test('edit: the preview puts text where the saved PDF does', async ({ page }) => {
+  await page.goto('/edit');
+  await page.getByLabel(PICK).setInputFiles(fixture('simple.pdf'));
+  await expect(page.getByRole('img', { name: 'Page 1 of 3' })).toBeVisible();
+  await page.getByRole('button', { name: 'Text', exact: true }).click();
+  await page.locator('#edit-text').fill('Baseline check');
+  await page.getByLabel('Size (pt)').fill('48');
+  const text = page.locator('.edit-text');
+  await expect(text).toHaveCSS('font-size', /px/);
+  // The preview's first baseline, as a fraction of the page height from the top.
+  const preview = await text.evaluate((el) => {
+    const mark = document.createElement('span');
+    mark.style.cssText = 'display:inline-block;width:0;height:0;vertical-align:baseline';
+    el.prepend(mark);
+    const y = mark.getBoundingClientRect().bottom;
+    mark.remove();
+    const stage = el.parentElement!.getBoundingClientRect();
+    return (y - stage.top) / stage.height;
+  });
+
+  await page.getByRole('button', { name: 'Save edited PDF' }).click();
+  const bytes = await download(page, /Download simple-edited\.pdf/);
+  const task = getDocument({ data: new Uint8Array(bytes), verbosity: 0 });
+  const pdfPage = await (await task.promise).getPage(1);
+  const height = pdfPage.getViewport({ scale: 1 }).height;
+  const item = (await pdfPage.getTextContent()).items.find(
+    (it) => 'str' in it && it.str === 'Baseline check',
+  ) as { transform: number[] } | undefined;
+  await task.destroy();
+  expect(item).toBeDefined();
+  const saved = (height - item!.transform[5]!) / height;
+  // Within 2 pt: without the preview offset, they differ by about 11 pt at 48 pt.
+  expect(Math.abs(preview - saved) * height).toBeLessThan(2);
+});
+
+test('edit: two quick image picks give two different images', async ({ page }) => {
+  await page.goto('/edit');
+  await page.getByLabel(PICK).setInputFiles(fixture('simple.pdf'));
+  await expect(page.getByRole('img', { name: 'Page 1 of 3' })).toBeVisible();
+  const png = [...readFileSync(fixture('graphic.png'))];
+  const jpg = [...readFileSync(fixture('photo.jpg'))];
+  await page.evaluate(
+    ([a, b]) => {
+      const input = document.querySelector<HTMLInputElement>(
+        'input[type=file][accept="image/png,image/jpeg"]',
+      )!;
+      const pick = (bytes: number[], name: string, type: string) => {
+        const dt = new DataTransfer();
+        dt.items.add(new File([new Uint8Array(bytes)], name, { type }));
+        input.files = dt.files;
+        input.dispatchEvent(new Event('change', { bubbles: true }));
+      };
+      // Both start before either image has loaded.
+      pick(a!, 'graphic.png', 'image/png');
+      pick(b!, 'photo.jpg', 'image/jpeg');
+    },
+    [png, jpg],
+  );
+  const imgs = page.locator('.edit-image img');
+  await expect(imgs).toHaveCount(2);
+  const sources = await imgs.evaluateAll((els) => els.map((el) => (el as HTMLImageElement).src));
+  expect(new Set(sources).size).toBe(2);
+});
+
+test('edit: no prompt with nothing to lose', async ({ page }) => {
+  const dialogs: string[] = [];
+  page.on('dialog', (d) => {
+    dialogs.push(d.type());
+    void d.dismiss();
+  });
+  const home = page.locator('header a.wordmark');
+
+  // A file but no edits.
+  await page.goto('/edit');
+  await page.getByLabel(PICK).setInputFiles(fixture('simple.pdf'));
+  await expect(page.getByRole('img', { name: 'Page 1 of 3' })).toBeVisible();
+  await home.click();
+  expect(new URL(page.url()).pathname).toBe('/');
+
+  // Edits that were saved.
+  await page.goto('/edit');
+  await page.getByLabel(PICK).setInputFiles(fixture('simple.pdf'));
+  await page.getByRole('button', { name: 'Rectangle', exact: true }).click();
+  await page.getByRole('button', { name: 'Save edited PDF' }).click();
+  await download(page, /Download simple-edited\.pdf/);
+  await home.click();
+  expect(new URL(page.url()).pathname).toBe('/');
+  expect(dialogs).toEqual([]);
+});
+
+test('edit: closing the tab with unsaved edits asks first', async ({ page }) => {
+  await page.goto('/edit');
+  await page.getByLabel(PICK).setInputFiles(fixture('simple.pdf'));
+  await page.getByRole('button', { name: 'Rectangle', exact: true }).click();
+  await expect(items(page)).toHaveCount(1);
+  const dialog = page.waitForEvent('dialog');
+  await page.close({ runBeforeUnload: true });
+  const d = await dialog;
+  expect(d.type()).toBe('beforeunload');
+  await d.dismiss();
 });

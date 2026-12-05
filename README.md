@@ -24,8 +24,8 @@ anyone, including us.
 
 ## Tools
 
-Edit PDF (add text, images and shapes, or cover parts of a page; covering is not redaction, and
-existing text cannot be edited yet), Merge, Split, Organize pages (reorder, rotate, delete),
+Edit PDF (add text, images and shapes, or cover parts of a page; a cover hides page content but
+not form fields, comments or links, it is not redaction, and existing text cannot be edited yet), Merge, Split, Organize pages (reorder, rotate, delete),
 Page numbers, Watermark, Compress,
 Images to PDF (JPG, PNG, HEIC and more), PDF to images, Fill form, Sign (visual signature),
 Protect and Unlock (AES-256), and OCR (make scans searchable). Every tool works offline after

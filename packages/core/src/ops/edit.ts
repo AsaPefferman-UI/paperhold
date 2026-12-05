@@ -5,7 +5,9 @@
 // reports how many annotations sit under a cover.
 import {
   BlendMode,
+  concatTransformationMatrix,
   degrees,
+  drawObject,
   PDFArray,
   PDFDict,
   PDFName,
@@ -14,15 +16,17 @@ import {
   type PDFImage,
   PDFNumber,
   type PDFPage,
+  popGraphicsState,
+  pushGraphicsState,
   rgb,
   type RGB,
   StandardFonts,
 } from 'pdf-lib';
 import { PdfToolsError } from '../errors.ts';
-import { jpegOrientation, orientationDegrees, sniffImage, validatePng } from '../images.ts';
+import { jpegOrientation, sniffImage, validatePng } from '../images.ts';
 import { baseName, PDF_MIME } from '../output.ts';
 import { forFile, loadPdf, savePdf } from '../pdf.ts';
-import { EDIT_LIMITS, LINE_HEIGHT, TEXT_ASCENT } from '../limits.ts';
+import { EDIT_LIMITS, LINE_HEIGHT, shapeStroke, TEXT_ASCENT } from '../limits.ts';
 import type { OpContext, OpOutput } from '../protocol.ts';
 import { assertEncodable, toUserSpace, visualPage } from '../stamp.ts';
 import { listCharacters, unsupportedCharacters } from '../winansi.ts';
@@ -149,9 +153,24 @@ function checkBox(e: Box): void {
 /** Embedded images, decoded once each and only when used. */
 interface Picture {
   image: PDFImage;
-  /** Clockwise turn from the JPEG's EXIF orientation, so phone photos show upright. */
-  turn: 0 | 90 | 180 | 270;
+  /** EXIF orientation (1-8) of a JPEG, 1 for PNG: how the stored pixels map to the display. */
+  orientation: number;
 }
+
+/**
+ * Where a stored image's normalised point (x, y; origin top-left) shows, per EXIF orientation:
+ * 2 mirror, 3 turn 180°, 4 flip, 5 transpose, 6 turn 90° clockwise, 7 transverse, 8 turn 270°.
+ */
+const ORIENT: Record<number, (x: number, y: number) => [number, number]> = {
+  1: (x, y) => [x, y],
+  2: (x, y) => [1 - x, y],
+  3: (x, y) => [1 - x, 1 - y],
+  4: (x, y) => [x, 1 - y],
+  5: (x, y) => [y, x],
+  6: (x, y) => [1 - y, x],
+  7: (x, y) => [1 - y, 1 - x],
+  8: (x, y) => [y, 1 - x],
+};
 
 function imageStore(doc: PDFDocument, sources: ArrayBuffer[]) {
   const cache = new Map<number, Picture>();
@@ -181,7 +200,7 @@ function imageStore(doc: PDFDocument, sources: ArrayBuffer[]) {
     );
     const picture: Picture = {
       image: embedded,
-      turn: format === 'jpeg' ? orientationDegrees(jpegOrientation(bytes)) : 0,
+      orientation: format === 'jpeg' ? jpegOrientation(bytes) : 1,
     };
     cache.set(index, picture);
     return picture;
@@ -209,10 +228,9 @@ function fontStore(doc: PDFDocument) {
  */
 function boxOrigin(page: PDFPage, e: Box, inset = 0) {
   const { width: W, height: H } = visualPage(page);
-  const i = Math.min(inset, (e.width * W) / 2, (e.height * H) / 2);
-  const w = e.width * W - 2 * i;
-  const h = e.height * H - 2 * i;
-  const origin = toUserSpace(page, e.x * W + i, H - e.y * H - h - i);
+  const w = e.width * W - 2 * inset;
+  const h = e.height * H - 2 * inset;
+  const origin = toUserSpace(page, e.x * W + inset, H - e.y * H - h - inset);
   return { ...origin, w, h, W, H };
 }
 
@@ -236,7 +254,8 @@ function annotationRects(page: PDFPage): Rect[] {
     const rect = annot?.lookupMaybe(PDFName.of('Rect'), PDFArray);
     if (!annot || !rect || rect.size() !== 4) continue;
     const flags = annot.lookupMaybe(PDFName.of('F'), PDFNumber)?.asNumber() ?? 0;
-    if (flags & 2) continue; // hidden
+    if (flags & (2 | 32)) continue; // Hidden or NoView: not shown, as pdf.js skips them
+    if (annot.lookupMaybe(PDFName.of('Subtype'), PDFName) === PDFName.of('Popup')) continue;
     const n = [0, 1, 2, 3].map((k) => rect.lookupMaybe(k, PDFNumber)?.asNumber() ?? NaN);
     if (!n.every(Number.isFinite)) continue;
     const [x1, y1, x2, y2] = n as Rect;
@@ -332,31 +351,37 @@ export async function edit(args: EditArgs, ctx: OpContext): Promise<OpOutput> {
         }
         case 'image': {
           checkBox(item);
-          const { image: img, turn } = await image(item.image);
-          // The box is the image as displayed. A JPEG with an EXIF turn is stored sideways or
-          // upside down: draw it from the corner that becomes its bottom-left, turned clockwise.
+          const { image: img, orientation } = await image(item.image);
+          // The box is the image as displayed. Map the image's unit square (u, v; origin
+          // bottom-left) through its EXIF orientation into the box, then to user space. Three
+          // points fix the affine matrix, turns and mirrors alike.
           const { width: W, height: H } = visualPage(page);
-          const bw = item.width * W;
-          const bh = item.height * H;
-          const bx = item.x * W;
-          const by = H - item.y * H - bh;
-          const corner =
-            turn === 90
-              ? [bx, by + bh]
-              : turn === 180
-                ? [bx + bw, by + bh]
-                : turn === 270
-                  ? [bx + bw, by]
-                  : [bx, by];
-          const sideways = turn === 90 || turn === 270;
-          const o = toUserSpace(page, corner[0]!, corner[1]!);
-          page.drawImage(img, {
-            x: o.x,
-            y: o.y,
-            width: sideways ? bh : bw,
-            height: sideways ? bw : bh,
-            rotate: degrees(o.angle - turn),
-          });
+          const orient = ORIENT[orientation] ?? ORIENT[1]!;
+          const at = (u: number, v: number) => {
+            const [sx, sy] = orient(u, 1 - v); // display point, origin top-left
+            return toUserSpace(
+              page,
+              (item.x + sx * item.width) * W,
+              H - (item.y + sy * item.height) * H,
+            );
+          };
+          const p0 = at(0, 0);
+          const pu = at(1, 0);
+          const pv = at(0, 1);
+          const name = page.node.newXObject('Image', img.ref);
+          page.pushOperators(
+            pushGraphicsState(),
+            concatTransformationMatrix(
+              pu.x - p0.x,
+              pu.y - p0.y,
+              pv.x - p0.x,
+              pv.y - p0.y,
+              p0.x,
+              p0.y,
+            ),
+            drawObject(name),
+            popGraphicsState(),
+          );
           break;
         }
         case 'rectangle':
@@ -365,7 +390,10 @@ export async function edit(args: EditArgs, ctx: OpContext): Promise<OpOutput> {
           const stroke = item.stroke === null ? undefined : color(item.stroke);
           const fill = item.fill === null ? undefined : color(item.fill);
           if (!stroke && !fill) throw bad('A shape needs an outline or a fill.');
-          const borderWidth = stroke ? strokeWidth(item.strokeWidth) : 0;
+          const { width: W, height: H } = visualPage(page);
+          const borderWidth = stroke
+            ? shapeStroke(strokeWidth(item.strokeWidth), item.width * W, item.height * H)
+            : 0;
           const o = boxOrigin(page, item, borderWidth / 2);
           if (item.kind === 'rectangle') {
             page.drawRectangle({

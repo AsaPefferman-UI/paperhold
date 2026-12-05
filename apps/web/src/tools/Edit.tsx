@@ -1,4 +1,15 @@
-import { EDIT_LIMITS, LINE_HEIGHT, toOpError, type EditItem, type OpError } from '@pdf-tools/core';
+import {
+  EDIT_LIMITS,
+  LINE_HEIGHT,
+  listCharacters,
+  TEXT_ASCENT,
+  toOpError,
+  unsupportedCharacters,
+  type EditItem,
+  type EditResult,
+  type FontFamily,
+  type OpError,
+} from '@pdf-tools/core';
 import {
   useEffect,
   useReducer,
@@ -13,7 +24,8 @@ import { SingleFile } from '../components/SingleFile.tsx';
 import { ToolPage } from '../components/ToolPage.tsx';
 import { isPdf, type PickedFile } from '../lib/files.ts';
 import { urlParam } from '../lib/params.ts';
-import type { PageInfo } from '../lib/thumbnails.ts';
+import type { PageBox, PageInfo } from '../lib/thumbnails.ts';
+import { setLeaveGuard } from '../router.tsx';
 import { useOperation } from '../lib/useOperation.ts';
 import type { ToolMeta } from '../tools.ts';
 import './Edit.css';
@@ -38,6 +50,37 @@ const FAMILIES = {
   mono: '"Courier New", Courier, monospace',
 } as const;
 const labelOf = (k: Kind) => KINDS.find((x) => x.kind === k)!.label;
+
+const LEAVE_MESSAGE =
+  'You have edits that are not saved. If you leave, you will lose your changes. Continue?';
+
+/**
+ * How far to move preview text so its first baseline lands where the op puts it (TEXT_ASCENT
+ * below the top), in ems. CSS puts it half the leading plus the screen font's ascent below.
+ */
+const shifts = new Map<string, number>();
+function baselineShift(font: FontFamily, bold: boolean, italic: boolean): number {
+  const key = `${font} ${bold} ${italic}`;
+  let shift = shifts.get(key);
+  if (shift === undefined) {
+    shift = 0;
+    const g = document.createElement('canvas').getContext('2d');
+    if (g) {
+      g.font = `${italic ? 'italic ' : ''}${bold ? '700 ' : ''}100px ${FAMILIES[font]}`;
+      const m = g.measureText('Hg');
+      const ascent = m.fontBoundingBoxAscent / 100;
+      const descent = m.fontBoundingBoxDescent / 100;
+      if (ascent > 0 && descent >= 0) {
+        shift = TEXT_ASCENT[font] - ((LINE_HEIGHT - ascent - descent) / 2 + ascent);
+      }
+    }
+    shifts.set(key, shift);
+  }
+  return shift;
+}
+
+const overlaps = (a: PageBox, b: PageBox) =>
+  a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
 
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
 const round = (v: number) => Math.round(v * 1000) / 1000;
@@ -122,19 +165,22 @@ function reducer(h: History, a: Action): History {
 interface Rendered {
   url?: string;
   info?: PageInfo;
+  annotations?: PageBox[];
   error?: OpError;
 }
 
 interface OpenDoc {
   file: File;
   pageCount: number;
-  render: (n: number) => Promise<{ url: string; info: PageInfo }>;
+  render: (n: number) => Promise<{ url: string; info: PageInfo; annotations: PageBox[] }>;
 }
 
 interface PageView {
   pageCount: number;
   url?: string | undefined;
   info?: PageInfo | undefined;
+  /** Form fields, comments and links on the page: a cover does not hide them. */
+  annotations: PageBox[];
   error: OpError | null;
 }
 
@@ -154,7 +200,8 @@ function usePage(file: File | null, page: number): PageView {
     let destroy: (() => Promise<void>) | undefined;
     const urls: string[] = [];
     (async () => {
-      const { openDocument, renderThumbnail } = await import('../lib/thumbnails.ts');
+      const { annotationBoxes, openDocument, renderThumbnail } =
+        await import('../lib/thumbnails.ts');
       const o = await openDocument(await file.arrayBuffer());
       destroy = o.destroy;
       if (cancelled) return void destroy();
@@ -167,7 +214,8 @@ function usePage(file: File | null, page: number): PageView {
             const r = await renderThumbnail(o.doc, n + 1, 800);
             if (cancelled) URL.revokeObjectURL(r.url);
             else urls.push(r.url);
-            return r;
+            const annotations = await annotationBoxes(o.doc, n + 1).catch(() => []);
+            return { ...r, annotations };
           },
         },
       });
@@ -188,7 +236,11 @@ function usePage(file: File | null, page: number): PageView {
     if (!doc || hit) return;
     let cancelled = false;
     const store = (r: Rendered) => {
-      if (cancelled) return;
+      if (cancelled) {
+        // The page changed while this one rendered: nothing will show it.
+        if (r.url) URL.revokeObjectURL(r.url);
+        return;
+      }
       setPages((s) => {
         const next = new Map(s.doc === doc ? s.map : []);
         next.set(page, r);
@@ -209,6 +261,7 @@ function usePage(file: File | null, page: number): PageView {
     pageCount: doc?.pageCount ?? 0,
     url: hit?.url,
     info: hit?.info,
+    annotations: hit?.annotations ?? [],
     error: current?.error ?? hit?.error ?? null,
   };
 }
@@ -234,6 +287,8 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
   const stage = useRef<HTMLDivElement>(null);
   const imageInput = useRef<HTMLInputElement>(null);
   const nextId = useRef(1);
+  /** Images picked so far: indexes are taken before the image loads, so quick picks differ. */
+  const imageCount = useRef(0);
   const imageUrls = useRef<string[]>([]);
   const drag = useRef<{
     id: number;
@@ -257,6 +312,19 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
       firstPage.current = undefined;
     }
   }, [pageCount]);
+
+  // Unsaved edits: ask before the tab closes or reloads, or the app moves to another page.
+  const unsaved = items.length > 0 && state.status !== 'done';
+  useEffect(() => {
+    if (!unsaved) return;
+    const onBeforeUnload = (e: BeforeUnloadEvent) => e.preventDefault();
+    window.addEventListener('beforeunload', onBeforeUnload);
+    const removeGuard = setLeaveGuard(() => LEAVE_MESSAGE);
+    return () => {
+      window.removeEventListener('beforeunload', onBeforeUnload);
+      removeGuard();
+    };
+  }, [unsaved]);
 
   // Release image URLs when they are replaced or the tool closes.
   const forgetImages = () => {
@@ -367,10 +435,11 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
       setImageError('Choose a PNG or JPG image.');
       return;
     }
-    if (images.length >= EDIT_LIMITS.images) {
+    if (imageCount.current >= EDIT_LIMITS.images) {
       setImageError(`You can add up to ${EDIT_LIMITS.images} images.`);
       return;
     }
+    const index = imageCount.current++;
     const url = URL.createObjectURL(f);
     imageUrls.current.push(url);
     const aspect = await new Promise<number>((resolve) => {
@@ -384,8 +453,11 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
       setImageError('That image could not be read.');
       return;
     }
-    const index = images.length;
-    setImages([...images, { blob: f, url, aspect }]);
+    setImages((list) => {
+      const next = [...list];
+      next[index] = { blob: f, url, aspect };
+      return next;
+    });
     add('image', { index, aspect });
   };
 
@@ -558,12 +630,19 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
     });
 
   const otherPages = items.length - onPage.length;
+  const badText = items.find(
+    (it) => it.kind === 'text' && unsupportedCharacters(it.text).length > 0,
+  );
+  const covering = (item: Item) =>
+    item.kind === 'cover' && item.page === page && view.annotations.some((a) => overlaps(a, item));
+  const coveredAfterSave =
+    state.status === 'done' ? ((state.data as EditResult | undefined)?.coveredAnnotations ?? 0) : 0;
   const ptWidth = view.info?.width ?? 612;
 
   return (
     <ToolPage
       tool={tool}
-      notice="Edits are added on top of the page. A cover box hides what is under it but does not remove it: hidden text can still be selected, copied or found by search. This is not a redaction tool."
+      notice="Edits are added on top of the page. A cover box hides page content under it but does not remove it: hidden text can still be selected, copied or found by search. It does not hide form fields, comments or links, which show on top. This is not a redaction tool."
     >
       <section className="sheet edit-wide" aria-labelledby="step-file">
         <h2 id="step-file">1. Choose a PDF</h2>
@@ -579,6 +658,7 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
             setSelected(null);
             dispatch({ type: 'clear' });
             setImages([]);
+            imageCount.current = 0;
             forgetImages();
             reset();
           }}
@@ -670,7 +750,8 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
               <p className="hint" id="edit-keys">
                 Select an item, then use the arrow keys to move it (hold Shift for bigger steps),
                 Alt with the arrow keys to resize it, Enter to edit its settings (Escape comes back)
-                and Delete to remove it.
+                and Delete to remove it. If your screen reader uses the arrow keys, pick the item in
+                “Items on this page” and type its position and size in the settings instead.
               </p>
               <div
                 className="edit-stage"
@@ -724,6 +805,7 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
                   <Properties
                     key={current.id}
                     item={current}
+                    covering={covering(current)}
                     onChange={(patch, record) => update(current.id, patch, record)}
                     onCheckpoint={() => dispatch({ type: 'checkpoint' })}
                     onDelete={() => remove(current)}
@@ -791,13 +873,26 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
             <button
               type="button"
               className="button button-primary button-wide"
-              disabled={items.length === 0}
+              disabled={items.length === 0 || badText !== undefined}
               onClick={go}
             >
               Save edited PDF
             </button>
             {items.length === 0 && <p className="hint">Add at least one item first.</p>}
+            {badText && (
+              <p className="hint">
+                Change the text on page {badText.page + 1} first: it has characters the standard PDF
+                fonts cannot show.
+              </p>
+            )}
           </RunPanel>
+          {coveredAfterSave > 0 && (
+            <p className="notice" role="note">
+              {coveredAfterSave === 1
+                ? 'A form field, comment or link overlaps a cover box. It still shows on top of the cover in the saved PDF.'
+                : `${coveredAfterSave} form fields, comments or links overlap cover boxes. They still show on top of the covers in the saved PDF.`}
+            </p>
+          )}
         </section>
       )}
     </ToolPage>
@@ -834,6 +929,7 @@ function ItemView({
       Object.assign(style, {
         '--size': String(item.size),
         '--line': String(LINE_HEIGHT),
+        '--shift': String(baselineShift(item.font, item.bold, item.italic)),
         color: item.color,
         fontFamily: FAMILIES[item.font],
         fontWeight: item.bold ? '700' : '400',
@@ -919,12 +1015,14 @@ function ItemView({
 
 function Properties({
   item,
+  covering,
   onChange,
   onCheckpoint,
   onDelete,
   onOrder,
 }: {
   item: Item;
+  covering: boolean;
   onChange: (patch: Patch, record: boolean) => void;
   onCheckpoint: () => void;
   onDelete: () => void;
@@ -980,7 +1078,8 @@ function Properties({
 
   let fields: ReactNode;
   switch (item.kind) {
-    case 'text':
+    case 'text': {
+      const unsupported = unsupportedCharacters(item.text);
       fields = (
         <>
           <label className="field field-wide">
@@ -990,10 +1089,20 @@ function Properties({
               rows={3}
               maxLength={EDIT_LIMITS.textLength}
               value={item.text}
+              aria-invalid={unsupported.length > 0 || undefined}
+              aria-describedby={
+                unsupported.length > 0 ? 'edit-text-error edit-text-help' : 'edit-text-help'
+              }
               {...live}
               onChange={(e) => onChange({ text: e.target.value }, false)}
             />
           </label>
+          {unsupported.length > 0 && (
+            <p className="hint hint-error field-wide" id="edit-text-error" role="status">
+              The standard PDF fonts cannot show {listCharacters(unsupported)}. Remove{' '}
+              {unsupported.length === 1 ? 'it' : 'them'} to save.
+            </p>
+          )}
           <label className="field">
             <span>Font</span>
             <select value={item.font} onChange={(e) => onChange({ font: e.target.value }, true)}>
@@ -1041,13 +1150,14 @@ function Properties({
           </div>
           {pct('x', 'From left', item.x, 99)}
           {pct('y', 'From top', item.y, 99)}
-          <p className="hint field-wide">
+          <p className="hint field-wide" id="edit-text-help">
             Latin letters, digits and common punctuation only. The saved text uses the standard PDF
             font chosen above.
           </p>
         </>
       );
       break;
+    }
     case 'line':
       fields = (
         <>
@@ -1124,8 +1234,13 @@ function Properties({
             {colour('color', 'Colour', item.color)}
             {item.kind === 'cover' && (
               <p className="hint field-wide">
-                A cover hides what is under it when viewed or printed. The covered content stays in
-                the file.
+                A cover hides page content under it when viewed or printed, but not form fields,
+                comments or links, which show on top. The covered content stays in the file.
+              </p>
+            )}
+            {covering && (
+              <p className="hint hint-error field-wide" role="status">
+                This cover overlaps a form field, comment or link. It will still show on top.
               </p>
             )}
             {geometry}

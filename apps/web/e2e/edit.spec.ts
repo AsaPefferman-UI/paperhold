@@ -95,13 +95,80 @@ test('edit: keyboard only', async ({ page }) => {
   expect(await pageText(bytes, 1)).toContain(TYPED);
 });
 
-test('edit: text outside the Latin range is refused with an explanation', async ({ page }) => {
+test('edit: text outside the Latin range is flagged as it is typed', async ({ page }) => {
   await page.goto('/edit');
   await page.getByLabel(PICK).setInputFiles(fixture('simple.pdf'));
   await page.getByRole('button', { name: 'Text', exact: true }).click();
-  await page.locator('#edit-text').fill('日本語');
+  const box = page.locator('#edit-text');
+  await box.fill('Hi 日本');
+  await expect(box).toHaveAttribute('aria-invalid', 'true');
+  await expect(page.locator('#edit-text-error')).toContainText('“日”, “本”');
+  await expect(page.getByRole('button', { name: 'Save edited PDF' })).toBeDisabled();
+  await box.fill('Hi there');
+  await expect(box).not.toHaveAttribute('aria-invalid', 'true');
+  await expect(page.getByRole('button', { name: 'Save edited PDF' })).toBeEnabled();
+});
+
+test('edit: Alt+arrow keys resize and never go Back or Forward', async ({ page }) => {
+  await page.goto('/');
+  await page.goto('/edit');
+  await page.getByLabel(PICK).setInputFiles(fixture('simple.pdf'));
+  await page.getByRole('button', { name: 'Rectangle', exact: true }).click();
+  const rect = page.locator('.edit-rectangle');
+  await expect(rect).toBeFocused();
+  const width = await rect.evaluate((el) => (el as HTMLElement).style.width);
+  await page.keyboard.press('Alt+ArrowLeft');
+  await page.keyboard.press('Alt+ArrowLeft');
+  await page.keyboard.press('Alt+ArrowRight');
+  await expect(page).toHaveURL(/\/edit$/);
+  await expect(rect).toBeFocused();
+  expect(await rect.evaluate((el) => (el as HTMLElement).style.width)).not.toBe(width);
+});
+
+test('edit: asks before leaving with unsaved edits', async ({ page }) => {
+  // Arrive from the home page through the menu, so Back has somewhere to go.
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Edit', exact: true }).click();
+  await page.getByRole('link', { name: 'Edit PDF' }).first().click();
+  await page.getByLabel(PICK).setInputFiles(fixture('simple.pdf'));
+  await page.getByRole('button', { name: 'Ellipse', exact: true }).click();
+  const link = page.locator('header a.wordmark');
+
+  const messages: string[] = [];
+  page.once('dialog', (d) => {
+    messages.push(d.message());
+    void d.dismiss();
+  });
+  await link.click();
+  await expect(page).toHaveURL(/\/edit$/);
+  await expect(items(page)).toHaveCount(1);
+  expect(messages[0]).toContain('lose your changes');
+
+  // The browser's Back button asks too, and staying keeps the edits.
+  page.once('dialog', (d) => void d.dismiss());
+  await page.goBack();
+  await expect(page).toHaveURL(/\/edit$/);
+  await expect(items(page)).toHaveCount(1);
+
+  page.once('dialog', (d) => void d.accept());
+  await link.click();
+  await expect(page).not.toHaveURL(/\/edit/);
+  expect(new URL(page.url()).pathname).toBe('/');
+});
+
+test('edit: warns when a cover overlaps a link or comment', async ({ page }) => {
+  await page.goto('/edit');
+  await page.getByLabel(PICK).setInputFiles(fixture('annotations.pdf'));
+  await page.getByRole('button', { name: 'Cover', exact: true }).click();
+  const warning = page.getByText('This cover overlaps a form field, comment or link');
+  await expect(warning).toHaveCount(0);
+  await page.getByLabel('From top (%)').fill('9');
+  await expect(warning).toBeVisible();
   await page.getByRole('button', { name: 'Save edited PDF' }).click();
-  await expect(page.getByRole('alert')).toContainText('Latin');
+  await expect(page.getByText(DONE)).toBeVisible();
+  await expect(
+    page.getByText('2 form fields, comments or links overlap cover boxes'),
+  ).toBeVisible();
 });
 
 test('edit: a password-protected PDF is explained', async ({ page }) => {

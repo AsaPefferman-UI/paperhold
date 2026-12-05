@@ -12,8 +12,12 @@ All notable changes to this project are documented here. The format is based on
   only), PNG or JPEG images, rectangles, ellipses, lines, highlights and cover boxes to pages,
   with undo and redo, full keyboard control and a `?page=N` link parameter. Everything is added
   on top: it does not edit or remove existing text yet (planned for a later release).
-- A cover box hides content visually, but the covered content stays in the file and can still be
-  selected or searched. It is not redaction.
+- A cover box hides page content visually, but the covered content stays in the file and can still
+  be selected or searched. It does not hide form fields, comments or links, which show on top; the
+  editor warns when a cover overlaps one. It is not redaction.
+- Edit PDF: the editor asks before you leave with unsaved edits, flags characters the standard
+  fonts cannot show as you type, and places text, shapes and phone photos (EXIF orientation)
+  where the preview shows them.
 
 ### Changed
 

@@ -2,6 +2,7 @@ import {
   concatTransformationMatrix,
   degrees,
   PDFDocument,
+  StandardFonts,
   PDFName,
   PDFRawStream,
   pushGraphicsState,
@@ -9,9 +10,17 @@ import {
 import { describe, expect, it } from 'vitest';
 import { fixtureBuffer, readFixture } from '../fixtures/corpus.ts';
 import { runOp } from '../src/dispatch.ts';
-import { EDIT_LIMITS } from '../src/limits.ts';
-import type { EditItem } from '../src/ops/edit.ts';
-import { expectMatchesGolden, expectValidPdf, noopCtx, pageTexts, renderPage } from './helpers.ts';
+import { EDIT_LIMITS, TEXT_ASCENT } from '../src/limits.ts';
+import type { EditItem, EditResult } from '../src/ops/edit.ts';
+import { isWinAnsi, unsupportedCharacters } from '../src/winansi.ts';
+import {
+  expectMatchesGolden,
+  expectValidPdf,
+  noopCtx,
+  openWithPdfjs,
+  pageTexts,
+  renderPage,
+} from './helpers.ts';
 
 const file = (name: string) => ({ name, bytes: fixtureBuffer(name) });
 const bytesFile = (name: string, bytes: Uint8Array) => ({
@@ -303,5 +312,132 @@ describe('edit geometry', () => {
     const r = await renderPage(out.bytes, 1);
     expect(near(pixelAt(r, 0.2, 0.15), [255, 0, 0])).toBe(true);
     expect(near(pixelAt(r, 0.2, 0.85), [255, 0, 0])).toBe(false);
+  });
+});
+
+describe('edit fidelity', () => {
+  it('puts the first baseline TEXT_ASCENT below the top, as pdf.js reads it back', async () => {
+    const H = (await PDFDocument.load(readFixture('simple.pdf'))).getPage(0).getHeight();
+    const out = await run([
+      text({ x: 0.1, y: 0.2, size: 20, text: 'SansLine', font: 'sans' }),
+      text({ x: 0.1, y: 0.4, size: 30, text: 'SerifLine\nSecondSerif', font: 'serif' }),
+      text({ x: 0.1, y: 0.6, size: 12, text: 'MonoLine', font: 'mono', bold: true }),
+    ]);
+    const task = openWithPdfjs(out.bytes);
+    const page = await (await task.promise).getPage(1);
+    const items = (await page.getTextContent()).items.flatMap((it) =>
+      'str' in it ? [{ str: it.str, y: it.transform[5] as number }] : [],
+    );
+    await task.destroy();
+    const baseline = (str: string) => items.find((it) => it.str === str)?.y;
+    expect(baseline('SansLine')).toBeCloseTo(H - 0.2 * H - TEXT_ASCENT.sans * 20, 2);
+    expect(baseline('SerifLine')).toBeCloseTo(H - 0.4 * H - TEXT_ASCENT.serif * 30, 2);
+    expect(baseline('SecondSerif')).toBeCloseTo(H - 0.4 * H - TEXT_ASCENT.serif * 30 - 36, 2);
+    expect(baseline('MonoLine')).toBeCloseTo(H - 0.6 * H - TEXT_ASCENT.mono * 12, 2);
+  });
+
+  it('keeps a shape and its outline inside its box, like the preview', async () => {
+    const src = await PDFDocument.create();
+    src.addPage([600, 600]);
+    const out = await run(
+      [
+        rect({ x: 0.1, y: 0.1, width: 0.3, height: 0.3, stroke: '#ff0000', strokeWidth: 30 }),
+        {
+          ...rect({ x: 0.5, y: 0.5, width: 0.4, height: 0.4, stroke: '#0000ff', strokeWidth: 30 }),
+          kind: 'ellipse',
+        } as EditItem,
+      ],
+      [],
+      'square.pdf',
+      await src.save(),
+    );
+    const r = await renderPage(out.bytes, 1, 1);
+    const white = [255, 255, 255];
+    // Rectangle: box 60..240 pt; the 30 pt outline fills 60..90 and nothing lies outside.
+    expect(near(pixelAt(r, 0.11, 0.25), [255, 0, 0])).toBe(true);
+    expect(near(pixelAt(r, 0.095, 0.25), white)).toBe(true);
+    expect(near(pixelAt(r, 0.25, 0.095), white)).toBe(true);
+    expect(near(pixelAt(r, 0.405, 0.25), white)).toBe(true);
+    expect(near(pixelAt(r, 0.25, 0.25), white)).toBe(true);
+    // Ellipse: box 300..540 pt; its outline touches the box edges from inside.
+    expect(near(pixelAt(r, 0.51, 0.7), [0, 0, 255])).toBe(true);
+    expect(near(pixelAt(r, 0.495, 0.7), white)).toBe(true);
+    expect(near(pixelAt(r, 0.7, 0.905), white)).toBe(true);
+  });
+
+  it('turns JPEG photos by their EXIF orientation', async () => {
+    const page = (await PDFDocument.load(readFixture('simple.pdf'))).getPage(0);
+    // The fixture is 800 x 600 stored, 600 x 800 displayed (orientation 6): top edge on the right.
+    const width = 0.4;
+    const height = (width * page.getWidth() * (800 / 600)) / page.getHeight();
+    const out = await run(
+      [imageItem({ x: 0.3, y: 0.1, width, height })],
+      [fixtureBuffer('photo-exif-rotated.jpg')],
+    );
+    const r = await renderPage(out.bytes, 1);
+    // The photo's blue top now runs down the right side, its yellow bottom down the left.
+    const right = pixelAt(r, 0.3 + width * 0.95, 0.1 + height / 2);
+    const left = pixelAt(r, 0.3 + width * 0.05, 0.1 + height / 2);
+    expect(right[2]).toBeGreaterThan(right[0]); // blue
+    expect(left[0]).toBeGreaterThan(left[2]); // yellow
+    // Nothing is drawn outside the box.
+    expect(near(pixelAt(r, 0.3 + width / 2, 0.1 + height + 0.01), [255, 255, 255])).toBe(true);
+    await expectMatchesGolden(r, 'edit-exif-rotated');
+  });
+
+  it('counts form fields and comments under a cover, and leaves them in place', async () => {
+    const src = await PDFDocument.load(readFixture('acroform.pdf'));
+    src.getForm().getTextField('full_name').setText('Ada Lovelace');
+    const filled = await src.save();
+    const all = await runOp(
+      'edit',
+      {
+        file: bytesFile('form.pdf', filled),
+        images: [],
+        edits: [{ kind: 'cover', page: 0, x: 0, y: 0, width: 1, height: 1, color: '#ffffff' }],
+      },
+      noopCtx,
+    );
+    const widgets = src.getPage(0).node.Annots()!.size();
+    expect((all.data as EditResult).coveredAnnotations).toBe(widgets);
+    // The cover is page content, so the filled field still shows above it and keeps its value.
+    const doc = await PDFDocument.load(all.files[0]!.bytes);
+    expect(doc.getForm().getTextField('full_name').getText()).toBe('Ada Lovelace');
+
+    // A cover away from the annotations reports none.
+    const none = await runOp(
+      'edit',
+      {
+        file: file('annotations.pdf'),
+        images: [],
+        edits: [{ kind: 'cover', page: 0, x: 0, y: 0.8, width: 1, height: 0.1, color: '#ffffff' }],
+      },
+      noopCtx,
+    );
+    expect((none.data as EditResult).coveredAnnotations).toBe(0);
+  });
+
+  it('names the text, page and characters it cannot use', async () => {
+    await expect(run([text(), text({ page: 1, text: 'Price 日本 ok 本' })])).rejects.toMatchObject({
+      code: 'invalid_input',
+      message: expect.stringMatching(/Text “Price 日本 ok 本” on page 2 .*“日”, “本”/),
+    });
+  });
+
+  it('checks characters with the same table as the standard fonts', async () => {
+    const font = await (await PDFDocument.create()).embedFont(StandardFonts.Helvetica);
+    const disagreements: number[] = [];
+    for (let cp = 0x20; cp <= 0x2fff; cp++) {
+      if (cp >= 0xd800 && cp <= 0xdfff) continue;
+      let ok = true;
+      try {
+        font.encodeText(String.fromCodePoint(cp));
+      } catch {
+        ok = false;
+      }
+      if (ok !== isWinAnsi(cp)) disagreements.push(cp);
+    }
+    expect(disagreements.map((cp) => cp.toString(16))).toEqual([]);
+    expect(unsupportedCharacters('Tab\there\nnext “quoted” €5 – Ω 漢漢')).toEqual(['Ω', '漢']);
   });
 });

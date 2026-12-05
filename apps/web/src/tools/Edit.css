@@ -92,10 +92,12 @@
     }
   }
 
+  /* --shift moves the first baseline to where the saved PDF puts it (see baselineShift). */
   .edit-text {
     font-size: calc(var(--pt) * var(--size));
     line-height: var(--line);
     white-space: pre;
+    translate: 0 calc(var(--pt) * var(--size) * var(--shift, 0));
   }
 
   .edit-image img {

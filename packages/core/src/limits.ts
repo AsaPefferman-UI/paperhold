@@ -52,3 +52,9 @@ export const EDIT_LIMITS = {
 
 /** Edit PDF line height as a multiple of the font size, shared with the editor's preview. */
 export const LINE_HEIGHT = 1.2;
+
+/**
+ * Where Edit PDF puts the first baseline of a text box, below its top, as a multiple of the font
+ * size (the standard fonts' ascender). The editor's preview offsets its text to match.
+ */
+export const TEXT_ASCENT = { sans: 0.718, serif: 0.683, mono: 0.629 } as const;

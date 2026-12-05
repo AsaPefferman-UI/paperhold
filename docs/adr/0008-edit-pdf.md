@@ -35,7 +35,11 @@ to a settings panel of ordinary fields, and an "Items on this page" list mirrors
 Changes are announced in a polite live region; undo/redo keeps 200 steps.
 
 **Cover is labelled as covering, never removing.** The tool's notice, the Cover settings, the
-docs and the threat model say the covered content stays in the file. This is not redaction.
+docs and the threat model say the covered content stays in the file. This is not redaction. A
+cover is page content, and annotations (form fields, comments, links) draw above page content, so
+it does not hide them either; the editor warns when a cover overlaps one (pdf.js annotation
+rects) and the op returns the count in `OpOutput.data`. Flattening annotations under a cover is
+left for later.
 
 **Release 2: delete and replace existing text, with true removal.** Proposed, not built. It
 ships only if a first spike shows the approach covers most text in real-world PDFs (Word,

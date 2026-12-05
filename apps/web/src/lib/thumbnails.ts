@@ -72,6 +72,40 @@ export async function renderThumbnail(
   };
 }
 
+/** A box as fractions of the page as displayed, measured from the top-left. */
+export interface PageBox {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+/** Where the page's visible annotations (form fields, comments, links) are. */
+export async function annotationBoxes(
+  doc: PDFDocumentProxy,
+  pageNumber: number,
+): Promise<PageBox[]> {
+  const page = await doc.getPage(pageNumber);
+  const viewport = page.getViewport({ scale: 1 });
+  const annotations = (await page.getAnnotations({ intent: 'display' })) as {
+    subtype?: string;
+    rect?: number[];
+  }[];
+  return annotations.flatMap((a) => {
+    if (a.subtype === 'Popup' || !Array.isArray(a.rect) || a.rect.length !== 4) return [];
+    const [x1, y1] = viewport.convertToViewportPoint(a.rect[0]!, a.rect[1]!) as number[];
+    const [x2, y2] = viewport.convertToViewportPoint(a.rect[2]!, a.rect[3]!) as number[];
+    return [
+      {
+        x: Math.min(x1!, x2!) / viewport.width,
+        y: Math.min(y1!, y2!) / viewport.height,
+        width: Math.abs(x2! - x1!) / viewport.width,
+        height: Math.abs(y2! - y1!) / viewport.height,
+      },
+    ];
+  });
+}
+
 /** A full-resolution page renderer for PDF to images (runs pdf.js on this page). */
 export async function pageRenderer(
   bytes: ArrayBuffer,

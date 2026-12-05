@@ -1,24 +1,31 @@
 // Edit PDF: draw new text, images, shapes, highlights and cover boxes onto existing pages.
-// Everything here is additive: original page content stays in the file. "Cover" hides what is
-// underneath on screen and in print, but does not remove it, and the UI says so.
+// Everything here is additive: original page content stays in the file. "Cover" hides page
+// content underneath on screen and in print, but does not remove it, and does not hide form
+// fields, comments or links (annotations draw above page content). The UI says so, and the op
+// reports how many annotations sit under a cover.
 import {
   BlendMode,
   degrees,
+  PDFArray,
+  PDFDict,
+  PDFName,
   type PDFDocument,
   type PDFFont,
   type PDFImage,
+  PDFNumber,
   type PDFPage,
   rgb,
   type RGB,
   StandardFonts,
 } from 'pdf-lib';
 import { PdfToolsError } from '../errors.ts';
-import { sniffImage, validatePng } from '../images.ts';
+import { jpegOrientation, orientationDegrees, sniffImage, validatePng } from '../images.ts';
 import { baseName, PDF_MIME } from '../output.ts';
 import { forFile, loadPdf, savePdf } from '../pdf.ts';
-import { EDIT_LIMITS, LINE_HEIGHT } from '../limits.ts';
+import { EDIT_LIMITS, LINE_HEIGHT, TEXT_ASCENT } from '../limits.ts';
 import type { OpContext, OpOutput } from '../protocol.ts';
 import { assertEncodable, toUserSpace, visualPage } from '../stamp.ts';
+import { listCharacters, unsupportedCharacters } from '../winansi.ts';
 
 /** A hex colour, `#rrggbb`. */
 export type HexColor = string;
@@ -75,6 +82,12 @@ export type EditItem =
     }
   | (Box & { kind: 'highlight'; color: HexColor })
   | (Box & { kind: 'cover'; color: HexColor });
+
+/** `OpOutput.data` of the edit op. */
+export interface EditResult {
+  /** Annotations (form fields, comments, links) that overlap a cover box and so still show. */
+  coveredAnnotations: number;
+}
 
 export interface EditArgs {
   file: { name: string; bytes: ArrayBuffer };
@@ -134,9 +147,15 @@ function checkBox(e: Box): void {
 }
 
 /** Embedded images, decoded once each and only when used. */
+interface Picture {
+  image: PDFImage;
+  /** Clockwise turn from the JPEG's EXIF orientation, so phone photos show upright. */
+  turn: 0 | 90 | 180 | 270;
+}
+
 function imageStore(doc: PDFDocument, sources: ArrayBuffer[]) {
-  const cache = new Map<number, PDFImage>();
-  return async (index: unknown): Promise<PDFImage> => {
+  const cache = new Map<number, Picture>();
+  return async (index: unknown): Promise<Picture> => {
     if (typeof index !== 'number' || !Number.isInteger(index) || index < 0) {
       throw bad('An image is missing.');
     }
@@ -160,8 +179,12 @@ function imageStore(doc: PDFDocument, sources: ArrayBuffer[]) {
         throw damaged();
       },
     );
-    cache.set(index, embedded);
-    return embedded;
+    const picture: Picture = {
+      image: embedded,
+      turn: format === 'jpeg' ? orientationDegrees(jpegOrientation(bytes)) : 0,
+    };
+    cache.set(index, picture);
+    return picture;
   };
 }
 
@@ -179,13 +202,55 @@ function fontStore(doc: PDFDocument) {
   };
 }
 
-/** Visual bottom-left of a box, mapped to user space with the angle that keeps it upright. */
-function boxOrigin(page: PDFPage, e: Box) {
+/**
+ * Visual bottom-left of a box, mapped to user space with the angle that keeps it upright.
+ * `inset` (points) shrinks the box on every side: PDF strokes are centred on the path, while the
+ * preview draws its border inside the box.
+ */
+function boxOrigin(page: PDFPage, e: Box, inset = 0) {
   const { width: W, height: H } = visualPage(page);
-  const w = e.width * W;
-  const h = e.height * H;
-  const origin = toUserSpace(page, e.x * W, H - e.y * H - h);
+  const i = Math.min(inset, (e.width * W) / 2, (e.height * H) / 2);
+  const w = e.width * W - 2 * i;
+  const h = e.height * H - 2 * i;
+  const origin = toUserSpace(page, e.x * W + i, H - e.y * H - h - i);
   return { ...origin, w, h, W, H };
+}
+
+type Rect = [number, number, number, number];
+
+/** A box's extent in user space, as [x1, y1, x2, y2]. */
+function userRect(page: PDFPage, e: Box): Rect {
+  const { width: W, height: H } = visualPage(page);
+  const a = toUserSpace(page, e.x * W, H - e.y * H);
+  const b = toUserSpace(page, (e.x + e.width) * W, H - (e.y + e.height) * H);
+  return [Math.min(a.x, b.x), Math.min(a.y, b.y), Math.max(a.x, b.x), Math.max(a.y, b.y)];
+}
+
+/** Rects of the page's visible annotations, in user space. */
+function annotationRects(page: PDFPage): Rect[] {
+  const annots = page.node.Annots();
+  if (!annots) return [];
+  const rects: Rect[] = [];
+  for (let i = 0; i < annots.size(); i++) {
+    const annot = annots.lookupMaybe(i, PDFDict);
+    const rect = annot?.lookupMaybe(PDFName.of('Rect'), PDFArray);
+    if (!annot || !rect || rect.size() !== 4) continue;
+    const flags = annot.lookupMaybe(PDFName.of('F'), PDFNumber)?.asNumber() ?? 0;
+    if (flags & 2) continue; // hidden
+    const n = [0, 1, 2, 3].map((k) => rect.lookupMaybe(k, PDFNumber)?.asNumber() ?? NaN);
+    if (!n.every(Number.isFinite)) continue;
+    const [x1, y1, x2, y2] = n as Rect;
+    rects.push([Math.min(x1, x2), Math.min(y1, y2), Math.max(x1, x2), Math.max(y1, y2)]);
+  }
+  return rects;
+}
+
+const overlaps = (a: Rect, b: Rect) => a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3];
+
+/** Where a text item is, for messages: Text “Hello” on page 2. */
+function textLabel(text: string, page: number): string {
+  const first = text.trim().split('\n')[0]!.trim();
+  return `Text “${first.length > 20 ? `${first.slice(0, 20)}…` : first}” on page ${page + 1}`;
 }
 
 export async function edit(args: EditArgs, ctx: OpContext): Promise<OpOutput> {
@@ -204,6 +269,7 @@ export async function edit(args: EditArgs, ctx: OpContext): Promise<OpOutput> {
     const pages = doc.getPages();
     const image = imageStore(doc, images as ArrayBuffer[]);
     const font = fontStore(doc);
+    const covers = new Map<number, Rect[]>();
 
     for (const [i, item] of (edits as EditItem[]).entries()) {
       if (typeof item !== 'object' || item === null) throw bad('A change is not valid.');
@@ -234,12 +300,18 @@ export async function edit(args: EditArgs, ctx: OpContext): Promise<OpOutput> {
           }
           if (!isBool(item.bold) || !isBool(item.italic)) throw bad('A text style is not valid.');
           const f = await font(item.font, item.bold, item.italic);
+          const unsupported = unsupportedCharacters(item.text);
+          if (unsupported.length > 0) {
+            throw bad(
+              `${textLabel(item.text, pageIndex)} uses characters the standard PDF fonts cannot show: ${listCharacters(unsupported)}. Use Latin letters, digits and common punctuation.`,
+            );
+          }
           // Tabs are not printable in WinAnsi, and pasted text often has them.
           const lines = item.text.replace(/\r\n?/g, '\n').replace(/\t/g, '    ').split('\n');
-          for (const line of lines) assertEncodable(f, line, 'Text');
+          for (const line of lines) assertEncodable(f, line, textLabel(item.text, pageIndex));
           const fill = color(item.color);
           const { width: W, height: H } = visualPage(page);
-          const ascent = f.heightAtSize(size, { descender: false });
+          const ascent = TEXT_ASCENT[item.font] * size;
           lines.forEach((line, n) => {
             if (line === '') return;
             const p = toUserSpace(
@@ -260,14 +332,30 @@ export async function edit(args: EditArgs, ctx: OpContext): Promise<OpOutput> {
         }
         case 'image': {
           checkBox(item);
-          const img = await image(item.image);
-          const o = boxOrigin(page, item);
+          const { image: img, turn } = await image(item.image);
+          // The box is the image as displayed. A JPEG with an EXIF turn is stored sideways or
+          // upside down: draw it from the corner that becomes its bottom-left, turned clockwise.
+          const { width: W, height: H } = visualPage(page);
+          const bw = item.width * W;
+          const bh = item.height * H;
+          const bx = item.x * W;
+          const by = H - item.y * H - bh;
+          const corner =
+            turn === 90
+              ? [bx, by + bh]
+              : turn === 180
+                ? [bx + bw, by + bh]
+                : turn === 270
+                  ? [bx + bw, by]
+                  : [bx, by];
+          const sideways = turn === 90 || turn === 270;
+          const o = toUserSpace(page, corner[0]!, corner[1]!);
           page.drawImage(img, {
             x: o.x,
             y: o.y,
-            width: o.w,
-            height: o.h,
-            rotate: degrees(o.angle),
+            width: sideways ? bh : bw,
+            height: sideways ? bw : bh,
+            rotate: degrees(o.angle - turn),
           });
           break;
         }
@@ -278,7 +366,7 @@ export async function edit(args: EditArgs, ctx: OpContext): Promise<OpOutput> {
           const fill = item.fill === null ? undefined : color(item.fill);
           if (!stroke && !fill) throw bad('A shape needs an outline or a fill.');
           const borderWidth = stroke ? strokeWidth(item.strokeWidth) : 0;
-          const o = boxOrigin(page, item);
+          const o = boxOrigin(page, item, borderWidth / 2);
           if (item.kind === 'rectangle') {
             page.drawRectangle({
               x: o.x,
@@ -325,6 +413,11 @@ export async function edit(args: EditArgs, ctx: OpContext): Promise<OpOutput> {
         case 'highlight':
         case 'cover': {
           checkBox(item);
+          if (item.kind === 'cover') {
+            const list = covers.get(pageIndex) ?? [];
+            list.push(userRect(page, item));
+            covers.set(pageIndex, list);
+          }
           const o = boxOrigin(page, item);
           page.drawRectangle({
             x: o.x,
@@ -345,8 +438,19 @@ export async function edit(args: EditArgs, ctx: OpContext): Promise<OpOutput> {
       ctx.progress((0.7 * (i + 1)) / edits.length);
     }
 
+    let coveredAnnotations = 0;
+    for (const [pageIndex, rects] of covers) {
+      for (const a of annotationRects(pages[pageIndex]!)) {
+        if (rects.some((r) => overlaps(a, r))) coveredAnnotations++;
+      }
+    }
+
     const bytes = await savePdf(doc);
     ctx.progress(1);
-    return { files: [{ name: `${baseName(args.file.name)}-edited.pdf`, mime: PDF_MIME, bytes }] };
+    const data: EditResult = { coveredAnnotations };
+    return {
+      files: [{ name: `${baseName(args.file.name)}-edited.pdf`, mime: PDF_MIME, bytes }],
+      data,
+    };
   });
 }

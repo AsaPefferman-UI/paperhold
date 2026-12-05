@@ -74,7 +74,8 @@ run in CI.
   human step in LAUNCH.md.
 - Batch mode (one operation over several files) is not offered for single-file tools.
 - Edit PDF (release 1, additive editing): adds text, images, shapes and highlights on top of
-  pages. Cover boxes hide content but do not remove it, so they are not redaction.
+  pages. Cover boxes hide page content but do not remove it, and do not hide form fields, comments or
+  links, so they are not redaction.
 - Next: edit existing text in Edit PDF (limited, Latin fonts), with re-extraction checks.
 
 ## Open questions for the owner

@@ -23,6 +23,12 @@ All notable changes to this project are documented here. The format is based on
 
 - The header and home page gain an "Edit" group, first before Arrange.
 
+### Fixed
+
+- Edit PDF: a cover box no longer makes the save fail on a PDF with slightly malformed
+  annotations (a dangling reference, a non-dictionary entry, or a bad /F, /Rect or /Subtype).
+  Entries that cannot be read are left out of the "covers overlap a form field or comment" count.
+
 ## [1.0.2] - 2026-12-04
 
 ### Fixed

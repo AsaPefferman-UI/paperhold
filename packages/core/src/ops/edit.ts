@@ -244,22 +244,40 @@ function userRect(page: PDFPage, e: Box): Rect {
   return [Math.min(a.x, b.x), Math.min(a.y, b.y), Math.max(a.x, b.x), Math.max(a.y, b.y)];
 }
 
-/** Rects of the page's visible annotations, in user space. */
+/**
+ * Rects of the page's visible annotations, in user space. The count they feed is information
+ * only, so nothing here may fail the save: an unreadable entry is skipped, and unreadable
+ * /Annots counts as none.
+ */
 function annotationRects(page: PDFPage): Rect[] {
-  const annots = page.node.Annots();
-  if (!annots) return [];
+  const ctx = page.doc.context;
+  const num = (v: unknown) => (v instanceof PDFNumber ? v.asNumber() : NaN);
+  let annots: PDFArray;
+  try {
+    const value = ctx.lookup(page.node.get(PDFName.of('Annots')));
+    if (!(value instanceof PDFArray)) return [];
+    annots = value;
+  } catch {
+    return [];
+  }
   const rects: Rect[] = [];
   for (let i = 0; i < annots.size(); i++) {
-    const annot = annots.lookupMaybe(i, PDFDict);
-    const rect = annot?.lookupMaybe(PDFName.of('Rect'), PDFArray);
-    if (!annot || !rect || rect.size() !== 4) continue;
-    const flags = annot.lookupMaybe(PDFName.of('F'), PDFNumber)?.asNumber() ?? 0;
-    if (flags & (2 | 32)) continue; // Hidden or NoView: not shown, as pdf.js skips them
-    if (annot.lookupMaybe(PDFName.of('Subtype'), PDFName) === PDFName.of('Popup')) continue;
-    const n = [0, 1, 2, 3].map((k) => rect.lookupMaybe(k, PDFNumber)?.asNumber() ?? NaN);
-    if (!n.every(Number.isFinite)) continue;
-    const [x1, y1, x2, y2] = n as Rect;
-    rects.push([Math.min(x1, x2), Math.min(y1, y2), Math.max(x1, x2), Math.max(y1, y2)]);
+    try {
+      const annot = ctx.lookup(annots.get(i));
+      if (!(annot instanceof PDFDict)) continue;
+      const rect = ctx.lookup(annot.get(PDFName.of('Rect')));
+      if (!(rect instanceof PDFArray) || rect.size() !== 4) continue;
+      const flags = num(ctx.lookup(annot.get(PDFName.of('F'))));
+      // Hidden or NoView: not shown, as pdf.js skips them.
+      if (Number.isFinite(flags) && flags & (2 | 32)) continue;
+      if (ctx.lookup(annot.get(PDFName.of('Subtype'))) === PDFName.of('Popup')) continue;
+      const n = [0, 1, 2, 3].map((k) => num(ctx.lookup(rect.get(k))));
+      if (!n.every(Number.isFinite)) continue;
+      const [x1, y1, x2, y2] = n as Rect;
+      rects.push([Math.min(x1, x2), Math.min(y1, y2), Math.max(x1, x2), Math.max(y1, y2)]);
+    } catch {
+      // An unreadable entry: leave it out of the count.
+    }
   }
   return rects;
 }

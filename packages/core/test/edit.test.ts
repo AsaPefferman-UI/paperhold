@@ -5,6 +5,8 @@ import {
   StandardFonts,
   PDFName,
   PDFRawStream,
+  PDFRef,
+  PDFString,
   pushGraphicsState,
 } from 'pdf-lib';
 import { describe, expect, it } from 'vitest';
@@ -618,5 +620,64 @@ describe('edit second-round fidelity', () => {
       noopCtx,
     );
     expect((out.data as EditResult).coveredAnnotations).toBe(0);
+  });
+});
+
+describe('edit with malformed annotations', () => {
+  type Ctx = PDFDocument['context'];
+  const good = (ctx: Ctx) =>
+    ctx.register(ctx.obj({ Type: 'Annot', Subtype: 'Link', Rect: [72, 600, 300, 700] }));
+  /** Each trigger: a bad /Annots entry next to one good, visible link. */
+  const triggers: [string, (ctx: Ctx) => unknown][] = [
+    ['a dangling reference', () => PDFRef.of(9999)],
+    ['a non-dictionary entry', (ctx) => ctx.obj(42)],
+    ['a string entry', () => PDFString.of('not an annotation')],
+    [
+      'a non-numeric /F',
+      (ctx) => ctx.obj({ Subtype: 'Link', Rect: [72, 600, 300, 700], F: PDFString.of('2') }),
+    ],
+    ['a non-array /Rect', (ctx) => ctx.obj({ Subtype: 'Link', Rect: 5 })],
+    ['a short /Rect', (ctx) => ctx.obj({ Subtype: 'Link', Rect: [72, 600, 300] })],
+    [
+      'a /Rect with a non-number',
+      (ctx) => ctx.obj({ Subtype: 'Link', Rect: [72, 600, PDFString.of('x'), 700] }),
+    ],
+    [
+      'a /Rect with a dangling reference',
+      (ctx) => ctx.obj({ Subtype: 'Link', Rect: [72, 600, 300, PDFRef.of(9998)] }),
+    ],
+    ['a non-name /Subtype', (ctx) => ctx.obj({ Subtype: 7, Rect: [72, 600, 300, 700] })],
+  ];
+
+  async function coverOver(annots: (ctx: Ctx) => unknown) {
+    const src = await PDFDocument.create();
+    const page = src.addPage([612, 792]);
+    page.node.set(PDFName.of('Annots'), annots(src.context) as never);
+    const out = await runOp(
+      'edit',
+      {
+        file: bytesFile('annots.pdf', await src.save()),
+        images: [],
+        edits: [{ kind: 'cover', page: 0, x: 0, y: 0, width: 1, height: 0.5, color: '#000000' }],
+      },
+      noopCtx,
+    );
+    const r = await renderPage(out.files[0]!.bytes, 1);
+    expect(near(pixelAt(r, 0.5, 0.25), [0, 0, 0]), 'the cover is drawn').toBe(true);
+    return (out.data as EditResult).coveredAnnotations;
+  }
+
+  for (const [label, bad] of triggers) {
+    it(`saves a cover and skips ${label}`, async () => {
+      // Only the good link counts. (A non-numeric /F is read as no flags, so that link counts.)
+      const expected = label === 'a non-numeric /F' || label === 'a non-name /Subtype' ? 2 : 1;
+      expect(await coverOver((ctx) => ctx.obj([good(ctx), bad(ctx)] as never))).toBe(expected);
+    });
+  }
+
+  it('counts none when /Annots itself cannot be read', async () => {
+    // (A non-array /Annots, such as a number, is refused by pdf-lib for every edit, not only
+    // covers; that is a separate limitation.)
+    expect(await coverOver(() => PDFRef.of(9997))).toBe(0);
   });
 });

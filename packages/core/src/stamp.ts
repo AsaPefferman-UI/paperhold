@@ -54,6 +54,24 @@ export function toUserSpace(
   return { x: box.x + x, y: box.y + y, angle: rotation };
 }
 
+/** The inverse of toUserSpace: a user-space point in visual space (origin bottom-left). */
+export function fromUserSpace(page: PDFPage, x: number, y: number): { vx: number; vy: number } {
+  const box = page.getCropBox();
+  const { rotation } = visualPage(page);
+  const dx = x - box.x;
+  const dy = y - box.y;
+  switch (rotation) {
+    case 90:
+      return { vx: dy, vy: box.width - dx };
+    case 180:
+      return { vx: box.width - dx, vy: box.height - dy };
+    case 270:
+      return { vx: box.height - dy, vy: dx };
+    default:
+      return { vx: dx, vy: dy };
+  }
+}
+
 export interface TextStamp {
   text: string;
   font: PDFFont;

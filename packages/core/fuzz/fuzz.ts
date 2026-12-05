@@ -13,7 +13,8 @@ import { fileURLToPath } from 'node:url';
 import { Worker } from 'node:worker_threads';
 import { readFixture } from '../fixtures/corpus.ts';
 import type { OpArgs, OpName } from '../src/protocol.ts';
-import type { CaseResult } from './fuzz-worker.ts';
+import { contentPdfs } from './content-corpus.ts';
+import type { Auto, CaseResult } from './fuzz-worker.ts';
 import { mutate, rng } from './mutate.ts';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -43,11 +44,19 @@ const IMAGES = [
   'gradient.bmp',
   'pixel.gif',
 ].map((name) => ({ name, bytes: readFixture(name) }));
+/** PDFs with uncompressed page content, so mutations hit content-stream tokens. */
+const TEXT_PDFS = [...(await contentPdfs()), PDFS[0]!, PDFS[1]!, PDFS[2]!];
 const SIGNATURE = readFixture('graphic.png');
 const buf = (b: Uint8Array) => b.slice().buffer as ArrayBuffer;
 
 type FileIn = { name: string; bytes: Uint8Array };
-type Case = { op: OpName; input: 'pdf' | 'image'; args: (f: FileIn) => OpArgs[OpName] };
+type Case = {
+  op: OpName;
+  input: 'pdf' | 'image' | 'text';
+  args: (f: FileIn) => OpArgs[OpName];
+  /** Filled in by the worker from an inspectText of the same file (see fuzz-worker.ts). */
+  auto?: Auto;
+};
 const one = (f: FileIn) => ({ name: f.name, bytes: buf(f.bytes) });
 
 const CASES: Case[] = [
@@ -141,6 +150,21 @@ const CASES: Case[] = [
       allowEditing: false,
     }),
   },
+  { op: 'inspectText', input: 'text', args: (f) => ({ file: one(f) }) },
+  // Remove some of the text inspectText offers; the op verifies its own result.
+  {
+    op: 'edit',
+    input: 'text',
+    auto: 'remove',
+    args: (f) => ({ file: one(f), images: [], edits: [] }),
+  },
+  // A page hash that does not match must be refused with a typed error, never applied.
+  {
+    op: 'edit',
+    input: 'text',
+    auto: 'stale',
+    args: (f) => ({ file: one(f), images: [], edits: [] }),
+  },
   { op: 'unlock', input: 'pdf', args: (f) => ({ file: one(f), password: 'correct horse' }) },
   {
     op: 'addTextLayer',
@@ -168,7 +192,12 @@ let worker: Worker | undefined;
 const workerUrl = new URL('./fuzz-worker.ts', import.meta.url);
 
 /** Run one case in the worker; terminate and replace the worker if it exceeds the budget. */
-function runCase(op: OpName, args: unknown): Promise<CaseResult | { outcome: 'hang' }> {
+function runCase(
+  op: OpName,
+  args: unknown,
+  auto?: Auto,
+  pick = 0,
+): Promise<CaseResult | { outcome: 'hang' }> {
   worker ??= new Worker(workerUrl);
   const w = worker;
   return new Promise((resolve) => {
@@ -189,7 +218,7 @@ function runCase(op: OpName, args: unknown): Promise<CaseResult | { outcome: 'ha
       worker = undefined;
       resolve({ outcome: 'untyped', error: `worker crashed: ${String(e).slice(0, 200)}` });
     });
-    w.postMessage({ op, args });
+    w.postMessage({ op, args, auto, pick });
   });
 }
 
@@ -206,19 +235,19 @@ console.info(`fuzz: seed=${SEED} iterations=${ITERATIONS} ops=${ONLY?.join(',') 
 for (let i = 0; i < ITERATIONS; i++) {
   for (const c of CASES) {
     if (ONLY && !ONLY.includes(c.op)) continue;
-    const pool = c.input === 'pdf' ? PDFS : IMAGES;
+    const pool = c.input === 'pdf' ? PDFS : c.input === 'text' ? TEXT_PDFS : IMAGES;
     const base = pool[Math.floor(random() * pool.length)]!;
     const other = pool[Math.floor(random() * pool.length)]!.bytes;
     const { bytes, applied } = mutate(base.bytes, random, other);
     runs++;
-    const r = await runCase(c.op, c.args({ name: base.name, bytes }));
+    const r = await runCase(c.op, c.args({ name: base.name, bytes }), c.auto, random());
     if (r.outcome === 'ok') outcomes.ok++;
     else if (r.outcome === 'typed') {
       outcomes.typed++;
       codes[`${c.op}:${r.code}`] = (codes[`${c.op}:${r.code}`] ?? 0) + 1;
     } else {
       mkdirSync(outDir, { recursive: true });
-      const saved = join(outDir, `${SEED}-${i}-${c.op}-${base.name}`);
+      const saved = join(outDir, `${SEED}-${i}-${c.op}${c.auto ? `-${c.auto}` : ''}-${base.name}`);
       writeFileSync(saved, bytes);
       const error = r.outcome === 'hang' ? `exceeded ${TIME_BUDGET_MS} ms` : r.error;
       failures.push({ op: c.op, file: base.name, mutations: applied, error, saved });

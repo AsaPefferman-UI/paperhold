@@ -48,6 +48,8 @@ export const EDIT_LIMITS = {
   minFontSize: 4,
   maxFontSize: 200,
   maxStrokeWidth: 50,
+  /** Text runs removed per page in one save. */
+  removeRuns: 20_000,
 } as const;
 
 /** Edit PDF line height as a multiple of the font size, shared with the editor's preview. */

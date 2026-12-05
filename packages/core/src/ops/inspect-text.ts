@@ -1,0 +1,168 @@
+// inspectText: list the text on pages that Edit PDF can remove, with where it is. Core is the
+// only authority on what can be removed; the editor labels runs from pdf.js and only offers a
+// run that pdf.js also sees there.
+import type { PDFPage } from 'pdf-lib';
+import { apply, type Run } from '../content/interpreter.ts';
+import { type PageReason, readPageText, sha256 } from '../content/page.ts';
+import { PdfToolsError } from '../errors.ts';
+import { forFile, loadPdf } from '../pdf.ts';
+import type { OpContext, OpOutput } from '../protocol.ts';
+import { fromUserSpace, visualPage } from '../stamp.ts';
+
+export interface InspectTextArgs {
+  file: { name: string; bytes: ArrayBuffer };
+  /** 0-based pages to inspect; all pages when omitted. */
+  pages?: number[];
+}
+
+/** A box as fractions of the page as displayed, from the top-left. */
+export interface FractionBox {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export type TextRunReason = PageReason;
+
+export interface TextRun {
+  /** Identifies the run within its page's content (with the page hash). */
+  id: number;
+  box: FractionBox;
+  /** The four corners, in visual fractions, starting at the baseline start. */
+  quad: [number, number][];
+  /** Counter-clockwise angle of the baseline as displayed, in degrees. */
+  angle: number;
+  /** Font size as drawn, in points. */
+  size: number;
+  family: 'sans' | 'serif' | 'mono';
+  bold: boolean;
+  italic: boolean;
+  color: string | null;
+  hidden: boolean;
+  /** True when it can be removed, otherwise why not. */
+  editable: true | TextRunReason;
+  /** Removable and drawn upright and unskewed, so a replacement can match it. */
+  replaceable: boolean;
+  /**
+   * Runs with the same group share replacement text (/ActualText) and are removed together:
+   * the group's first run id, or null.
+   */
+  group: number | null;
+}
+
+export interface PageTextInfo {
+  index: number;
+  /** SHA-256 of the page's decoded content: removals must name the same content. */
+  hash: string;
+  /** Why none of the page's text can be removed, if so. */
+  refuse: TextRunReason | null;
+  runs: TextRun[];
+  /** Areas drawn by embedded graphics (form XObjects), whose text can't be edited. */
+  graphics: FractionBox[];
+}
+
+export interface InspectTextResult {
+  pages: PageTextInfo[];
+}
+
+export const INSPECT_LIMITS = { pages: 10_000, runsPerFile: 200_000 } as const;
+
+const round = (v: number) => Math.round(v * 1e5) / 1e5;
+
+function toFractions(page: PDFPage, x: number, y: number): [number, number] {
+  const { width: W, height: H } = visualPage(page);
+  const v = fromUserSpace(page, x, y);
+  return [round(v.vx / W), round(1 - v.vy / H)];
+}
+
+function boxOf(points: [number, number][]): FractionBox {
+  const xs = points.map((p) => p[0]);
+  const ys = points.map((p) => p[1]);
+  const x = Math.min(...xs);
+  const y = Math.min(...ys);
+  return { x, y, width: round(Math.max(...xs) - x), height: round(Math.max(...ys) - y) };
+}
+
+/** Whether a text-to-user matrix is a rotation with uniform scale and no mirror or skew. */
+function isSimilarity(m: Run['matrix']): boolean {
+  const s = Math.hypot(m[0], m[1]);
+  if (!(s > 0)) return false;
+  const eps = 1e-3 * s;
+  return Math.abs(m[0] - m[3]) <= eps && Math.abs(m[1] + m[2]) <= eps;
+}
+
+export function describeRun(page: PDFPage, run: Run, pageRefuse: TextRunReason | null): TextRun {
+  const quad = run.quad.map(([x, y]) => toFractions(page, x, y));
+  const m = run.matrix;
+  const [ox, oy] = apply(m, 0, 0);
+  const [dx, dy] = apply(m, 1, 0);
+  const a = fromUserSpace(page, ox, oy);
+  const b = fromUserSpace(page, dx, dy);
+  const angle = round((Math.atan2(b.vy - a.vy, b.vx - a.vx) * 180) / Math.PI);
+  const editable = pageRefuse ?? run.refuse ?? true;
+  return {
+    id: run.id,
+    box: boxOf(quad),
+    quad,
+    angle,
+    size: round(Math.abs(run.fontSize) * Math.hypot(m[0], m[1])),
+    family: run.family,
+    bold: run.bold,
+    italic: run.italic,
+    color: run.color,
+    hidden: run.hidden,
+    editable,
+    replaceable: editable === true && isSimilarity(m),
+    group: run.group,
+  };
+}
+
+/** Inspect one page of a loaded document. */
+export async function inspectPage(
+  page: PDFPage,
+  index: number,
+): Promise<PageTextInfo & { content: Uint8Array | null }> {
+  const text = readPageText(page);
+  const refuse = text.refuse ?? text.interpretation.refuse;
+  const runs = text.interpretation.runs.map((r) => describeRun(page, r, refuse));
+  const graphics = text.interpretation.forms.map(([x1, y1, x2, y2]) =>
+    boxOf([toFractions(page, x1, y1), toFractions(page, x2, y2)]),
+  );
+  return {
+    index,
+    hash: await sha256(text.content ?? new Uint8Array(0)),
+    refuse,
+    runs,
+    graphics,
+    content: text.content,
+  };
+}
+
+export async function inspectText(args: InspectTextArgs, ctx: OpContext): Promise<OpOutput> {
+  return forFile(args.file.name, async () => {
+    const doc = await loadPdf(args.file.bytes);
+    const all = doc.getPages();
+    const wanted: unknown = args.pages ?? all.map((_, i) => i);
+    if (!Array.isArray(wanted) || wanted.length > INSPECT_LIMITS.pages) {
+      throw new PdfToolsError('invalid_input', 'Choose the pages to inspect.');
+    }
+    const pages: PageTextInfo[] = [];
+    let total = 0;
+    for (const [i, p] of (wanted as unknown[]).entries()) {
+      if (typeof p !== 'number' || !Number.isInteger(p) || !all[p]) {
+        throw new PdfToolsError('invalid_input', 'A page that does not exist was asked for.');
+      }
+      const info = await inspectPage(all[p], p);
+      total += info.runs.length;
+      if (total > INSPECT_LIMITS.runsPerFile) {
+        throw new PdfToolsError('too_large', 'This PDF has too much text to edit at once.');
+      }
+      const { index, hash, refuse, runs, graphics } = info;
+      pages.push({ index, hash, refuse, runs, graphics });
+      ctx.progress((i + 1) / wanted.length);
+    }
+    const data: InspectTextResult = { pages };
+    return { files: [], data };
+  });
+}

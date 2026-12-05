@@ -318,3 +318,31 @@ test('edit: closing the tab with unsaved edits asks first', async ({ page }) => 
   expect(d.type()).toBe('beforeunload');
   await d.dismiss();
 });
+
+test('edit: image picks that fail do not use up image slots', async ({ page }) => {
+  await page.goto('/edit');
+  await page.getByLabel(PICK).setInputFiles(fixture('simple.pdf'));
+  await expect(page.getByRole('img', { name: 'Page 1 of 3' })).toBeVisible();
+  const pick = (count: number, bytes: number[], name: string, type: string) =>
+    page.evaluate(
+      ([n, b, fileName, mime]) => {
+        const input = document.querySelector<HTMLInputElement>(
+          'input[type=file][accept="image/png,image/jpeg"]',
+        )!;
+        for (let i = 0; i < n; i++) {
+          const dt = new DataTransfer();
+          dt.items.add(new File([new Uint8Array(b)], fileName, { type: mime }));
+          input.files = dt.files;
+          input.dispatchEvent(new Event('change', { bubbles: true }));
+        }
+      },
+      [count, bytes, name, type] as const,
+    );
+  // As many damaged images as the limit allows (50): each fails to load.
+  await pick(50, [1, 2, 3, 4], 'broken.png', 'image/png');
+  await expect(page.getByRole('alert')).toHaveText('That image could not be read.');
+  // A good image still fits, because the failed picks gave their slots back.
+  await pick(1, [...readFileSync(fixture('graphic.png'))], 'graphic.png', 'image/png');
+  await expect(page.locator('.edit-image img')).toHaveCount(1);
+  await expect(page.getByText('You can add up to')).toHaveCount(0);
+});

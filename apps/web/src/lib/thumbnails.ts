@@ -91,10 +91,13 @@ export async function annotationBoxes(
     subtype?: string;
     rect?: number[];
   }[];
+  // Information only: entries that cannot be read are left out, never an error.
   return annotations.flatMap((a) => {
-    if (a.subtype === 'Popup' || !Array.isArray(a.rect) || a.rect.length !== 4) return [];
+    if (!a || a.subtype === 'Popup' || !Array.isArray(a.rect) || a.rect.length !== 4) return [];
+    if (!a.rect.every((v) => typeof v === 'number' && Number.isFinite(v))) return [];
     const [x1, y1] = viewport.convertToViewportPoint(a.rect[0]!, a.rect[1]!) as number[];
     const [x2, y2] = viewport.convertToViewportPoint(a.rect[2]!, a.rect[3]!) as number[];
+    if (![x1, y1, x2, y2].every((v) => Number.isFinite(v))) return [];
     return [
       {
         x: Math.min(x1!, x2!) / viewport.width,

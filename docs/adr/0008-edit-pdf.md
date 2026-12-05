@@ -1,6 +1,7 @@
 # 0008: Edit PDF (additive first, true text removal next)
 
-- Status: accepted
+- Status: accepted for release 1 (additive editing); release 2 (removing and replacing existing
+  text) is proposed, pending the coverage check on real-world PDFs described below
 - Date: 2026-12-04
 
 ## Context
@@ -36,7 +37,10 @@ Changes are announced in a polite live region; undo/redo keeps 200 steps.
 **Cover is labelled as covering, never removing.** The tool's notice, the Cover settings, the
 docs and the threat model say the covered content stays in the file. This is not redaction.
 
-**Release 2: delete and replace existing text, with true removal.** Planned, not built yet:
+**Release 2: delete and replace existing text, with true removal.** Proposed, not built. It
+ships only if a first spike shows the approach covers most text in real-world PDFs (Word,
+browsers' print to PDF, LibreOffice, LaTeX, design tools, OCR'd scans); otherwise the tool stays
+additive. The design:
 a hand-written, bounded content-stream tokenizer and interpreter in core; the unit of removal is
 a *chain* (a run of show-text operators inside one `BT…ET` with no positioning operator between
 them), cut by byte splicing so surviving text never moves and correctness does not depend on font

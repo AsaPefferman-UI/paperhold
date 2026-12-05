@@ -234,7 +234,8 @@ export async function edit(args: EditArgs, ctx: OpContext): Promise<OpOutput> {
           }
           if (!isBool(item.bold) || !isBool(item.italic)) throw bad('A text style is not valid.');
           const f = await font(item.font, item.bold, item.italic);
-          const lines = item.text.replace(/\r\n?/g, '\n').split('\n');
+          // Tabs are not printable in WinAnsi, and pasted text often has them.
+          const lines = item.text.replace(/\r\n?/g, '\n').replace(/\t/g, '    ').split('\n');
           for (const line of lines) assertEncodable(f, line, 'Text');
           const fill = color(item.color);
           const { width: W, height: H } = visualPage(page);

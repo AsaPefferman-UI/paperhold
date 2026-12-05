@@ -464,7 +464,7 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
     } else if (e.key === 'Delete' || e.key === 'Backspace') {
       e.preventDefault();
       remove(item);
-    } else if (e.key === 'Enter') {
+    } else if (e.key === 'Enter' || e.key === ' ') {
       e.preventDefault();
       document.querySelector<HTMLElement>('#edit-properties :is(input, textarea, select)')?.focus();
     } else if (e.key === 'Escape') {
@@ -669,8 +669,8 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
               </div>
               <p className="hint" id="edit-keys">
                 Select an item, then use the arrow keys to move it (hold Shift for bigger steps),
-                Alt with the arrow keys to resize it, Enter to edit its settings and Delete to
-                remove it.
+                Alt with the arrow keys to resize it, Enter to edit its settings (Escape comes back)
+                and Delete to remove it.
               </p>
               <div
                 className="edit-stage"
@@ -709,7 +709,16 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
             </div>
 
             <div className="edit-side">
-              <div id="edit-properties" className="edit-panel">
+              <div
+                id="edit-properties"
+                className="edit-panel"
+                onKeyDown={(e) => {
+                  if (e.key === 'Escape' && current) {
+                    e.preventDefault();
+                    focusItem(current.id);
+                  }
+                }}
+              >
                 <h3>{current ? describe(current) : 'Settings'}</h3>
                 {current ? (
                   <Properties

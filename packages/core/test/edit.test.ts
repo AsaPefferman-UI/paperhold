@@ -1,4 +1,11 @@
-import { degrees, PDFDocument, PDFName, PDFRawStream } from 'pdf-lib';
+import {
+  concatTransformationMatrix,
+  degrees,
+  PDFDocument,
+  PDFName,
+  PDFRawStream,
+  pushGraphicsState,
+} from 'pdf-lib';
 import { describe, expect, it } from 'vitest';
 import { fixtureBuffer, readFixture } from '../fixtures/corpus.ts';
 import { runOp } from '../src/dispatch.ts';
@@ -64,8 +71,14 @@ const imageItem = (over: Record<string, unknown> = {}): EditItem =>
     ...over,
   }) as EditItem;
 
-async function run(edits: EditItem[], images: ArrayBuffer[] = [], name = 'simple.pdf') {
-  const out = await runOp('edit', { file: file(name), images, edits }, noopCtx);
+async function run(
+  edits: EditItem[],
+  images: ArrayBuffer[] = [],
+  name = 'simple.pdf',
+  bytes?: Uint8Array,
+) {
+  const input = bytes ? bytesFile(name, bytes) : file(name);
+  const out = await runOp('edit', { file: input, images, edits }, noopCtx);
   return out.files[0]!;
 }
 
@@ -223,5 +236,72 @@ describe('edit', () => {
 
   it('names the output after the input', async () => {
     expect((await run([text()])).name).toBe('simple-edited.pdf');
+  });
+});
+
+/** RGB of the pixel at fractions (fx, fy) of a rendered page, measured from the top-left. */
+function pixelAt(
+  r: { width: number; height: number; data: Uint8ClampedArray },
+  fx: number,
+  fy: number,
+) {
+  const x = Math.min(r.width - 1, Math.floor(fx * r.width));
+  const y = Math.min(r.height - 1, Math.floor(fy * r.height));
+  const i = (y * r.width + x) * 4;
+  return [r.data[i]!, r.data[i + 1]!, r.data[i + 2]!] as const;
+}
+const near = (a: readonly number[], b: readonly number[], tol = 12) =>
+  a.every((v, i) => Math.abs(v - b[i]!) <= tol);
+
+describe('edit geometry', () => {
+  it('places items correctly on a 270 degree page with an offset crop box', async () => {
+    const src = await PDFDocument.create();
+    const page = src.addPage([612, 792]);
+    page.setCropBox(50, 80, 500, 600);
+    page.setRotation(degrees(270));
+    const out = await run(
+      [
+        text({ x: 0.05, y: 0.6, text: 'Bottom left', size: 28, color: '#b71c1c' }),
+        {
+          ...rect({
+            x: 0.1,
+            y: 0.1,
+            width: 0.3,
+            height: 0.2,
+            stroke: '#0d47a1',
+            fill: '#2e7d32',
+            strokeWidth: 3,
+          }),
+          kind: 'ellipse',
+        } as EditItem,
+        imageItem({ x: 0.55, y: 0.6, width: 0.35, height: 0.25 }),
+        rect({ x: 0.6, y: 0.1, width: 0.3, height: 0.15, stroke: '#4a148c' }),
+      ],
+      [await picturePng()],
+      'cropped.pdf',
+      await src.save(),
+    );
+    const r = await renderPage(out.bytes, 1);
+    // Visual page is the crop box turned sideways: 600 x 500.
+    expect(r.width / r.height).toBeCloseTo(600 / 500, 1);
+    expect(near(pixelAt(r, 0.25, 0.2), [0x2e, 0x7d, 0x32])).toBe(true);
+    const img = pixelAt(r, 0.725, 0.725);
+    expect(near(img, [255, 255, 255], 10)).toBe(false);
+    await expectMatchesGolden(r, 'edit-rotated-270-cropbox');
+  });
+
+  it('is not flipped by an unbalanced graphics state in the existing content', async () => {
+    const src = await PDFDocument.create();
+    const page = src.addPage([612, 792]);
+    page.pushOperators(pushGraphicsState(), concatTransformationMatrix(1, 0, 0, -1, 0, 792));
+    const out = await run(
+      [rect({ x: 0.1, y: 0.1, width: 0.2, height: 0.1, stroke: null, fill: '#ff0000' })],
+      [],
+      'flipped.pdf',
+      await src.save(),
+    );
+    const r = await renderPage(out.bytes, 1);
+    expect(near(pixelAt(r, 0.2, 0.15), [255, 0, 0])).toBe(true);
+    expect(near(pixelAt(r, 0.2, 0.85), [255, 0, 0])).toBe(false);
   });
 });

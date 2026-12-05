@@ -1,0 +1,221 @@
+/* Edit PDF: the add bar, the page with its items, and the settings and items panels. */
+@layer components {
+  /* The editor needs the whole width, so every step spans both columns of the tool body. */
+  .tool-body > .edit-wide {
+    grid-column: 1 / -1;
+  }
+
+  .edit-sheet {
+    container-type: inline-size;
+  }
+
+  /* Layout comes from .cluster. */
+  .edit-bar {
+    --gap: var(--space-3);
+    justify-content: space-between;
+    margin-bottom: var(--space-4);
+  }
+
+  .edit-add,
+  .edit-history {
+    --gap: var(--space-2);
+  }
+
+  .edit-layout {
+    display: grid;
+    gap: var(--space-5);
+    grid-template-columns: minmax(0, 1fr);
+
+    @container (min-width: 46rem) {
+      grid-template-columns: minmax(0, 3fr) minmax(16rem, 2fr);
+      align-items: start;
+    }
+  }
+
+  .edit-canvas .hint {
+    margin-bottom: var(--space-3);
+  }
+
+  /* The page as displayed. Items are positioned in % of it; sizes in points use --pt. */
+  .edit-stage {
+    position: relative;
+    container-type: inline-size;
+    max-width: 40rem;
+    margin: 0 auto;
+    overflow: hidden;
+    box-shadow: var(--shadow);
+    background: var(--pdf-page);
+    user-select: none;
+
+    &:focus {
+      outline: none;
+    }
+
+    & .page-placeholder {
+      display: block;
+      width: 100%;
+      height: 100%;
+    }
+  }
+
+  .edit-page {
+    display: block;
+    width: 100%;
+    height: 100%;
+    pointer-events: none;
+  }
+
+  .edit-item {
+    position: absolute;
+    box-sizing: border-box;
+    cursor: move;
+    touch-action: none;
+
+    /* Two-tone outline: visible on light and dark pages alike. */
+    &[data-selected],
+    &:focus-visible {
+      outline: 2px solid var(--focus);
+      outline-offset: 2px;
+      box-shadow: 0 0 0 4px var(--paper);
+    }
+
+    &:hover:not([data-selected]) {
+      outline: 1px dashed var(--primary);
+      outline-offset: 2px;
+    }
+
+    @media (forced-colors: active) {
+      &[data-selected],
+      &:focus-visible {
+        outline-color: Highlight;
+      }
+    }
+  }
+
+  /* --shift moves the first baseline to where the saved PDF puts it (see baselineShift). */
+  .edit-text {
+    font-size: calc(var(--pt) * var(--size));
+    line-height: var(--line);
+    white-space: pre;
+    translate: 0 calc(var(--pt) * var(--size) * var(--shift, 0));
+  }
+
+  .edit-image img {
+    display: block;
+    width: 100%;
+    height: 100%;
+    pointer-events: none;
+  }
+
+  .edit-rectangle,
+  .edit-ellipse {
+    border: calc(var(--pt) * var(--stroke-width)) solid var(--stroke);
+    background: var(--fill);
+  }
+
+  .edit-ellipse {
+    border-radius: 50%;
+  }
+
+  .edit-highlight {
+    background: var(--fill);
+    opacity: 0.4;
+    mix-blend-mode: multiply;
+  }
+
+  .edit-cover {
+    background: var(--fill);
+  }
+
+  /* A line's box can be flat; keep it grabbable. */
+  .edit-line {
+    min-width: 12px;
+    min-height: 12px;
+    translate: -6px -6px;
+    padding: 6px;
+    box-sizing: content-box;
+
+    & svg {
+      display: block;
+      width: 100%;
+      height: 100%;
+      overflow: visible;
+    }
+  }
+
+  /* Corner handle for resizing with a pointer (keyboard: Alt + arrow keys). */
+  .edit-handle {
+    position: absolute;
+    right: -12px;
+    bottom: -12px;
+    width: 24px;
+    height: 24px;
+    border: 2px solid var(--paper);
+    border-radius: 50%;
+    background: var(--focus);
+    cursor: nwse-resize;
+    touch-action: none;
+
+    @media (forced-colors: active) {
+      background: Highlight;
+    }
+  }
+
+  .edit-side {
+    display: grid;
+    gap: var(--space-5);
+  }
+
+  .edit-panel h3 {
+    margin-bottom: var(--space-3);
+    overflow-wrap: anywhere;
+  }
+
+  .edit-fields .fields {
+    grid-template-columns: repeat(auto-fill, minmax(8rem, 1fr));
+  }
+
+  .edit-fields input[type='color'] {
+    min-width: 3rem;
+    min-height: 2.75rem;
+  }
+
+  .edit-actions {
+    --gap: var(--space-2);
+    margin-top: var(--space-3);
+  }
+
+  .edit-items {
+    display: grid;
+    gap: var(--space-1);
+    padding: 0;
+    list-style: none;
+
+    & li {
+      --gap: var(--space-2);
+      justify-content: space-between;
+      align-items: center;
+    }
+  }
+
+  .edit-item-name {
+    min-height: 2.75rem;
+    padding: 0 var(--space-2);
+    border: 0;
+    border-radius: var(--radius);
+    background: none;
+    color: var(--ink);
+    font: inherit;
+    text-align: start;
+    cursor: pointer;
+
+    &:hover {
+      background: color-mix(in oklab, var(--primary) 10%, var(--paper));
+    }
+
+    &[aria-pressed='true'] {
+      font-weight: 700;
+      background: color-mix(in oklab, var(--primary) 14%, var(--paper));
+    }
+  }
+}

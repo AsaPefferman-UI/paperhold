@@ -1,0 +1,484 @@
+// Edit PDF: draw new text, images, shapes, highlights and cover boxes onto existing pages.
+// Everything here is additive: original page content stays in the file. "Cover" hides page
+// content underneath on screen and in print, but does not remove it, and does not hide form
+// fields, comments or links (annotations draw above page content). The UI says so, and the op
+// reports how many annotations sit under a cover.
+import {
+  BlendMode,
+  concatTransformationMatrix,
+  degrees,
+  drawObject,
+  PDFArray,
+  PDFDict,
+  PDFName,
+  type PDFDocument,
+  type PDFFont,
+  type PDFImage,
+  PDFNumber,
+  type PDFPage,
+  popGraphicsState,
+  pushGraphicsState,
+  rgb,
+  type RGB,
+  StandardFonts,
+} from 'pdf-lib';
+import { PdfToolsError } from '../errors.ts';
+import { jpegOrientation, sniffImage, validatePng } from '../images.ts';
+import { baseName, PDF_MIME } from '../output.ts';
+import { forFile, loadPdf, savePdf } from '../pdf.ts';
+import { EDIT_LIMITS, LINE_HEIGHT, shapeStroke, TEXT_ASCENT } from '../limits.ts';
+import type { OpContext, OpOutput } from '../protocol.ts';
+import { assertEncodable, toUserSpace, visualPage } from '../stamp.ts';
+import { listCharacters, unsupportedCharacters } from '../winansi.ts';
+
+/** A hex colour, `#rrggbb`. */
+export type HexColor = string;
+
+export type FontFamily = 'sans' | 'serif' | 'mono';
+
+/**
+ * Boxes are fractions (0..1) of the page as displayed (crop box, /Rotate applied), measured from
+ * the top-left corner, as in Sign. `page` is 0-based.
+ */
+interface Box {
+  page: number;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export type EditItem =
+  | {
+      kind: 'text';
+      page: number;
+      /** Top-left of the first line. */
+      x: number;
+      y: number;
+      /** Lines are separated by `\n`. Latin (WinAnsi) characters only. */
+      text: string;
+      font: FontFamily;
+      bold: boolean;
+      italic: boolean;
+      /** Points. */
+      size: number;
+      color: HexColor;
+    }
+  | (Box & { kind: 'image'; /** Index into `EditArgs.images`. */ image: number })
+  | (Box & {
+      kind: 'rectangle' | 'ellipse';
+      /** Outline colour, or null for none. */
+      stroke: HexColor | null;
+      /** Fill colour, or null for none. */
+      fill: HexColor | null;
+      /** Points. */
+      strokeWidth: number;
+    })
+  | {
+      kind: 'line';
+      page: number;
+      x1: number;
+      y1: number;
+      x2: number;
+      y2: number;
+      stroke: HexColor;
+      strokeWidth: number;
+    }
+  | (Box & { kind: 'highlight'; color: HexColor })
+  | (Box & { kind: 'cover'; color: HexColor });
+
+/** `OpOutput.data` of the edit op. */
+export interface EditResult {
+  /** Annotations (form fields, comments, links) that overlap a cover box and so still show. */
+  coveredAnnotations: number;
+}
+
+export interface EditArgs {
+  file: { name: string; bytes: ArrayBuffer };
+  /** PNG or JPEG images referenced by `image` edits. */
+  images: ArrayBuffer[];
+  /** Drawn in order, so later items are on top. */
+  edits: EditItem[];
+}
+
+const HIGHLIGHT_OPACITY = 0.4;
+
+const FONTS: Record<FontFamily, [StandardFonts, StandardFonts, StandardFonts, StandardFonts]> = {
+  // regular, bold, italic, bold italic
+  sans: [
+    StandardFonts.Helvetica,
+    StandardFonts.HelveticaBold,
+    StandardFonts.HelveticaOblique,
+    StandardFonts.HelveticaBoldOblique,
+  ],
+  serif: [
+    StandardFonts.TimesRoman,
+    StandardFonts.TimesRomanBold,
+    StandardFonts.TimesRomanItalic,
+    StandardFonts.TimesRomanBoldItalic,
+  ],
+  mono: [
+    StandardFonts.Courier,
+    StandardFonts.CourierBold,
+    StandardFonts.CourierOblique,
+    StandardFonts.CourierBoldOblique,
+  ],
+};
+
+const bad = (message: string) => new PdfToolsError('invalid_input', message);
+const fraction = (v: unknown): v is number =>
+  typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= 1;
+const isBool = (v: unknown): v is boolean => typeof v === 'boolean';
+
+function color(v: unknown): RGB {
+  if (typeof v !== 'string' || !/^#[0-9a-f]{6}$/i.test(v)) throw bad('A colour is not valid.');
+  const n = Number.parseInt(v.slice(1), 16);
+  return rgb(((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255);
+}
+
+function strokeWidth(v: unknown): number {
+  if (typeof v !== 'number' || !Number.isFinite(v) || v <= 0 || v > EDIT_LIMITS.maxStrokeWidth) {
+    throw bad('A line width is not valid.');
+  }
+  return v;
+}
+
+function checkBox(e: Box): void {
+  if (!fraction(e.x) || !fraction(e.y) || !fraction(e.width) || !fraction(e.height)) {
+    throw bad('An item is placed outside the page.');
+  }
+  if (e.width === 0 || e.height === 0) throw bad('An item has no size.');
+}
+
+/** Embedded images, decoded once each and only when used. */
+interface Picture {
+  image: PDFImage;
+  /** EXIF orientation (1-8) of a JPEG, 1 for PNG: how the stored pixels map to the display. */
+  orientation: number;
+}
+
+/**
+ * Where a stored image's normalised point (x, y; origin top-left) shows, per EXIF orientation:
+ * 2 mirror, 3 turn 180°, 4 flip, 5 transpose, 6 turn 90° clockwise, 7 transverse, 8 turn 270°.
+ */
+const ORIENT: Record<number, (x: number, y: number) => [number, number]> = {
+  1: (x, y) => [x, y],
+  2: (x, y) => [1 - x, y],
+  3: (x, y) => [1 - x, 1 - y],
+  4: (x, y) => [x, 1 - y],
+  5: (x, y) => [y, x],
+  6: (x, y) => [1 - y, x],
+  7: (x, y) => [1 - y, 1 - x],
+  8: (x, y) => [y, 1 - x],
+};
+
+function imageStore(doc: PDFDocument, sources: ArrayBuffer[]) {
+  const cache = new Map<number, Picture>();
+  return async (index: unknown): Promise<Picture> => {
+    if (typeof index !== 'number' || !Number.isInteger(index) || index < 0) {
+      throw bad('An image is missing.');
+    }
+    const hit = cache.get(index);
+    if (hit) return hit;
+    const source = sources[index];
+    if (!(source instanceof ArrayBuffer)) throw bad('An image is missing.');
+    const bytes = new Uint8Array(source);
+    const format = sniffImage(bytes);
+    if (format !== 'png' && format !== 'jpeg') throw bad('Images must be PNG or JPG.');
+    const damaged = () => bad('An image is damaged.');
+    if (format === 'png') {
+      try {
+        validatePng(bytes);
+      } catch {
+        throw damaged();
+      }
+    }
+    const embedded = await (format === 'png' ? doc.embedPng(bytes) : doc.embedJpg(bytes)).catch(
+      () => {
+        throw damaged();
+      },
+    );
+    const picture: Picture = {
+      image: embedded,
+      orientation: format === 'jpeg' ? jpegOrientation(bytes) : 1,
+    };
+    cache.set(index, picture);
+    return picture;
+  };
+}
+
+function fontStore(doc: PDFDocument) {
+  const cache = new Map<StandardFonts, PDFFont>();
+  return async (family: unknown, bold: boolean, italic: boolean): Promise<PDFFont> => {
+    if (family !== 'sans' && family !== 'serif' && family !== 'mono') throw bad('Unknown font.');
+    const name = FONTS[family][(bold ? 1 : 0) + (italic ? 2 : 0)]!;
+    let font = cache.get(name);
+    if (!font) {
+      font = await doc.embedFont(name);
+      cache.set(name, font);
+    }
+    return font;
+  };
+}
+
+/**
+ * Visual bottom-left of a box, mapped to user space with the angle that keeps it upright.
+ * `inset` (points) shrinks the box on every side: PDF strokes are centred on the path, while the
+ * preview draws its border inside the box.
+ */
+function boxOrigin(page: PDFPage, e: Box, inset = 0) {
+  const { width: W, height: H } = visualPage(page);
+  const w = e.width * W - 2 * inset;
+  const h = e.height * H - 2 * inset;
+  const origin = toUserSpace(page, e.x * W + inset, H - e.y * H - h - inset);
+  return { ...origin, w, h, W, H };
+}
+
+type Rect = [number, number, number, number];
+
+/** A box's extent in user space, as [x1, y1, x2, y2]. */
+function userRect(page: PDFPage, e: Box): Rect {
+  const { width: W, height: H } = visualPage(page);
+  const a = toUserSpace(page, e.x * W, H - e.y * H);
+  const b = toUserSpace(page, (e.x + e.width) * W, H - (e.y + e.height) * H);
+  return [Math.min(a.x, b.x), Math.min(a.y, b.y), Math.max(a.x, b.x), Math.max(a.y, b.y)];
+}
+
+/** Rects of the page's visible annotations, in user space. */
+function annotationRects(page: PDFPage): Rect[] {
+  const annots = page.node.Annots();
+  if (!annots) return [];
+  const rects: Rect[] = [];
+  for (let i = 0; i < annots.size(); i++) {
+    const annot = annots.lookupMaybe(i, PDFDict);
+    const rect = annot?.lookupMaybe(PDFName.of('Rect'), PDFArray);
+    if (!annot || !rect || rect.size() !== 4) continue;
+    const flags = annot.lookupMaybe(PDFName.of('F'), PDFNumber)?.asNumber() ?? 0;
+    if (flags & (2 | 32)) continue; // Hidden or NoView: not shown, as pdf.js skips them
+    if (annot.lookupMaybe(PDFName.of('Subtype'), PDFName) === PDFName.of('Popup')) continue;
+    const n = [0, 1, 2, 3].map((k) => rect.lookupMaybe(k, PDFNumber)?.asNumber() ?? NaN);
+    if (!n.every(Number.isFinite)) continue;
+    const [x1, y1, x2, y2] = n as Rect;
+    rects.push([Math.min(x1, x2), Math.min(y1, y2), Math.max(x1, x2), Math.max(y1, y2)]);
+  }
+  return rects;
+}
+
+const overlaps = (a: Rect, b: Rect) => a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3];
+
+/** Where a text item is, for messages: Text “Hello” on page 2. */
+function textLabel(text: string, page: number): string {
+  const first = text.trim().split('\n')[0]!.trim();
+  return `Text “${first.length > 20 ? `${first.slice(0, 20)}…` : first}” on page ${page + 1}`;
+}
+
+export async function edit(args: EditArgs, ctx: OpContext): Promise<OpOutput> {
+  const edits: unknown = args.edits;
+  if (!Array.isArray(edits) || edits.length === 0) throw bad('Make at least one change first.');
+  if (edits.length > EDIT_LIMITS.edits) {
+    throw bad(`Too many changes at once (the limit is ${EDIT_LIMITS.edits}).`);
+  }
+  const images: unknown = args.images ?? [];
+  if (!Array.isArray(images) || images.length > EDIT_LIMITS.images) {
+    throw bad(`Too many images (the limit is ${EDIT_LIMITS.images}).`);
+  }
+
+  return forFile(args.file.name, async () => {
+    const doc = await loadPdf(args.file.bytes);
+    const pages = doc.getPages();
+    const image = imageStore(doc, images as ArrayBuffer[]);
+    const font = fontStore(doc);
+    const covers = new Map<number, Rect[]>();
+
+    for (const [i, item] of (edits as EditItem[]).entries()) {
+      if (typeof item !== 'object' || item === null) throw bad('A change is not valid.');
+      const pageIndex: unknown = item.page;
+      if (typeof pageIndex !== 'number' || !Number.isInteger(pageIndex)) {
+        throw bad('A change is on a page that does not exist.');
+      }
+      const page = pages[pageIndex];
+      if (!page) throw bad('A change is on a page that does not exist.');
+
+      switch (item.kind) {
+        case 'text': {
+          if (!fraction(item.x) || !fraction(item.y)) throw bad('Text is placed outside the page.');
+          if (typeof item.text !== 'string' || item.text.trim() === '') {
+            throw bad('A text box is empty.');
+          }
+          if (item.text.length > EDIT_LIMITS.textLength) throw bad('A text box is too long.');
+          const size = item.size;
+          if (
+            typeof size !== 'number' ||
+            !Number.isFinite(size) ||
+            size < EDIT_LIMITS.minFontSize ||
+            size > EDIT_LIMITS.maxFontSize
+          ) {
+            throw bad(
+              `Text size must be between ${EDIT_LIMITS.minFontSize} and ${EDIT_LIMITS.maxFontSize}.`,
+            );
+          }
+          if (!isBool(item.bold) || !isBool(item.italic)) throw bad('A text style is not valid.');
+          const f = await font(item.font, item.bold, item.italic);
+          const unsupported = unsupportedCharacters(item.text);
+          if (unsupported.length > 0) {
+            throw bad(
+              `${textLabel(item.text, pageIndex)} uses characters the standard PDF fonts cannot show: ${listCharacters(unsupported)}. Use Latin letters, digits and common punctuation.`,
+            );
+          }
+          // Tabs are not printable in WinAnsi, and pasted text often has them.
+          const lines = item.text.replace(/\r\n?/g, '\n').replace(/\t/g, '    ').split('\n');
+          for (const line of lines) assertEncodable(f, line, textLabel(item.text, pageIndex));
+          const fill = color(item.color);
+          const { width: W, height: H } = visualPage(page);
+          const ascent = TEXT_ASCENT[item.font] * size;
+          lines.forEach((line, n) => {
+            if (line === '') return;
+            const p = toUserSpace(
+              page,
+              item.x * W,
+              H - item.y * H - ascent - n * size * LINE_HEIGHT,
+            );
+            page.drawText(line, {
+              x: p.x,
+              y: p.y,
+              size,
+              font: f,
+              color: fill,
+              rotate: degrees(p.angle),
+            });
+          });
+          break;
+        }
+        case 'image': {
+          checkBox(item);
+          const { image: img, orientation } = await image(item.image);
+          // The box is the image as displayed. Map the image's unit square (u, v; origin
+          // bottom-left) through its EXIF orientation into the box, then to user space. Three
+          // points fix the affine matrix, turns and mirrors alike.
+          const { width: W, height: H } = visualPage(page);
+          const orient = ORIENT[orientation] ?? ORIENT[1]!;
+          const at = (u: number, v: number) => {
+            const [sx, sy] = orient(u, 1 - v); // display point, origin top-left
+            return toUserSpace(
+              page,
+              (item.x + sx * item.width) * W,
+              H - (item.y + sy * item.height) * H,
+            );
+          };
+          const p0 = at(0, 0);
+          const pu = at(1, 0);
+          const pv = at(0, 1);
+          const name = page.node.newXObject('Image', img.ref);
+          page.pushOperators(
+            pushGraphicsState(),
+            concatTransformationMatrix(
+              pu.x - p0.x,
+              pu.y - p0.y,
+              pv.x - p0.x,
+              pv.y - p0.y,
+              p0.x,
+              p0.y,
+            ),
+            drawObject(name),
+            popGraphicsState(),
+          );
+          break;
+        }
+        case 'rectangle':
+        case 'ellipse': {
+          checkBox(item);
+          const stroke = item.stroke === null ? undefined : color(item.stroke);
+          const fill = item.fill === null ? undefined : color(item.fill);
+          if (!stroke && !fill) throw bad('A shape needs an outline or a fill.');
+          const { width: W, height: H } = visualPage(page);
+          const borderWidth = stroke
+            ? shapeStroke(strokeWidth(item.strokeWidth), item.width * W, item.height * H)
+            : 0;
+          const o = boxOrigin(page, item, borderWidth / 2);
+          if (item.kind === 'rectangle') {
+            page.drawRectangle({
+              x: o.x,
+              y: o.y,
+              width: o.w,
+              height: o.h,
+              rotate: degrees(o.angle),
+              ...(fill ? { color: fill } : {}),
+              ...(stroke ? { borderColor: stroke, borderWidth } : {}),
+            });
+          } else {
+            const centre = toUserSpace(
+              page,
+              (item.x + item.width / 2) * o.W,
+              o.H - (item.y + item.height / 2) * o.H,
+            );
+            page.drawEllipse({
+              x: centre.x,
+              y: centre.y,
+              xScale: o.w / 2,
+              yScale: o.h / 2,
+              rotate: degrees(centre.angle),
+              ...(fill ? { color: fill } : {}),
+              ...(stroke ? { borderColor: stroke, borderWidth } : {}),
+            });
+          }
+          break;
+        }
+        case 'line': {
+          if (![item.x1, item.y1, item.x2, item.y2].every(fraction)) {
+            throw bad('A line is placed outside the page.');
+          }
+          const { width: W, height: H } = visualPage(page);
+          const start = toUserSpace(page, item.x1 * W, H - item.y1 * H);
+          const end = toUserSpace(page, item.x2 * W, H - item.y2 * H);
+          page.drawLine({
+            start,
+            end,
+            thickness: strokeWidth(item.strokeWidth),
+            color: color(item.stroke),
+          });
+          break;
+        }
+        case 'highlight':
+        case 'cover': {
+          checkBox(item);
+          if (item.kind === 'cover') {
+            const list = covers.get(pageIndex) ?? [];
+            list.push(userRect(page, item));
+            covers.set(pageIndex, list);
+          }
+          const o = boxOrigin(page, item);
+          page.drawRectangle({
+            x: o.x,
+            y: o.y,
+            width: o.w,
+            height: o.h,
+            rotate: degrees(o.angle),
+            color: color(item.color),
+            ...(item.kind === 'highlight'
+              ? { opacity: HIGHLIGHT_OPACITY, blendMode: BlendMode.Multiply }
+              : {}),
+          });
+          break;
+        }
+        default:
+          throw bad('A change is not valid.');
+      }
+      ctx.progress((0.7 * (i + 1)) / edits.length);
+    }
+
+    let coveredAnnotations = 0;
+    for (const [pageIndex, rects] of covers) {
+      for (const a of annotationRects(pages[pageIndex]!)) {
+        if (rects.some((r) => overlaps(a, r))) coveredAnnotations++;
+      }
+    }
+
+    const bytes = await savePdf(doc);
+    ctx.progress(1);
+    const data: EditResult = { coveredAnnotations };
+    return {
+      files: [{ name: `${baseName(args.file.name)}-edited.pdf`, mime: PDF_MIME, bytes }],
+      data,
+    };
+  });
+}

@@ -39,3 +39,30 @@ export function formatBytes(bytes: number): string {
   if (bytes < 1024 * MB) return `${(bytes / MB).toFixed(1)} MB`;
   return `${(bytes / (1024 * MB)).toFixed(2)} GB`;
 }
+
+/** Edit PDF bounds, shared by the op and the editor. */
+export const EDIT_LIMITS = {
+  edits: 2000,
+  images: 50,
+  textLength: 5000,
+  minFontSize: 4,
+  maxFontSize: 200,
+  maxStrokeWidth: 50,
+} as const;
+
+/** Edit PDF line height as a multiple of the font size, shared with the editor's preview. */
+export const LINE_HEIGHT = 1.2;
+
+/**
+ * Where Edit PDF puts the first baseline of a text box, below its top, as a multiple of the font
+ * size (the standard fonts' ascender). The editor's preview offsets its text to match.
+ */
+export const TEXT_ASCENT = { sans: 0.718, serif: 0.683, mono: 0.629 } as const;
+
+/**
+ * Edit PDF: a shape's outline is at most half its shorter side (in points), so it never spills
+ * out of the box; at that width the shape is solid. The op and the editor's preview both use it.
+ */
+export function shapeStroke(strokeWidth: number, widthPt: number, heightPt: number): number {
+  return Math.min(strokeWidth, widthPt / 2, heightPt / 2);
+}

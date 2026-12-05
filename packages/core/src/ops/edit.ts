@@ -1,5 +1,6 @@
-// Edit PDF: draw new text, images, shapes, highlights and cover boxes onto existing pages.
-// Everything here is additive: original page content stays in the file. "Cover" hides page
+// Edit PDF: draw new text, images, shapes, highlights and cover boxes onto existing pages, and
+// remove text already on them. Removal is real (content/remove.ts): the text's bytes leave the
+// file and the result is read again to check it. Everything else is additive. "Cover" hides page
 // content underneath on screen and in print, but does not remove it, and does not hide form
 // fields, comments or links (annotations draw above page content). The UI says so, and the op
 // reports how many annotations sit under a cover.
@@ -22,6 +23,7 @@ import {
   type RGB,
   StandardFonts,
 } from 'pdf-lib';
+import { type Removal, removeRuns, sweepUnreachable, verifyRemovals } from '../content/remove.ts';
 import { PdfToolsError } from '../errors.ts';
 import { jpegOrientation, sniffImage, validatePng } from '../images.ts';
 import { baseName, PDF_MIME } from '../output.ts';
@@ -85,12 +87,22 @@ export type EditItem =
       strokeWidth: number;
     }
   | (Box & { kind: 'highlight'; color: HexColor })
-  | (Box & { kind: 'cover'; color: HexColor });
+  | (Box & { kind: 'cover'; color: HexColor })
+  | {
+      kind: 'removeText';
+      page: number;
+      /** `PageTextInfo.hash` from inspectText: the page must not have changed since. */
+      hash: string;
+      /** `TextRun.id`s to remove. */
+      runs: number[];
+    };
 
 /** `OpOutput.data` of the edit op. */
 export interface EditResult {
   /** Annotations (form fields, comments, links) that overlap a cover box and so still show. */
   coveredAnnotations: number;
+  /** Text runs removed, per page that had any. */
+  removed: { page: number; runs: number }[];
 }
 
 export interface EditArgs {
@@ -308,6 +320,35 @@ export async function edit(args: EditArgs, ctx: OpContext): Promise<OpOutput> {
     const font = fontStore(doc);
     const covers = new Map<number, Rect[]>();
 
+    // Removals first: drawing adds content to the page, which would change its hash.
+    const wanted = new Map<number, { hash: string; runs: number[] }>();
+    for (const item of edits as EditItem[]) {
+      if (typeof item !== 'object' || item === null || item.kind !== 'removeText') continue;
+      const { page, hash, runs } = item as { page: unknown; hash: unknown; runs: unknown };
+      if (typeof page !== 'number' || !Number.isInteger(page) || !pages[page]) {
+        throw bad('A change is on a page that does not exist.');
+      }
+      if (typeof hash !== 'string' || !/^[0-9a-f]{64}$/.test(hash))
+        throw bad('A change is not valid.');
+      if (
+        !Array.isArray(runs) ||
+        runs.length === 0 ||
+        runs.length > EDIT_LIMITS.removeRuns ||
+        !runs.every((r) => typeof r === 'number' && Number.isInteger(r) && r >= 0)
+      ) {
+        throw bad('A change is not valid.');
+      }
+      const prior = wanted.get(page);
+      if (prior && prior.hash !== hash) throw bad('A change is not valid.');
+      const all = [...(prior?.runs ?? []), ...(runs as number[])];
+      if (all.length > EDIT_LIMITS.removeRuns) throw bad('Too much text removed at once.');
+      wanted.set(page, { hash, runs: all });
+    }
+    const removals = new Map<number, Removal>();
+    for (const [pageIndex, w] of wanted) {
+      removals.set(pageIndex, await removeRuns(doc, pages[pageIndex]!, w.hash, w.runs));
+    }
+
     for (const [i, item] of (edits as EditItem[]).entries()) {
       if (typeof item !== 'object' || item === null) throw bad('A change is not valid.');
       const pageIndex: unknown = item.page;
@@ -318,6 +359,8 @@ export async function edit(args: EditArgs, ctx: OpContext): Promise<OpOutput> {
       if (!page) throw bad('A change is on a page that does not exist.');
 
       switch (item.kind) {
+        case 'removeText':
+          break;
         case 'text': {
           if (!fraction(item.x) || !fraction(item.y)) throw bad('Text is placed outside the page.');
           if (typeof item.text !== 'string' || item.text.trim() === '') {
@@ -491,9 +534,21 @@ export async function edit(args: EditArgs, ctx: OpContext): Promise<OpOutput> {
       }
     }
 
-    const bytes = await savePdf(doc);
+    let bytes: Uint8Array;
+    if (removals.size > 0) {
+      // Nothing may keep a copy of removed text: drop every object left unreachable, then
+      // read the result again and check it before handing it over.
+      await doc.flush();
+      sweepUnreachable(doc.context);
+      bytes = await savePdf(doc);
+      ctx.progress(0.85);
+      await verifyRemovals(await loadPdf(bytes), removals);
+    } else {
+      bytes = await savePdf(doc);
+    }
     ctx.progress(1);
-    const data: EditResult = { coveredAnnotations };
+    const removed = [...removals].map(([page, r]) => ({ page, runs: r.removed.length }));
+    const data: EditResult = { coveredAnnotations, removed };
     return {
       files: [{ name: `${baseName(args.file.name)}-edited.pdf`, mime: PDF_MIME, bytes }],
       data,

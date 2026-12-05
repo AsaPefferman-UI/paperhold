@@ -188,3 +188,13 @@ Rules of thumb:
 - Adding a tool touches 6+ files (above). If tools keep growing, a single registry that also
   holds the lazy component would remove step 6.
 - Firefox axe scans are quarantined in CI (see [STATUS.md](STATUS.md), Known gaps).
+
+## Reading and removing page text
+
+`packages/core/src/content/` reads page content streams for Edit PDF: `tokenizer.ts` (bounded
+lexer, inline images), `interpreter.ts` (text state, chains, marked-content spans), `page.ts`
+(capped decoding, fonts, structure-tree alt text) and `remove.ts` (byte splicing, the
+reachability sweep and the re-read verification). `ops/inspect-text.ts` exposes what can be
+removed; `ops/edit.ts` applies `removeText` items before drawing. The editor re-checks the saved
+file with pdf.js (`apps/web/src/lib/existingText.ts`). Design and limits: ADR 0008.
+

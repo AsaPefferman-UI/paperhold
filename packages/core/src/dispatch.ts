@@ -4,6 +4,7 @@ import { protect, unlock } from './ops/encryption.ts';
 import { fillForm, inspectForm } from './ops/forms.ts';
 import { sign } from './ops/sign.ts';
 import { edit } from './ops/edit.ts';
+import { inspectText } from './ops/inspect-text.ts';
 import { addTextLayer } from './ops/text-layer.ts';
 import { imagesToPdf } from './ops/images-to-pdf.ts';
 import { merge } from './ops/merge.ts';
@@ -29,6 +30,7 @@ const registry: Registry = {
   unlock,
   addTextLayer,
   edit,
+  inspectText,
 };
 
 export function isOpName(op: unknown): op is OpName {

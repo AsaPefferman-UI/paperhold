@@ -346,3 +346,84 @@ test('edit: image picks that fail do not use up image slots', async ({ page }) =
   await expect(page.locator('.edit-image img')).toHaveCount(1);
   await expect(page.getByText('You can add up to')).toHaveCount(0);
 });
+
+const existingText = (page: Page) =>
+  page.getByRole('button', { name: 'Existing text', exact: true });
+
+test('edit: remove text already on the page', async ({ page }) => {
+  await page.goto('/edit');
+  await page.getByLabel(PICK).setInputFiles(fixture('simple.pdf'));
+  await expect(page.getByRole('img', { name: 'Page 1 of 3' })).toBeVisible();
+  await existingText(page).click();
+  const list = page.getByRole('list', { name: 'Text on this page' });
+  await list.getByRole('button', { name: 'Hello from page 1' }).click();
+  await page.locator('#edit-properties').getByRole('button', { name: 'Remove' }).click();
+  await expect(page.locator('.edit-removed')).toHaveCount(1);
+  await expect(
+    page.getByRole('button', { name: 'Removed text “Hello from page 1”' }),
+  ).toBeVisible();
+
+  await page.getByRole('button', { name: 'Save edited PDF' }).click();
+  await expect(page.getByText(DONE)).toBeVisible();
+  await expect(page.getByText('One piece of text was removed.')).toBeVisible();
+  const bytes = await download(page, /Download simple-edited\.pdf/);
+  expect(await pageText(bytes, 1)).not.toContain('Hello from page 1');
+  expect(await pageText(bytes, 2)).toContain('Hello from page 2');
+});
+
+test('edit: replace text, with the keyboard only', async ({ page }) => {
+  await page.goto('/edit');
+  await page.getByLabel(PICK).setInputFiles(fixture('simple.pdf'));
+  await expect(page.getByRole('img', { name: 'Page 1 of 3' })).toBeVisible();
+  await existingText(page).focus();
+  await page.keyboard.press('Enter');
+  const run = page.locator('.edit-run').first();
+  await expect(run).toHaveAccessibleName('Existing text “Hello from page 1”');
+  await run.focus();
+  await page.keyboard.press('Enter');
+  const replace = page.locator('#edit-properties').getByRole('button', { name: 'Replace' });
+  await replace.focus();
+  await page.keyboard.press('Enter');
+  const box = page.locator('#edit-text');
+  await expect(box).toBeFocused();
+  await expect(box).toHaveValue('Hello from page 1');
+  await expect(page.locator('.edit-removed')).toHaveCount(1);
+
+  // Undo takes back the replacement in one step: the removal and the new text together.
+  await page.locator('.edit-stage').focus();
+  await page.keyboard.press('Control+z');
+  await expect(page.locator('.edit-removed')).toHaveCount(0);
+  await expect(items(page)).toHaveCount(0);
+  await page.keyboard.press('Control+y');
+  await expect(page.locator('.edit-removed')).toHaveCount(1);
+  await expect(items(page)).toHaveCount(1);
+  await items(page).first().focus();
+  await page.keyboard.press('Enter');
+  await box.fill(TYPED);
+
+  await page.getByRole('button', { name: 'Save edited PDF' }).click();
+  await expect(page.getByText(DONE)).toBeVisible();
+  const bytes = await download(page, /Download simple-edited\.pdf/);
+  const text = await pageText(bytes, 1);
+  expect(text).toContain(TYPED);
+  expect(text).not.toContain('Hello from page 1');
+});
+
+test('no axe violations on edit with existing text shown', async ({ page, browserName }) => {
+  test.skip(browserName === 'firefox', 'axe is skipped in Firefox, see a11y.spec.ts');
+  await page.goto('/edit');
+  await page.getByLabel(PICK).setInputFiles(fixture('simple.pdf'));
+  await expect(page.getByRole('img', { name: 'Page 1 of 3' })).toBeVisible();
+  await existingText(page).click();
+  await page.locator('.edit-run').first().click();
+  await page.locator('#edit-properties').getByRole('button', { name: 'Remove' }).click();
+  await page.getByRole('button', { name: 'Rectangle', exact: true }).click();
+  await page.evaluate(() =>
+    Promise.all(document.getAnimations().map((a) => a.finished.catch(() => undefined))),
+  );
+  const results = await new AxeBuilder({ page })
+    .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
+    .options({ resultTypes: ['violations'] })
+    .analyze();
+  expect(results.violations).toEqual([]);
+});

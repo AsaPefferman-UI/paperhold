@@ -1,0 +1,239 @@
+// Removing text for real. The page's decoded content has the chosen chains' bytes cut out
+// (every other byte stays identical) and becomes the page's one new content stream; keys that
+// can hold a copy of the old page (/Thumb, /PieceInfo) are dropped, and objects no longer
+// reachable from the trailer are deleted, so no copy of the removed text is saved.
+// pdf-lib writes the whole file again, so earlier incremental revisions are dropped too.
+import {
+  type PDFContext,
+  type PDFDocument,
+  PDFArray,
+  PDFDict,
+  PDFName,
+  type PDFObject,
+  type PDFPage,
+  PDFRef,
+  PDFStream,
+} from 'pdf-lib';
+import { PdfToolsError } from '../errors.ts';
+import type { Run, ShowOp } from './interpreter.ts';
+import { decodeStream, MAX_CONTENT_BYTES, readContent, readPageText, sha256 } from './page.ts';
+
+/** Cut the ops' byte ranges out of `content`, leaving their `keep` text in their place. */
+export function splice(content: Uint8Array, ops: ShowOp[]): Uint8Array {
+  const sorted = [...ops].sort((a, b) => a.start - b.start);
+  const parts: Uint8Array[] = [];
+  let at = 0;
+  const enc = new TextEncoder();
+  for (const op of sorted) {
+    if (op.start < at || op.end > content.length || op.end < op.start) {
+      throw new PdfToolsError('internal', 'Text to remove overlaps.');
+    }
+    parts.push(content.subarray(at, op.start));
+    // A space either side keeps neighbouring tokens apart.
+    parts.push(enc.encode(op.keep ? ` ${op.keep} ` : ' '));
+    at = op.end;
+  }
+  parts.push(content.subarray(at));
+  const total = parts.reduce((n, p) => n + p.length, 0);
+  const out = new Uint8Array(total);
+  let i = 0;
+  for (const p of parts) {
+    out.set(p, i);
+    i += p.length;
+  }
+  return out;
+}
+
+export interface Removal {
+  /** The chains removed, as they were in the original content. */
+  removed: Run[];
+  /** The chains that stay, in order, as they were in the original content. */
+  kept: Run[];
+  /** The original decoded content, and the SHA-256 of each stream it was read from. */
+  original: Uint8Array;
+  oldStreams: string[];
+}
+
+/**
+ * Remove chains (by id) from a page, after checking the page's content still has `hash`.
+ * The page gets one new content stream; its old streams are left for `sweepUnreachable`,
+ * which deletes them unless another page still uses them.
+ * Throws `invalid_input` when the page changed or a chain can't be removed.
+ */
+export async function removeRuns(
+  doc: PDFDocument,
+  page: PDFPage,
+  hash: string,
+  ids: number[],
+): Promise<Removal> {
+  const text = readPageText(page);
+  if (!text.content) throw new PdfToolsError('invalid_input', 'This page’s text can’t be edited.');
+  if ((await sha256(text.content)) !== hash) {
+    throw new PdfToolsError(
+      'invalid_input',
+      'The page changed since its text was read. Open the file again.',
+    );
+  }
+  const interp = text.interpretation;
+  if (text.refuse ?? interp.refuse) {
+    throw new PdfToolsError('invalid_input', 'This page’s text can’t be edited.');
+  }
+  const byId = new Map(interp.runs.map((r) => [r.id, r]));
+  const removed: Run[] = [];
+  for (const id of new Set(ids)) {
+    const run = byId.get(id);
+    if (!run) throw new PdfToolsError('invalid_input', 'Some text to remove was not found.');
+    if (run.refuse) {
+      throw new PdfToolsError('invalid_input', 'Some of the chosen text can’t be removed.');
+    }
+    removed.push(run);
+  }
+  const gone = new Set(removed.map((r) => r.id));
+  // A span of replacement text goes only with all of its text, and then its BDC/EMC go too.
+  const cuts: ShowOp[] = removed.flatMap((r) => r.ops);
+  for (const span of interp.spans) {
+    if (!span.runs.some((id) => gone.has(id))) continue;
+    if (!span.runs.every((id) => gone.has(id)) || span.cuts.length !== 2) {
+      throw new PdfToolsError(
+        'invalid_input',
+        'Some of the chosen text shares hidden replacement text with other text: remove them together.',
+      );
+    }
+    cuts.push(...span.cuts);
+  }
+  const kept = interp.runs.filter((r) => !gone.has(r.id));
+  const oldStreams = await Promise.all(text.streams.map((b) => sha256(b)));
+  const ctx = doc.context;
+  page.node.set(PDFName.of('Contents'), ctx.register(ctx.flateStream(splice(text.content, cuts))));
+  page.node.delete(PDFName.of('Thumb'));
+  page.node.delete(PDFName.of('PieceInfo'));
+  return { removed, kept, original: text.content, oldStreams };
+}
+
+/** Children of a PDF object: the refs it points to, and direct containers to walk. */
+function children(obj: PDFObject): PDFObject[] {
+  if (obj instanceof PDFDict) return [...obj.values()];
+  if (obj instanceof PDFArray) return obj.asArray();
+  if (obj instanceof PDFStream) return [...obj.dict.values()];
+  return [];
+}
+
+/** At most this many objects are walked; real files stay far below. */
+const MAX_SWEEP = 5_000_000;
+
+/** The refs reachable from the trailer. Throws `too_large` past MAX_SWEEP steps. */
+export function reachable(ctx: PDFContext): Set<string> {
+  const seen = new Set<string>();
+  const stack: PDFObject[] = [];
+  const t = ctx.trailerInfo;
+  for (const v of [t.Root, t.Info, t.Encrypt, t.ID]) if (v) stack.push(v);
+  let steps = 0;
+  while (stack.length > 0) {
+    if (++steps > MAX_SWEEP) {
+      // Never a partial sweep: an object left unvisited could be a copy of removed text.
+      throw new PdfToolsError('too_large', 'This PDF is too complex to remove text from safely.');
+    }
+    const obj = stack.pop()!;
+    if (obj instanceof PDFRef) {
+      const key = String(obj);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const target = ctx.lookup(obj);
+      if (target) stack.push(target);
+      continue;
+    }
+    for (const c of children(obj)) stack.push(c);
+  }
+  return seen;
+}
+
+/** Delete indirect objects that nothing reachable from the trailer refers to. */
+export function sweepUnreachable(ctx: PDFContext): number {
+  const seen = reachable(ctx);
+  let deleted = 0;
+  for (const [ref] of ctx.enumerateIndirectObjects()) {
+    if (!seen.has(String(ref))) {
+      ctx.delete(ref);
+      deleted++;
+    }
+  }
+  return deleted;
+}
+
+const sameMatrix = (a: Run['matrix'], b: Run['matrix']) =>
+  a.every((v, i) => Math.abs(v - b[i]!) <= 1e-6 * Math.max(1, Math.abs(v)));
+
+const opBytes = (content: Uint8Array, run: Run) =>
+  run.ops.map((o) => content.subarray(o.start, o.end));
+
+const equalBytes = (a: Uint8Array, b: Uint8Array) =>
+  a.length === b.length && a.every((v, i) => v === b[i]);
+
+/**
+ * Check a saved result by reading it again: on each edited page the text that stayed is drawn
+ * by the same bytes in the same place, in order (new text may follow); no stream in the file
+ * decodes to an old content stream of an edited page (unless an unedited page still draws it);
+ * and every object in the file is reachable. Throws `internal` when any check fails.
+ */
+export async function verifyRemovals(
+  out: PDFDocument,
+  removals: Map<number, Removal>,
+): Promise<void> {
+  const fail = (why: string) => {
+    throw new PdfToolsError(
+      'internal',
+      `Removing text could not be verified (${why}), so no file was made.`,
+    );
+  };
+  const pages = out.getPages();
+  const allowed = new Set<string>();
+  for (const [i, page] of pages.entries()) {
+    if (removals.has(i)) continue;
+    for (const s of readContent(page).streams) allowed.add(await sha256(s));
+  }
+  for (const [i, removal] of removals) {
+    const page = pages[i];
+    if (!page) fail('a page is missing');
+    const text = readPageText(page!);
+    if (!text.content || text.refuse || text.interpretation.refuse) fail('a page can’t be read');
+    const now = text.interpretation.runs;
+    if (now.length < removal.kept.length) fail('some text that should stay is gone');
+    for (const [k, before] of removal.kept.entries()) {
+      const after = now[k]!;
+      const a = opBytes(removal.original, before);
+      const b = opBytes(text.content!, after);
+      if (
+        a.length !== b.length ||
+        !a.every((x, j) => equalBytes(x, b[j]!)) ||
+        before.glyphs !== after.glyphs ||
+        !sameMatrix(before.matrix, after.matrix)
+      ) {
+        fail('some text that should stay changed');
+      }
+    }
+  }
+  const forbidden = new Set<string>();
+  for (const removal of removals.values()) {
+    forbidden.add(await sha256(removal.original));
+    for (const h of removal.oldStreams) forbidden.add(h);
+  }
+  for (const h of allowed) forbidden.delete(h);
+  const ctx = out.context;
+  for (const [, obj] of ctx.enumerateIndirectObjects()) {
+    // Images can't be a page's old content (pdf-lib keeps each object's dictionary as it was).
+    if (
+      !(obj instanceof PDFStream) ||
+      obj.dict.get(PDFName.of('Subtype')) === PDFName.of('Image')
+    ) {
+      continue;
+    }
+    const bytes = decodeStream(ctx, obj, MAX_CONTENT_BYTES);
+    if (typeof bytes !== 'string' && forbidden.has(await sha256(bytes))) {
+      fail('an old copy of the page is still in the file');
+    }
+  }
+  const seen = reachable(ctx);
+  for (const [ref] of ctx.enumerateIndirectObjects()) {
+    if (!seen.has(String(ref))) fail('the file has unused objects');
+  }
+}

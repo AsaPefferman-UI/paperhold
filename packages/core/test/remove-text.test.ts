@@ -1,0 +1,416 @@
+// Edit PDF release 2: removing text that is already on a page. Every test checks the removed
+// words are gone from the saved bytes themselves (qpdf, streams uncompressed), not only from
+// what a viewer shows.
+import { PDFDict, PDFDocument, PDFName, PDFNumber, PDFString, StandardFonts } from 'pdf-lib';
+import { describe, expect, it } from 'vitest';
+import { interpret, type Resources } from '../src/content/interpreter.ts';
+import { splice } from '../src/content/remove.ts';
+import { runOp } from '../src/dispatch.ts';
+import type { EditItem, EditResult } from '../src/ops/edit.ts';
+import type { InspectTextResult, PageTextInfo, TextRun } from '../src/ops/inspect-text.ts';
+import { expectValidPdf, noopCtx, openWithPdfjs, pageTexts, renderPage } from './helpers.ts';
+import { qpdf } from './qpdf.ts';
+
+const enc = new TextEncoder();
+const buf = (b: Uint8Array) => b.slice().buffer as ArrayBuffer;
+
+interface PageSpec {
+  /** Content streams; a string shared between pages by `shared` index. */
+  contents: (string | { shared: number })[];
+  properties?: Record<string, Record<string, string | number>>;
+  /** Extra page keys (names only). */
+  extra?: string[];
+}
+
+/** Build a PDF whose pages draw exactly the given content, with /F1 = Helvetica. */
+async function build(
+  pages: PageSpec[],
+  opts: { shared?: string[]; orphan?: string; tagged?: { page: number; mcid: number } } = {},
+): Promise<Uint8Array> {
+  const doc = await PDFDocument.create();
+  const ctx = doc.context;
+  const font = await doc.embedFont(StandardFonts.Helvetica);
+  const shared = (opts.shared ?? []).map((s) => ctx.register(ctx.flateStream(enc.encode(s))));
+  for (const spec of pages) {
+    const page = doc.addPage([612, 792]);
+    const refs = spec.contents.map((c) =>
+      typeof c === 'string' ? ctx.register(ctx.flateStream(enc.encode(c))) : shared[c.shared]!,
+    );
+    page.node.set(PDFName.of('Contents'), refs.length === 1 ? refs[0]! : ctx.obj(refs));
+    const fonts = ctx.obj({ F1: font.ref });
+    const resources = ctx.obj({ Font: fonts }) as PDFDict;
+    if (spec.properties) {
+      const props = ctx.obj({}) as PDFDict;
+      for (const [name, entries] of Object.entries(spec.properties)) {
+        const d = ctx.obj({}) as PDFDict;
+        for (const [k, v] of Object.entries(entries)) {
+          d.set(PDFName.of(k), typeof v === 'number' ? PDFNumber.of(v) : PDFString.of(v));
+        }
+        props.set(PDFName.of(name), d);
+      }
+      resources.set(PDFName.of('Properties'), props);
+    }
+    page.node.set(PDFName.of('Resources'), resources);
+    for (const key of spec.extra ?? []) {
+      page.node.set(
+        PDFName.of(key),
+        ctx.register(ctx.stream(enc.encode(`BT /F1 9 Tf (${key}COPY) Tj ET`))),
+      );
+    }
+  }
+  // Uncompressed, so a surviving copy shows in the saved bytes as they are.
+  if (opts.orphan) ctx.register(ctx.stream(enc.encode(opts.orphan)));
+  if (opts.tagged) {
+    const pageRef = doc.getPages()[opts.tagged.page]!.ref;
+    const elem = ctx.obj({
+      Type: 'StructElem',
+      S: 'Figure',
+      Pg: pageRef,
+      K: opts.tagged.mcid,
+    }) as PDFDict;
+    elem.set(PDFName.of('Alt'), PDFString.of('described'));
+    const root = ctx.obj({ Type: 'StructTreeRoot', K: ctx.register(elem) });
+    doc.catalog.set(PDFName.of('StructTreeRoot'), ctx.register(root));
+  }
+  return doc.save({ useObjectStreams: false });
+}
+
+async function inspect(bytes: Uint8Array): Promise<PageTextInfo[]> {
+  const out = await runOp('inspectText', { file: { name: 'in.pdf', bytes: buf(bytes) } }, noopCtx);
+  return (out.data as InspectTextResult).pages;
+}
+
+async function edit(bytes: Uint8Array, edits: EditItem[]) {
+  const out = await runOp(
+    'edit',
+    { file: { name: 'in.pdf', bytes: buf(bytes) }, images: [], edits },
+    noopCtx,
+  );
+  return { bytes: out.files[0]!.bytes, data: out.data as EditResult };
+}
+
+const remove = (page: PageTextInfo, runs: TextRun[]): EditItem => ({
+  kind: 'removeText',
+  page: page.index,
+  hash: page.hash,
+  runs: runs.map((r) => r.id),
+});
+
+/** The whole file with every stream uncompressed, as text, for substring checks. */
+async function rawText(bytes: Uint8Array): Promise<string> {
+  const r = await qpdf(
+    ['--qdf', '--object-streams=disable', '--stream-data=uncompress', '/in.pdf', '/out.pdf'],
+    { 'in.pdf': bytes },
+    ['out.pdf'],
+  );
+  expect(r.code === 0 || r.code === 3, r.stderr).toBe(true);
+  return new TextDecoder('latin1').decode(r.files['out.pdf']);
+}
+
+/** The saved bytes as they are (qpdf --qdf would drop unreachable objects itself). */
+const plain = (bytes: Uint8Array) => new TextDecoder('latin1').decode(bytes);
+
+/** pdf.js text items of page 1, as [string, x, y]. */
+async function items(bytes: Uint8Array, pageNumber = 1): Promise<[string, number, number][]> {
+  const task = openWithPdfjs(bytes);
+  const doc = await task.promise;
+  const content = await (await doc.getPage(pageNumber)).getTextContent();
+  const out = content.items
+    .filter((it) => 'str' in it && it.str.trim() !== '')
+    .map((it) => {
+      const t = (it as { transform: number[]; str: string }).transform;
+      return [(it as { str: string }).str, Math.round(t[4]!), Math.round(t[5]!)] as [
+        string,
+        number,
+        number,
+      ];
+    });
+  await task.destroy();
+  return out;
+}
+
+const TWO_LINES =
+  'BT /F1 12 Tf 72 700 Td (SECRETALPHA) Tj ET\nBT /F1 12 Tf 72 680 Td (keepme) Tj ET';
+
+describe('removeText', () => {
+  it('removes the bytes of a run and keeps the rest', async () => {
+    const input = await build([{ contents: [TWO_LINES] }]);
+    const [page] = await inspect(input);
+    expect(page!.runs.map((r) => r.editable)).toEqual([true, true]);
+    const { bytes, data } = await edit(input, [remove(page!, [page!.runs[0]!])]);
+    expect(data.removed).toEqual([{ page: 0, runs: 1 }]);
+    await expectValidPdf(bytes);
+    const raw = await rawText(bytes);
+    expect(raw).not.toContain('SECRETALPHA');
+    expect(raw).toContain('keepme');
+    expect(await items(bytes)).toEqual([['keepme', 72, 680]]);
+  });
+
+  it('changes nothing outside the removed run when rendered', async () => {
+    const input = await build([{ contents: [TWO_LINES] }]);
+    const [page] = await inspect(input);
+    const run = page!.runs[0]!;
+    const { bytes } = await edit(input, [remove(page!, [run])]);
+    const a = await renderPage(input, 1, 1);
+    const b = await renderPage(bytes, 1, 1);
+    expect([b.width, b.height]).toEqual([a.width, a.height]);
+    const margin = 3;
+    const x1 = run.box.x * a.width - margin;
+    const x2 = (run.box.x + run.box.width) * a.width + margin;
+    const y1 = run.box.y * a.height - margin;
+    const y2 = (run.box.y + run.box.height) * a.height + margin;
+    let inside = 0;
+    for (let y = 0; y < a.height; y++) {
+      for (let x = 0; x < a.width; x++) {
+        const i = (y * a.width + x) * 4;
+        const differs = [0, 1, 2, 3].some((k) => a.data[i + k] !== b.data[i + k]);
+        if (!differs) continue;
+        const within = x >= x1 && x <= x2 && y >= y1 && y <= y2;
+        expect(within, `pixel ${x},${y} changed outside the run`).toBe(true);
+        inside++;
+      }
+    }
+    expect(inside).toBeGreaterThan(0);
+  });
+
+  it('deletes objects left unreachable, such as old revisions', async () => {
+    const input = await build([{ contents: [TWO_LINES] }], {
+      orphan: 'BT /F1 12 Tf (ORPHANCOPY) Tj ET',
+    });
+    expect(plain(input)).toContain('ORPHANCOPY');
+    const [page] = await inspect(input);
+    const { bytes } = await edit(input, [remove(page!, [page!.runs[0]!])]);
+    expect(plain(bytes)).not.toContain('ORPHANCOPY');
+  });
+
+  it('drops /Thumb and /PieceInfo, which can hold a copy of the page', async () => {
+    const input = await build([{ contents: [TWO_LINES], extra: ['Thumb', 'PieceInfo'] }]);
+    const [page] = await inspect(input);
+    const { bytes } = await edit(input, [remove(page!, [page!.runs[0]!])]);
+    expect(plain(input)).toContain('ThumbCOPY');
+    expect(plain(bytes)).not.toContain('ThumbCOPY');
+    expect(plain(bytes)).not.toContain('PieceInfoCOPY');
+  });
+
+  it('leaves a stream shared with another page for that page', async () => {
+    const header = 'BT /F1 12 Tf 72 750 Td (SHAREDHEAD) Tj ET';
+    const input = await build(
+      [
+        { contents: [{ shared: 0 }, 'BT /F1 12 Tf 72 700 Td (PAGEONE) Tj ET'] },
+        { contents: [{ shared: 0 }, 'BT /F1 12 Tf 72 700 Td (PAGETWO) Tj ET'] },
+      ],
+      { shared: [header] },
+    );
+    const [p1] = await inspect(input);
+    const head = p1!.runs[0]!;
+    const { bytes } = await edit(input, [remove(p1!, [head])]);
+    await expectValidPdf(bytes);
+    const texts = await pageTexts(bytes);
+    expect(texts[0]).not.toContain('SHAREDHEAD');
+    expect(texts[0]).toContain('PAGEONE');
+    expect(texts[1]).toContain('SHAREDHEAD');
+    expect(texts[1]).toContain('PAGETWO');
+  });
+
+  it("keeps the next line in place when a run started by ' is removed", async () => {
+    const input = await build([
+      { contents: ["BT /F1 12 Tf 14 TL 72 700 Td (first) Tj (GONE) ' (third) ' ET"] },
+    ]);
+    const [page] = await inspect(input);
+    expect(page!.runs).toHaveLength(3);
+    const before = await items(input);
+    const { bytes } = await edit(input, [remove(page!, [page!.runs[1]!])]);
+    const after = await items(bytes);
+    expect(after).toEqual(before.filter(([s]) => s !== 'GONE'));
+  });
+
+  it('keeps spacing set by " when its run is removed', async () => {
+    const input = await build([
+      { contents: ['BT /F1 12 Tf 14 TL 72 700 Td 5 1 (GONE) " 0 -14 Td (a b) Tj ET'] },
+    ]);
+    const [page] = await inspect(input);
+    const before = await items(input);
+    const { bytes } = await edit(input, [remove(page!, [page!.runs[0]!])]);
+    expect(await items(bytes)).toEqual(before.filter(([s]) => s !== 'GONE'));
+  });
+
+  it('removes and adds text in one save (a replacement)', async () => {
+    const input = await build([{ contents: [TWO_LINES] }]);
+    const [page] = await inspect(input);
+    const { bytes } = await edit(input, [
+      remove(page!, [page!.runs[0]!]),
+      {
+        kind: 'text',
+        page: 0,
+        x: 0.1,
+        y: 0.1,
+        text: 'Replacement',
+        font: 'sans',
+        bold: false,
+        italic: false,
+        size: 12,
+        color: '#000000',
+      },
+    ]);
+    const text = (await pageTexts(bytes))[0]!;
+    expect(text).toContain('Replacement');
+    expect(text).toContain('keepme');
+    expect(await rawText(bytes)).not.toContain('SECRETALPHA');
+  });
+
+  it('refuses a stale page hash', async () => {
+    const input = await build([{ contents: [TWO_LINES] }]);
+    const [page] = await inspect(input);
+    const item = { ...remove(page!, [page!.runs[0]!]), hash: '0'.repeat(64) } as EditItem;
+    await expect(edit(input, [item])).rejects.toMatchObject({ code: 'invalid_input' });
+  });
+
+  it('refuses an unknown run id and a refused run', async () => {
+    const input = await build([
+      { contents: ['BT /F1 12 Tf 7 Tr 72 700 Td (CLIPPED) Tj ET\n' + TWO_LINES] },
+    ]);
+    const [page] = await inspect(input);
+    const clipped = page!.runs[0]!;
+    expect(clipped.editable).toBe('clipping-text');
+    await expect(edit(input, [remove(page!, [clipped])])).rejects.toMatchObject({
+      code: 'invalid_input',
+    });
+    const missing = { ...remove(page!, []), runs: [123456] } as EditItem;
+    await expect(edit(input, [missing])).rejects.toMatchObject({ code: 'invalid_input' });
+  });
+
+  it('marks invisible text (Tr 3) as hidden but removable', async () => {
+    const input = await build([{ contents: ['BT /F1 12 Tf 3 Tr 72 700 Td (OCRLAYER) Tj ET'] }]);
+    const [page] = await inspect(input);
+    expect(page!.runs[0]).toMatchObject({ hidden: true, editable: true });
+    const { bytes } = await edit(input, [remove(page!, [page!.runs[0]!])]);
+    expect(await rawText(bytes)).not.toContain('OCRLAYER');
+  });
+});
+
+describe('removeText and replacement text (/ActualText)', () => {
+  it('removes an inline /ActualText span with its text', async () => {
+    const input = await build([
+      {
+        contents: [
+          '/Span <</ActualText (ALTSECRET)>> BDC BT /F1 12 Tf 72 700 Td (shown) Tj ET EMC\n' +
+            'BT /F1 12 Tf 72 680 Td (keepme) Tj ET',
+        ],
+      },
+    ]);
+    const [page] = await inspect(input);
+    expect(page!.runs[0]!.editable).toBe(true);
+    const { bytes } = await edit(input, [remove(page!, [page!.runs[0]!])]);
+    const raw = await rawText(bytes);
+    expect(raw).not.toContain('ALTSECRET');
+    expect(raw).not.toContain('shown');
+    expect(await items(bytes)).toEqual([['keepme', 72, 680]]);
+  });
+
+  it('groups runs that share a span and removes them only together', async () => {
+    const input = await build([
+      {
+        contents: [
+          '/Span <</ActualText (ALTSECRET)>> BDC BT /F1 12 Tf 72 700 Td (one) Tj ET ' +
+            'BT /F1 12 Tf 72 680 Td (two) Tj ET EMC',
+        ],
+      },
+    ]);
+    const [page] = await inspect(input);
+    const [a, b] = page!.runs;
+    expect(a!.group).not.toBeNull();
+    expect(a!.group).toBe(b!.group);
+    await expect(edit(input, [remove(page!, [a!])])).rejects.toMatchObject({
+      code: 'invalid_input',
+    });
+    const { bytes } = await edit(input, [remove(page!, [a!, b!])]);
+    expect(await rawText(bytes)).not.toContain('ALTSECRET');
+  });
+
+  it('refuses text whose replacement is in a /Properties resource', async () => {
+    const input = await build([
+      {
+        contents: ['/Span /P1 BDC BT /F1 12 Tf 72 700 Td (shown) Tj ET EMC'],
+        properties: { P1: { ActualText: 'ALTSECRET' } },
+      },
+    ]);
+    const [page] = await inspect(input);
+    expect(page!.runs[0]!.editable).toBe('actual-text');
+  });
+
+  it('refuses text the structure tree describes with /Alt', async () => {
+    const input = await build(
+      [
+        {
+          contents: [
+            '/P <</MCID 0>> BDC BT /F1 12 Tf 72 700 Td (described) Tj ET EMC\n' +
+              '/P <</MCID 1>> BDC BT /F1 12 Tf 72 680 Td (plain) Tj ET EMC',
+          ],
+        },
+      ],
+      { tagged: { page: 0, mcid: 0 } },
+    );
+    const [page] = await inspect(input);
+    expect(page!.runs.map((r) => r.editable)).toEqual(['tagged-alt-text', true]);
+  });
+});
+
+describe('content splicing', () => {
+  const res: Resources = {
+    font: () => ({
+      codeLength: 1,
+      width: () => 500,
+      ascent: 700,
+      descent: -200,
+      family: 'sans',
+      bold: false,
+      italic: false,
+    }),
+    propertiesReplaceText: () => false,
+    form: () => undefined,
+  };
+
+  it('is the identity when nothing is removed', () => {
+    const content = enc.encode(TWO_LINES);
+    expect(splice(content, [])).toEqual(content);
+  });
+
+  it('re-reads the same surviving runs after a cut', () => {
+    const content = enc.encode(TWO_LINES + '\nBT /F1 12 Tf 72 660 Td [(x) -20 (y)] TJ ET');
+    const before = interpret(content, res);
+    const out = splice(content, before.runs[1]!.ops);
+    const after = interpret(out, res);
+    expect(after.runs.map((r) => r.matrix)).toEqual(
+      [before.runs[0]!, before.runs[2]!].map((r) => r.matrix),
+    );
+  });
+
+  it('refuses overlapping cuts', () => {
+    const content = enc.encode(TWO_LINES);
+    expect(() =>
+      splice(content, [
+        { start: 0, end: 10, keep: '' },
+        { start: 5, end: 12, keep: '' },
+      ]),
+    ).toThrow();
+  });
+});
+
+describe('removeText on the fuzz content corpus', () => {
+  it('removes every removable run of each page and verifies the result', async () => {
+    const { contentPdfs } = await import('../fuzz/content-corpus.ts');
+    for (const { name, bytes: input } of await contentPdfs()) {
+      const [page] = await inspect(input);
+      const editable = page!.runs.filter((r) => r.editable === true);
+      expect(editable.length, name).toBeGreaterThan(0);
+      const { bytes, data } = await edit(input, [remove(page!, editable)]);
+      expect(data.removed, name).toEqual([{ page: 0, runs: editable.length }]);
+      await expectValidPdf(bytes);
+      const left = (await inspect(bytes))[0]!.runs;
+      expect(
+        left.filter((r) => r.editable === true),
+        name,
+      ).toEqual([]);
+    }
+  });
+});

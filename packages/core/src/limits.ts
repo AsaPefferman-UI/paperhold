@@ -39,3 +39,16 @@ export function formatBytes(bytes: number): string {
   if (bytes < 1024 * MB) return `${(bytes / MB).toFixed(1)} MB`;
   return `${(bytes / (1024 * MB)).toFixed(2)} GB`;
 }
+
+/** Edit PDF bounds, shared by the op and the editor. */
+export const EDIT_LIMITS = {
+  edits: 2000,
+  images: 50,
+  textLength: 5000,
+  minFontSize: 4,
+  maxFontSize: 200,
+  maxStrokeWidth: 50,
+} as const;
+
+/** Edit PDF line height as a multiple of the font size, shared with the editor's preview. */
+export const LINE_HEIGHT = 1.2;

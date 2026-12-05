@@ -2,6 +2,7 @@ import { lazy, type ReactNode } from 'react';
 import type { ToolMeta } from './tools.ts';
 
 // Each tool is its own chunk so the landing route stays small.
+const Edit = lazy(() => import('./tools/Edit.tsx'));
 const Merge = lazy(() => import('./tools/Merge.tsx'));
 const Split = lazy(() => import('./tools/Split.tsx'));
 const Organize = lazy(() => import('./tools/Organize.tsx'));
@@ -18,6 +19,7 @@ const Ocr = lazy(() => import('./tools/Ocr.tsx'));
 
 // Every entry in TOOLS needs a route here; routes.test.ts fails if one is missing.
 export const ROUTES: Record<string, (tool: ToolMeta) => ReactNode> = {
+  '/edit': (tool) => <Edit tool={tool} />,
   '/merge': (tool) => <Merge tool={tool} />,
   '/split': (tool) => <Split tool={tool} />,
   '/organize': (tool) => <Organize tool={tool} />,

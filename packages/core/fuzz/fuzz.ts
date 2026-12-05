@@ -94,6 +94,43 @@ const CASES: Case[] = [
     }),
   },
   {
+    op: 'edit',
+    input: 'pdf',
+    args: (f) => ({
+      file: one(f),
+      images: [buf(SIGNATURE)],
+      edits: [
+        {
+          kind: 'text',
+          page: 0,
+          x: 0.1,
+          y: 0.1,
+          text: 'fuzz\nline',
+          font: 'serif',
+          bold: true,
+          italic: false,
+          size: 12,
+          color: '#112233',
+        },
+        { kind: 'image', page: 0, x: 0.5, y: 0.5, width: 0.2, height: 0.1, image: 0 },
+        {
+          kind: 'ellipse',
+          page: 0,
+          x: 0.2,
+          y: 0.2,
+          width: 0.3,
+          height: 0.1,
+          stroke: '#ff0000',
+          fill: null,
+          strokeWidth: 2,
+        },
+        { kind: 'line', page: 0, x1: 0, y1: 0, x2: 1, y2: 1, stroke: '#000000', strokeWidth: 1 },
+        { kind: 'highlight', page: 0, x: 0.1, y: 0.3, width: 0.5, height: 0.05, color: '#ffeb3b' },
+        { kind: 'cover', page: 0, x: 0.1, y: 0.6, width: 0.5, height: 0.05, color: '#ffffff' },
+      ],
+    }),
+  },
+  {
     op: 'protect',
     input: 'pdf',
     args: (f) => ({

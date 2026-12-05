@@ -8,6 +8,7 @@ import type { ImagesToPdfArgs } from './ops/images-to-pdf.ts';
 import type { FillFormArgs, InspectFormArgs } from './ops/forms.ts';
 import type { ProtectArgs, UnlockArgs } from './ops/encryption.ts';
 import type { SignArgs } from './ops/sign.ts';
+import type { EditArgs } from './ops/edit.ts';
 import type { TextLayerArgs } from './ops/text-layer.ts';
 import type { QpdfFactory } from './qpdf.ts';
 
@@ -39,6 +40,7 @@ export interface OpArgs {
   protect: ProtectArgs;
   unlock: UnlockArgs;
   addTextLayer: TextLayerArgs;
+  edit: EditArgs;
 }
 
 export type OpName = keyof OpArgs;

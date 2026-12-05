@@ -34,6 +34,16 @@ const PAGES_PARAM = {
 
 export const TOOLS: readonly ToolMeta[] = [
   {
+    path: '/edit',
+    name: 'Edit PDF',
+    tab: 'Edit',
+    description: 'Add text, images, shapes and highlights to a PDF, or cover parts of a page.',
+    accept: 'application/pdf,.pdf',
+    input:
+      'One PDF file, then the text you type, images you choose and shapes you place on its pages',
+    params: [{ name: 'page', kind: 'int', min: 1, max: 10000, description: 'Page shown first' }],
+  },
+  {
     path: '/merge',
     name: 'Merge PDFs',
     tab: 'Merge',
@@ -275,6 +285,7 @@ const group = (title: string, tab: string, paths: readonly ToolMeta['path'][]): 
 });
 
 export const TOOL_GROUPS: readonly ToolGroup[] = [
+  group('Edit', 'Edit', ['/edit']),
   group('Arrange', 'Arrange', ['/merge', '/split', '/organize', '/page-numbers', '/watermark']),
   group('Convert', 'Convert', ['/compress', '/images-to-pdf', '/pdf-to-images', '/ocr']),
   group('Sign and secure', 'Sign & secure', ['/fill-form', '/sign', '/protect', '/unlock']),

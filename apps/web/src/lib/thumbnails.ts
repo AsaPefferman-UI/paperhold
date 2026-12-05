@@ -16,6 +16,9 @@ export interface PageInfo {
   rotation: number;
   /** Width / height as displayed. */
   aspect: number;
+  /** Size as displayed, in PDF points (crop box, /Rotate applied). */
+  width: number;
+  height: number;
 }
 
 export async function openDocument(
@@ -60,7 +63,12 @@ export async function renderThumbnail(
   if (!blob) throw new PdfToolsError('internal');
   return {
     url: URL.createObjectURL(blob),
-    info: { rotation: page.rotate, aspect: base.width / base.height },
+    info: {
+      rotation: page.rotate,
+      aspect: base.width / base.height,
+      width: base.width,
+      height: base.height,
+    },
   };
 }
 

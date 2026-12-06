@@ -24,10 +24,11 @@ import {
   StandardFonts,
 } from 'pdf-lib';
 import { type Removal, removeRuns, sweepUnreachable, verifyRemovals } from '../content/remove.ts';
+import { versionsDisagree } from '../content/versions.ts';
 import { PdfToolsError } from '../errors.ts';
 import { jpegOrientation, sniffImage, validatePng } from '../images.ts';
 import { baseName, PDF_MIME } from '../output.ts';
-import { forFile, loadPdf, savePdf } from '../pdf.ts';
+import { forFile, loadPdf, savePdf, stampMetadata } from '../pdf.ts';
 import { EDIT_LIMITS, LINE_HEIGHT, shapeStroke, TEXT_ASCENT } from '../limits.ts';
 import type { OpContext, OpOutput } from '../protocol.ts';
 import { assertEncodable, toUserSpace, visualPage } from '../stamp.ts';
@@ -344,6 +345,11 @@ export async function edit(args: EditArgs, ctx: OpContext): Promise<OpOutput> {
       if (all.length > EDIT_LIMITS.removeRuns) throw bad('Too much text removed at once.');
       wanted.set(page, { hash, runs: all });
     }
+    if (wanted.size > 0 && versionsDisagree(new Uint8Array(args.file.bytes))) {
+      throw bad(
+        'This file has two versions of some of its parts, and PDF readers may not agree on which one is shown, so its text can’t be removed.',
+      );
+    }
     const removals = new Map<number, Removal>();
     for (const [pageIndex, w] of wanted) {
       removals.set(pageIndex, await removeRuns(doc, pages[pageIndex]!, w.hash, w.runs));
@@ -538,6 +544,7 @@ export async function edit(args: EditArgs, ctx: OpContext): Promise<OpOutput> {
     if (removals.size > 0) {
       // Nothing may keep a copy of removed text: drop every object left unreachable, then
       // read the result again and check it before handing it over.
+      stampMetadata(doc);
       await doc.flush();
       sweepUnreachable(doc.context);
       bytes = await savePdf(doc);

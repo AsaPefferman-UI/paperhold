@@ -108,9 +108,17 @@ export async function loadPdf(
 }
 
 /** Save with object streams for smaller output and a fixed producer (no version fingerprinting of users). */
-export async function savePdf(doc: PDFDocument): Promise<Uint8Array> {
+/**
+ * Set Producer and Creator. When the file's /Info can't be read, pdf-lib makes a new one and
+ * the old object is left unreferenced, so callers that sweep do this first.
+ */
+export function stampMetadata(doc: PDFDocument): void {
   doc.setProducer('pdf-tools');
   doc.setCreator('pdf-tools');
+}
+
+export async function savePdf(doc: PDFDocument): Promise<Uint8Array> {
+  stampMetadata(doc);
   return doc.save({ useObjectStreams: true });
 }
 

@@ -30,7 +30,11 @@ import {
 /** Decoded content per page, at most. */
 export const MAX_CONTENT_BYTES = 32 * 1024 * 1024;
 
-export type PageReason = Reason | 'content-filter' | 'no-content';
+/**
+ * 'conflicting-versions': the file defines some object twice and its cross-reference table
+ * points to the other definition, so PDF readers may not agree on which page is shown.
+ */
+export type PageReason = Reason | 'content-filter' | 'no-content' | 'conflicting-versions';
 
 export interface PageContent {
   /** The page's decoded content streams, joined with a newline; null when unreadable. */
@@ -161,6 +165,14 @@ export function readContent(page: PDFPage): PageContent {
     const stream = lookup(ctx, item);
     if (!(stream instanceof PDFStream)) {
       if (stream === undefined) continue; // a dangling reference draws nothing
+      return { content: null, refs, streams: parts, refuse: 'malformed' };
+    }
+    // A content stream that also calls itself an image or XObject is not one we can trust to
+    // be checked like page content: refuse it.
+    if (
+      stream.dict.has(PDFName.of('Subtype')) ||
+      nameOf(ctx, get(stream.dict, 'Type')) === 'XObject'
+    ) {
       return { content: null, refs, streams: parts, refuse: 'malformed' };
     }
     const bytes = decodeStream(ctx, stream, MAX_CONTENT_BYTES - total);

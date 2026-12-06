@@ -262,15 +262,23 @@ for (let i = 0; i < ITERATIONS; i++) {
     }
     runs++;
     const r = await runCase(c.op, c.args({ name: base.name, bytes }), c.auto, random());
+    // In removal cases an `internal` error means the op's own verification caught a bad
+    // result: the refusal is safe, but the removal code has a bug, so it counts as a failure.
+    const caught = c.auto === 'remove' && r.outcome === 'typed' && r.code === 'internal';
     if (r.outcome === 'ok') outcomes.ok++;
-    else if (r.outcome === 'typed') {
+    else if (r.outcome === 'typed' && !caught) {
       outcomes.typed++;
       codes[`${c.op}:${r.code}`] = (codes[`${c.op}:${r.code}`] ?? 0) + 1;
     } else {
       mkdirSync(outDir, { recursive: true });
       const saved = join(outDir, `${SEED}-${i}-${c.op}${c.auto ? `-${c.auto}` : ''}-${base.name}`);
       writeFileSync(saved, bytes);
-      const error = r.outcome === 'hang' ? `exceeded ${TIME_BUDGET_MS} ms` : r.error;
+      const error =
+        r.outcome === 'hang'
+          ? `exceeded ${TIME_BUDGET_MS} ms`
+          : r.outcome === 'typed'
+            ? `verification refused a removal: ${r.message ?? r.code}`
+            : r.error;
       failures.push({ op: c.op, file: base.name, mutations: applied, error, saved });
       console.error(`  FAIL ${c.op} <- ${base.name} [${applied.join(', ')}]: ${error}`);
     }

@@ -17,7 +17,9 @@ import { rng } from './mutate.ts';
 export type Auto = 'remove' | 'stale';
 
 export type CaseResult =
-  { outcome: 'ok' } | { outcome: 'typed'; code: string } | { outcome: 'untyped'; error: string };
+  | { outcome: 'ok' }
+  | { outcome: 'typed'; code: string; message?: string }
+  | { outcome: 'untyped'; error: string };
 
 const ctx: OpContext = { progress: () => {}, services: nodeServices };
 // Parsers warn loudly on broken input; keep the fuzz log readable.
@@ -67,7 +69,7 @@ parentPort!.on('message', async (msg: { op: OpName; args: never; auto?: Auto; pi
   } catch (err) {
     result =
       err instanceof PdfToolsError
-        ? { outcome: 'typed', code: err.code }
+        ? { outcome: 'typed', code: err.code, message: err.message.slice(0, 200) }
         : {
             outcome: 'untyped',
             error: err instanceof Error ? `${err.name}: ${err.message}`.slice(0, 300) : String(err),

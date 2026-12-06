@@ -8,6 +8,7 @@ import { PdfToolsError } from '../errors.ts';
 import { forFile, loadPdf } from '../pdf.ts';
 import type { OpContext, OpOutput } from '../protocol.ts';
 import { fromUserSpace, visualPage } from '../stamp.ts';
+import { versionsDisagree } from '../content/versions.ts';
 
 export interface InspectTextArgs {
   file: { name: string; bytes: ArrayBuffer };
@@ -158,9 +159,10 @@ export async function inspectPage(
   page: PDFPage,
   index: number,
   sharedWith: number[] = [],
+  fileRefuse: TextRunReason | null = null,
 ): Promise<PageTextInfo & { content: Uint8Array | null }> {
   const text = readPageText(page);
-  const refuse = text.refuse ?? text.interpretation.refuse;
+  const refuse = fileRefuse ?? text.refuse ?? text.interpretation.refuse;
   const runs = text.interpretation.runs.map((r) => describeRun(page, r, refuse));
   const graphics = text.interpretation.forms.map(([x1, y1, x2, y2]) =>
     boxOf([toFractions(page, x1, y1), toFractions(page, x2, y2)]),
@@ -185,13 +187,16 @@ export async function inspectText(args: InspectTextArgs, ctx: OpContext): Promis
       throw new PdfToolsError('invalid_input', 'Choose the pages to inspect.');
     }
     const shared = sharing(all);
+    const fileRefuse = versionsDisagree(new Uint8Array(args.file.bytes))
+      ? 'conflicting-versions'
+      : null;
     const pages: PageTextInfo[] = [];
     let total = 0;
     for (const [i, p] of (wanted as unknown[]).entries()) {
       if (typeof p !== 'number' || !Number.isInteger(p) || !all[p]) {
         throw new PdfToolsError('invalid_input', 'A page that does not exist was asked for.');
       }
-      const info = await inspectPage(all[p], p, shared[p]);
+      const info = await inspectPage(all[p], p, shared[p], fileRefuse);
       total += info.runs.length;
       if (total > INSPECT_LIMITS.runsPerFile) {
         throw new PdfToolsError('too_large', 'This PDF has too much text to edit at once.');

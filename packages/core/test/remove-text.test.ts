@@ -472,6 +472,52 @@ describe('removeText on hand-written files', () => {
   });
 });
 
+/** The document information dictionary (pdf-lib keeps its getter private). */
+const info = (doc: PDFDocument) => (doc as unknown as { getInfoDict(): PDFDict }).getInfoDict();
+
+describe('old content kept elsewhere', () => {
+  // Review regression: a stream marked /Subtype /Image was skipped by the old-copy check.
+  const SECRET_PAGE =
+    'BT /F1 12 Tf 72 700 Td (SECRETWORD) Tj ET\nBT /F1 12 Tf 72 600 Td (keepme) Tj ET';
+  async function make(opts: { subtypeOnContents?: boolean; stash?: 'same' | 'copy-as-image' }) {
+    const doc = await PDFDocument.create();
+    const ctx = doc.context;
+    const font = await doc.embedFont(StandardFonts.Helvetica);
+    const page = doc.addPage([612, 792]);
+    const content = ctx.flateStream(enc.encode(SECRET_PAGE));
+    if (opts.subtypeOnContents) content.dict.set(PDFName.of('Subtype'), PDFName.of('Image'));
+    const ref = ctx.register(content);
+    page.node.set(PDFName.of('Contents'), ref);
+    page.node.set(PDFName.of('Resources'), ctx.obj({ Font: { F1: font.ref } }));
+    if (opts.stash === 'same') info(doc).set(PDFName.of('Stash'), ref);
+    if (opts.stash === 'copy-as-image') {
+      const copy = ctx.flateStream(enc.encode(SECRET_PAGE), { Subtype: 'Image' } as never);
+      info(doc).set(PDFName.of('Stash'), ctx.register(copy));
+    }
+    return doc.save({ useObjectStreams: false });
+  }
+
+  it('refuses page content that calls itself an image', async () => {
+    const [page] = await inspect(await make({ subtypeOnContents: true }));
+    expect(page!.refuse).toBe('malformed');
+    expect(page!.runs.every((r) => r.editable !== true)).toBe(true);
+  });
+
+  it('refuses when the old content object is still referenced elsewhere', async () => {
+    const input = await make({ stash: 'same' });
+    const [page] = await inspect(input);
+    await expect(edit(input, [remove(page!, [page!.runs[0]!])])).rejects.toThrow(
+      /old content is also used elsewhere/,
+    );
+  });
+
+  it('refuses when a copy of the old content is kept as an image stream', async () => {
+    const input = await make({ stash: 'copy-as-image' });
+    const [page] = await inspect(input);
+    await expect(edit(input, [remove(page!, [page!.runs[0]!])])).rejects.toThrow(/old copy/);
+  });
+});
+
 describe('verifyRemovals', () => {
   // Each check must catch a doctored result on its own (a no-op check would pass every other test).
   async function prepared() {

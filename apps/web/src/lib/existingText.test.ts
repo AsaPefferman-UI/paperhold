@@ -8,6 +8,7 @@ import {
   removalSet,
   removedText,
   removedWords,
+  significantWords,
   type SeenText,
 } from './existingText.ts';
 
@@ -179,24 +180,40 @@ describe('removedText', () => {
 describe('removedWords and remainingCopies', () => {
   const removed = [run(1, 0.1, 0.1)];
   const before = [
-    seen('VISIBLESECRET', 0.2, 0.11),
+    seen('Account 4711 VISIBLESECRET', 0.2, 0.11),
     seen('to', 0.25, 0.11),
-    seen('the VISIBLESECRET line', 0.2, 0.5),
+    seen('the VISIBLESECRET line, Account 4711', 0.2, 0.5),
   ];
 
-  it('takes the words read in the removed runs, of 3 characters or more', () => {
-    expect(removedWords(before, removed)).toEqual(['visiblesecret']);
+  it('takes the significant words of each removed item: 4+ letters or 2+ digits', () => {
+    expect(removedWords(before, removed)).toEqual([['account', '4711', 'visiblesecret']]);
+    expect(significantWords('The cat with 7 lives, from 1999 onward')).toEqual([
+      'lives',
+      '1999',
+      'onward',
+    ]);
   });
 
-  it('counts copies drawn before the edit, anywhere on the page', () => {
-    // A hidden OCR copy 10 pt lower survives the removal of the visible run.
+  it('counts a phrase whose words are all still on the page, drawn before the edit', () => {
     const after = [before[2]!];
     expect(remainingCopies(before, after, removedWords(before, removed))).toBe(1);
   });
 
+  it('finds a hidden OCR copy split into one item per word (review regression)', () => {
+    const ocr = ['Account', '4711', 'VISIBLESECRET'].map((w, i) => seen(w, 0.2 + i * 0.05, 0.3));
+    const all = [before[0]!, ...ocr];
+    expect(remainingCopies(all, ocr, removedWords(all, removed, [removed[0]!]))).toBe(1);
+  });
+
+  it('does not count a phrase only part of which is left', () => {
+    const after = [seen('Account', 0.2, 0.5)];
+    expect(remainingCopies([...before, after[0]!], after, removedWords(before, removed))).toBe(0);
+  });
+
   it('ignores new text that happens to match, such as a replacement', () => {
+    const phrases = removedWords(before, removed);
     expect(
-      remainingCopies(before, [seen('VISIBLESECRET', 0.2, 0.11, 'new')], ['visiblesecret']),
+      remainingCopies(before, [seen('Account 4711 VISIBLESECRET', 0.2, 0.11, 'new')], phrases),
     ).toBe(0);
     expect(remainingCopies(before, before, [])).toBe(0);
   });

@@ -52,6 +52,8 @@ export interface Removal {
   /** The original decoded content, and the SHA-256 of each stream it was read from. */
   original: Uint8Array;
   oldStreams: string[];
+  /** The page's old /Contents references: none may survive unless an unedited page uses it. */
+  oldRefs: string[];
 }
 
 /**
@@ -103,11 +105,14 @@ export async function removeRuns(
   }
   const kept = interp.runs.filter((r) => !gone.has(r.id));
   const oldStreams = await Promise.all(text.streams.map((b) => sha256(b)));
+  // Read before the page gets its new stream.
+  const contents = page.node.get(PDFName.of('Contents'));
+  const oldRefs = [...text.refs, ...(contents instanceof PDFRef ? [contents] : [])].map(String);
   const ctx = doc.context;
   page.node.set(PDFName.of('Contents'), ctx.register(ctx.flateStream(splice(text.content, cuts))));
   page.node.delete(PDFName.of('Thumb'));
   page.node.delete(PDFName.of('PieceInfo'));
-  return { removed, kept, original: text.content, oldStreams };
+  return { removed, kept, original: text.content, oldStreams, oldRefs };
 }
 
 /** Children of a PDF object: the refs it points to, and direct containers to walk. */
@@ -191,9 +196,25 @@ export async function verifyRemovals(
   };
   const pages = out.getPages();
   const allowed = new Set<string>();
+  const allowedRefs = new Set<string>();
   for (const [i, page] of pages.entries()) {
     if (removals.has(i)) continue;
-    for (const s of readContent(page).streams) allowed.add(await sha256(s));
+    const c = readContent(page);
+    for (const s of c.streams) allowed.add(await sha256(s));
+    for (const r of c.refs) allowedRefs.add(String(r));
+    const top = page.node.get(PDFName.of('Contents'));
+    if (top instanceof PDFRef) allowedRefs.add(String(top));
+  }
+  // pdf-lib keeps object numbers when it saves, so an old content object that is still in the
+  // file is still referenced from somewhere (a comment's appearance, an XObject, /Info...).
+  for (const removal of removals.values()) {
+    for (const ref of removal.oldRefs) {
+      if (allowedRefs.has(ref)) continue;
+      const [num, gen] = ref.split(' ').map(Number);
+      if (out.context.lookup(PDFRef.of(num!, gen!)) !== undefined) {
+        fail('the page’s old content is also used elsewhere in the file, such as by a comment');
+      }
+    }
   }
   for (const [i, removal] of removals) {
     const page = pages[i];
@@ -217,21 +238,19 @@ export async function verifyRemovals(
     }
   }
   const forbidden = new Set<string>();
+  let longest = 0;
   for (const removal of removals.values()) {
     forbidden.add(await sha256(removal.original));
     for (const h of removal.oldStreams) forbidden.add(h);
+    longest = Math.max(longest, removal.original.length);
   }
   for (const h of allowed) forbidden.delete(h);
   const ctx = out.context;
   for (const [, obj] of ctx.enumerateIndirectObjects()) {
-    // Images can't be a page's old content (pdf-lib keeps each object's dictionary as it was).
-    if (
-      !(obj instanceof PDFStream) ||
-      obj.dict.get(PDFName.of('Subtype')) === PDFName.of('Image')
-    ) {
-      continue;
-    }
-    const bytes = decodeStream(ctx, obj, MAX_CONTENT_BYTES);
+    // Every stream, whatever its dictionary says. One that decodes to more bytes than the
+    // longest old content can't be a copy, so decoding stops there.
+    if (!(obj instanceof PDFStream)) continue;
+    const bytes = decodeStream(ctx, obj, Math.min(longest, MAX_CONTENT_BYTES));
     if (typeof bytes !== 'string' && forbidden.has(await sha256(bytes))) {
       fail('an old copy of the page is still in the file');
     }

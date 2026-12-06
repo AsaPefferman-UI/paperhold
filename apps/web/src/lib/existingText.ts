@@ -224,38 +224,63 @@ export function removedText(
   return { ok: true, expected };
 }
 
-const normal = (s: string) => s.replace(/\s+/g, ' ').trim().toLowerCase();
+/** Words too common to say anything about where a removed phrase went. */
+const COMMON = new Set(
+  'that this with from have were they them then than there their what when which will would your about into been only also more some such each other'.split(
+    ' ',
+  ),
+);
 
-/** What pdf.js read inside the removed runs: the words to look for elsewhere (3+ characters). */
+/** The words of a text worth searching for: 4+ letters, or 2+ digits, lower-cased. */
+export function significantWords(s: string): string[] {
+  const words = s.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
+  return words.filter(
+    (w) => !COMMON.has(w) && (/\p{N}{2,}/u.test(w) || (w.match(/\p{L}/gu)?.length ?? 0) >= 4),
+  );
+}
+
+/**
+ * What pdf.js read inside the removed runs, one list of significant words per item: the
+ * phrases to look for elsewhere. Items with no significant word are left out.
+ */
 export function removedWords(
   before: SeenText[],
   removed: TextRun[],
   all: TextRun[] = removed,
-): string[] {
+): string[][] {
   const owner = inRemoved(before, removed, all);
-  const words = before.flatMap((it, i) => (owner[i] ? [normal(it.str)] : []));
-  return [...new Set(words.filter((w) => w.length >= 3))];
+  const out = new Map<string, string[]>();
+  before.forEach((it, i) => {
+    if (!owner[i]) return;
+    const words = [...new Set(significantWords(it.str))];
+    if (words.length > 0) out.set(words.join(' '), words);
+  });
+  return [...out.values()];
 }
 
 /**
- * How many items on a page, drawn there before the edit too (so not new text such as a
- * replacement), still read as one of the removed words.
+ * How many removed phrases can still be read on a page, in text drawn there before the edit
+ * too (so not new text such as a replacement). A phrase counts when all its words are there,
+ * however pdf.js splits them (a hidden OCR layer often has one item per word).
  */
-export function remainingCopies(before: SeenText[], after: SeenText[], words: string[]): number {
-  if (words.length === 0) return 0;
+export function remainingCopies(
+  before: SeenText[],
+  after: SeenText[],
+  phrases: string[][],
+): number {
+  if (phrases.length === 0) return 0;
   const old = new Set(before.map((it) => it.key));
-  return after.filter((it) => {
-    if (!old.has(it.key)) return false;
-    const s = normal(it.str);
-    return words.some((w) => s.includes(w));
-  }).length;
+  const words = new Set(
+    after.filter((it) => old.has(it.key)).flatMap((it) => significantWords(it.str)),
+  );
+  return phrases.filter((p) => p.every((w) => words.has(w))).length;
 }
 
 /** Pages searched for other copies of removed words, at most. */
 export const SEARCH_PAGES = 2000;
 
 export interface RemovalCheck {
-  /** Pages (1-based) where the removed words can still be read, with how many places. */
+  /** Pages (1-based) where removed phrases can still be read, with how many of them. */
   remaining: { page: number; count: number }[];
   /** Whether the document had more pages than were searched. */
   truncated: boolean;
@@ -275,7 +300,7 @@ export async function checkRemoved(
   const a = await openDocument(original);
   const b = await openDocument(saved.slice().buffer as ArrayBuffer);
   try {
-    const words = new Set<string>();
+    const phrases = new Map<string, string[]>();
     for (const [index, { removed: runs, all }] of removed) {
       const before = await seenText(a.doc, index + 1);
       const after = await seenText(b.doc, index + 1);
@@ -285,12 +310,14 @@ export async function checkRemoved(
           'Some of the text to remove could still be read in the result, so no file was made. Nothing was changed.',
         );
       }
-      for (const w of removedWords(before, runs, all)) words.add(w);
+      for (const p of removedWords(before, runs, all)) phrases.set(p.join(' '), p);
     }
     const pages = Math.min(b.doc.numPages, SEARCH_PAGES);
     const remaining: RemovalCheck['remaining'] = [];
     for (let n = 1; n <= pages; n++) {
-      const count = remainingCopies(await seenText(a.doc, n), await seenText(b.doc, n), [...words]);
+      const count = remainingCopies(await seenText(a.doc, n), await seenText(b.doc, n), [
+        ...phrases.values(),
+      ]);
       if (count > 0) remaining.push({ page: n, count });
     }
     return { remaining, truncated: b.doc.numPages > SEARCH_PAGES };

@@ -166,6 +166,35 @@ were fixed with regression tests:
   limits, TJ arrays, inline images with a stray `EI`, deep `q`), and the CI pass runs 150
   iterations instead of 40.
 
+*End-of-release review fixes (release 2).* The end-of-release review (run with an Opus advisor
+while Fable credits were unavailable) found, and these were fixed with regression tests:
+
+- A page content stream marked `/Subtype /Image` was skipped by the old-copy check, so a copy
+  referenced from `/Info` or an unused XObject survived. Content streams carrying `/Subtype`
+  or `/Type /XObject` are now refused; the old-copy check reads every stream (decoding stops at
+  the longest old content's length); and the page's old `/Contents` objects must be gone from
+  the output unless an unedited page uses them ("also used elsewhere in the file").
+- The fuzzer counted a verification refusal as a pass. In removal cases an `internal` error now
+  fails the run. That exposed two interpreter bugs, both caught by verification before any file
+  was made: text shown after ET without a new BT starts where the last chain ended, and a
+  positioning operator whose operands can't be read (`1e5`, a missing operand) moves nothing.
+  Chains whose end position flows on in either way are now refused. It also exposed `/Info`
+  objects pdf-lib can't parse: the replacement it makes when saving left the old one stranded,
+  so metadata is now set before the sweep. Five seeds of 500 iterations ran clean.
+- The search for other copies matched whole pdf.js items, so a hidden OCR layer split one word
+  per item was missed. It now looks for each removed item's significant words (4+ letters or
+  2+ digits, minus a few very common words) among the earlier-drawn text of each page.
+- pdf-lib keeps the last definition of an object in byte order; pdf.js follows the
+  cross-reference table. `content/versions.ts` reads the table chain (classic tables, and
+  cross-reference streams with PNG predictors, which pdf-lib's own reader mis-decodes) and, when
+  some object is defined twice and the table points elsewhere, every page is refused as
+  `conflicting-versions`. On the downloaded samples (four of which are linearized files with an
+  update) it reports no conflict. A real incremental-update test removes text from the update
+  and checks neither revision's text is left.
+- Copy: the notice says the search covers "the pages' text" and lists hidden application data
+  among what removal does not reach. Deferred: a per-run (instead of per-page) shared-content
+  warning.
+
 ## Alternatives rejected
 
 - **White box over the old text, new text on top** (what some tools call editing): leaves the

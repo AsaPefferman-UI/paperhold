@@ -92,6 +92,8 @@ const REASONS: Record<TextRunReason, string> = {
   'too-complex': 'this page is too complex.',
   'content-filter': 'this page’s content is compressed in a way Paperhold can’t read.',
   'no-content': 'this page has no content.',
+  'conflicting-versions':
+    'this file has two versions of some of its parts, and PDF readers may not agree on which one is shown.',
 };
 
 /** What a save returns: core's result, and pdf.js's check when text was removed. */
@@ -866,7 +868,7 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
   return (
     <ToolPage
       tool={tool}
-      notice="Removing text takes the text you select out of the page itself, and the saved file is read back to check it is gone and to look for other copies of the same words. It does not reach words in pictures (such as scans), embedded graphics, form fields, comments, bookmarks, attachments or the document’s properties, and the file’s fonts may still hold the letter shapes they used. A cover box only hides what is under it: covered text can still be selected, copied or found by search. Neither is a certified redaction tool."
+      notice="Removing text takes the text you select out of the page itself, and the saved file is read back to check it is gone and to look for other copies of the same words in the pages’ text. It does not reach words in pictures (such as scans), embedded graphics, form fields, comments, bookmarks, attachments, the document’s properties or hidden application data, and the file’s fonts may still hold the letter shapes they used. A cover box only hides what is under it: covered text can still be selected, copied or found by search. Neither is a certified redaction tool."
     >
       <section className="sheet edit-wide" aria-labelledby="step-file">
         <h2 id="step-file">1. Choose a PDF</h2>
@@ -1267,11 +1269,9 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
           {copiesAfterSave.length > 0 && (
             <p className="notice" role="alert">
               The same words can still be read elsewhere in the saved file:{' '}
-              {copiesAfterSave
-                .map((c) => `page ${c.page}${c.count > 1 ? ` (${c.count} places)` : ''}`)
-                .join(', ')}
-              . They may be a hidden text layer (often added by OCR) or another copy. Remove them
-              there too, or check those pages before you share the file.
+              {copiesAfterSave.map((c) => `page ${c.page}`).join(', ')}. They may be a hidden text
+              layer (often added by OCR) or another copy. Remove them there too, or check those
+              pages before you share the file.
             </p>
           )}
           {saved?.check?.truncated && (

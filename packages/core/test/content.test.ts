@@ -253,6 +253,24 @@ describe('interpret', () => {
       expect(run('/F1 10 Tf (A) Tj').runs[0]!.refuse).toBe('outside-text-object');
     });
 
+    it('the chain a text object ends on, when text outside one follows (fuzz regression)', () => {
+      // (B) after ET starts where (A) ended: removing (A) would move it.
+      const r = run('BT /F1 10 Tf 72 700 Td (A) Tj ET (B) Tj');
+      expect(r.runs.map((x) => x.refuse)).toEqual(['outside-text-object', 'outside-text-object']);
+      // A positioning operator after the chain, or a new text object, cuts the link.
+      expect(run('BT /F1 10 Tf (A) Tj 0 -12 Td ET (B) Tj').runs[0]!.refuse).toBeNull();
+      expect(run('BT /F1 10 Tf (A) Tj ET BT (B) Tj ET').runs[0]!.refuse).toBeNull();
+    });
+
+    it('a chain ended by a positioning operator that moves nothing (fuzz regression)', () => {
+      // 1e5 is not a PDF number, so Td does not move: (B) starts where (A) ended.
+      expect(run('BT /F1 10 Tf (A) Tj 1e5 5 Td (B) Tj ET').runs[0]!.refuse).toBe('malformed');
+      expect(run('BT /F1 10 Tf (A) Tj Tm (B) Tj ET').runs[0]!.refuse).toBe('malformed');
+      // It doesn't cut the link to text shown after ET either.
+      const r = run('BT /F1 10 Tf (A) Tj ET 1e5 5 Td (B) Tj');
+      expect(r.runs[0]!.refuse).toBe('outside-text-object');
+    });
+
     it('propagates a font refusal', () => {
       const r = run('BT /F3 10 Tf (A) Tj ET', { F3: font({ refuse: 'type3-font' }) });
       expect(r.runs[0]!.refuse).toBe('type3-font');

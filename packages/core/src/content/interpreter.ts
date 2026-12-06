@@ -218,6 +218,12 @@ export function interpret(content: Uint8Array, res: Resources): Interpretation {
   const marked: Marked[] = [];
   const spans: Span[] = [];
   let chain: Run | null = null;
+  /**
+   * The chain a text object ended on (no positioning since). Text shown after ET without a new
+   * BT (malformed, but drawn by viewers) starts where that chain ended, so removing it would
+   * move that text: it is then refused.
+   */
+  let flowsOut: Run | null = null;
   /** Bumped whenever the marked-content stack changes, so a chain is marked once per state. */
   let markedVersion = 0;
   let chainVersion = -1;
@@ -237,6 +243,17 @@ export function interpret(content: Uint8Array, res: Resources): Interpretation {
       else runs.push(chain);
     }
     chain = null;
+  };
+
+  /**
+   * A positioning operator whose operands can't be read (`1e5` is not a PDF number, or one is
+   * missing) ends the chain but moves nothing, so the next text starts where this chain ended:
+   * removing it would move that text. The chain is refused, and text after ET stays linked.
+   */
+  const unpositioned = () => {
+    const last = chain;
+    endChain();
+    if (last && runs[runs.length - 1] === last) last.refuse ??= 'malformed';
   };
 
   /** Mark the current chain as not removable (a closure, so the chain is read live). */
@@ -319,6 +336,7 @@ export function interpret(content: Uint8Array, res: Resources): Interpretation {
     }
     const font = gs.font === null ? undefined : res.font(gs.font);
     const trm = multiply(tm, gs.ctm);
+    if (!inText && !newLine && flowsOut) flowsOut.refuse ??= 'outside-text-object';
     if (!chain) {
       const reason: Reason | null = !inText
         ? 'outside-text-object'
@@ -486,14 +504,18 @@ export function interpret(content: Uint8Array, res: Resources): Interpretation {
       }
       case 'BT':
         endChain();
+        flowsOut = null;
         inText = true;
         tm = IDENTITY;
         tlm = IDENTITY;
         break;
-      case 'ET':
+      case 'ET': {
+        const last = chain;
         endChain();
+        flowsOut = last && runs[runs.length - 1] === last ? last : null;
         inText = false;
         break;
+      }
       case 'Tf': {
         const size = stack[stack.length - 1];
         const name = stack[stack.length - 2];
@@ -533,26 +555,33 @@ export function interpret(content: Uint8Array, res: Resources): Interpretation {
       }
       case 'Td':
       case 'TD': {
-        endChain();
         const v = n(2);
-        if (v) {
-          if (op === 'TD') gs.leading = -v[1]!;
-          tlm = multiply([1, 0, 0, 1, v[0]!, v[1]!], tlm);
-          tm = tlm;
+        if (!v) {
+          unpositioned();
+          break;
         }
+        endChain();
+        flowsOut = null;
+        if (op === 'TD') gs.leading = -v[1]!;
+        tlm = multiply([1, 0, 0, 1, v[0]!, v[1]!], tlm);
+        tm = tlm;
         break;
       }
       case 'Tm': {
-        endChain();
         const v = n(6);
-        if (v) {
-          tlm = v as Matrix;
-          tm = tlm;
+        if (!v) {
+          unpositioned();
+          break;
         }
+        endChain();
+        flowsOut = null;
+        tlm = v as Matrix;
+        tm = tlm;
         break;
       }
       case 'T*':
         endChain();
+        flowsOut = null;
         tlm = multiply([1, 0, 0, 1, 0, -gs.leading], tlm);
         tm = tlm;
         break;

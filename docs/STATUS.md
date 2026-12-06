@@ -76,7 +76,11 @@ run in CI.
 - Edit PDF (release 1, additive editing): adds text, images, shapes and highlights on top of
   pages. Cover boxes hide page content but do not remove it, and do not hide form fields, comments or
   links, so they are not redaction.
-- Next: edit existing text in Edit PDF (limited, Latin fonts), with re-extraction checks.
+- Edit PDF (release 2): removes or replaces text already on a page, verified twice (core and
+  pdf.js) before download. Coverage measured on Chromium, Word (Acrobat), Microsoft Print to
+  PDF, pdfTeX (arXiv), Adobe Designer (IRS forms) and pdf-lib files: 96–100% of characters per
+  file. LibreOffice, XeTeX/LuaTeX, design tools and OCR output are not yet measured (ADR 0008,
+  "Coverage gate: partial").
 
 ## Open questions for the owner
 

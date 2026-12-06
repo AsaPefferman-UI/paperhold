@@ -346,3 +346,183 @@ test('edit: image picks that fail do not use up image slots', async ({ page }) =
   await expect(page.locator('.edit-image img')).toHaveCount(1);
   await expect(page.getByText('You can add up to')).toHaveCount(0);
 });
+
+const existingText = (page: Page) =>
+  page.getByRole('button', { name: 'Existing text', exact: true });
+
+test('edit: remove text already on the page', async ({ page }) => {
+  await page.goto('/edit');
+  await page.getByLabel(PICK).setInputFiles(fixture('simple.pdf'));
+  await expect(page.getByRole('img', { name: 'Page 1 of 3' })).toBeVisible();
+  await existingText(page).click();
+  const list = page.getByRole('list', { name: 'Text on this page' });
+  await list.getByRole('button', { name: 'Hello from page 1' }).click();
+  await page.locator('#edit-properties').getByRole('button', { name: 'Remove' }).click();
+  await expect(page.locator('.edit-removed')).toHaveCount(1);
+  await expect(
+    page.getByRole('button', { name: 'Removed text “Hello from page 1”' }),
+  ).toBeVisible();
+
+  await page.getByRole('button', { name: 'Save edited PDF' }).click();
+  await expect(page.getByText(DONE)).toBeVisible();
+  await expect(page.getByText('One piece of text was removed.')).toBeVisible();
+  const bytes = await download(page, /Download simple-edited\.pdf/);
+  expect(await pageText(bytes, 1)).not.toContain('Hello from page 1');
+  expect(await pageText(bytes, 2)).toContain('Hello from page 2');
+});
+
+test('edit: replace text, with the keyboard only', async ({ page }) => {
+  await page.goto('/edit');
+  await page.getByLabel(PICK).setInputFiles(fixture('simple.pdf'));
+  await expect(page.getByRole('img', { name: 'Page 1 of 3' })).toBeVisible();
+  await existingText(page).focus();
+  await page.keyboard.press('Enter');
+  const run = page.locator('.edit-run').first();
+  await expect(run).toHaveAccessibleName('Existing text “Hello from page 1”');
+  await run.focus();
+  await page.keyboard.press('Enter');
+  const replace = page.locator('#edit-properties').getByRole('button', { name: 'Replace' });
+  await replace.focus();
+  await page.keyboard.press('Enter');
+  const box = page.locator('#edit-text');
+  await expect(box).toBeFocused();
+  await expect(box).toHaveValue('Hello from page 1');
+  await expect(page.locator('.edit-removed')).toHaveCount(1);
+
+  // Undo takes back the replacement in one step: the removal and the new text together.
+  await page.locator('.edit-stage').focus();
+  await page.keyboard.press('Control+z');
+  await expect(page.locator('.edit-removed')).toHaveCount(0);
+  await expect(items(page)).toHaveCount(0);
+  await page.keyboard.press('Control+y');
+  await expect(page.locator('.edit-removed')).toHaveCount(1);
+  await expect(items(page)).toHaveCount(1);
+  await items(page).first().focus();
+  await page.keyboard.press('Enter');
+  await box.fill(TYPED);
+
+  await page.getByRole('button', { name: 'Save edited PDF' }).click();
+  await expect(page.getByText(DONE)).toBeVisible();
+  const bytes = await download(page, /Download simple-edited\.pdf/);
+  const text = await pageText(bytes, 1);
+  expect(text).toContain(TYPED);
+  expect(text).not.toContain('Hello from page 1');
+});
+
+test('no axe violations on edit with existing text shown', async ({ page, browserName }) => {
+  test.skip(browserName === 'firefox', 'axe is skipped in Firefox, see a11y.spec.ts');
+  await page.goto('/edit');
+  await page.getByLabel(PICK).setInputFiles(fixture('simple.pdf'));
+  await expect(page.getByRole('img', { name: 'Page 1 of 3' })).toBeVisible();
+  await existingText(page).click();
+  await page.locator('.edit-run').first().click();
+  await page.locator('#edit-properties').getByRole('button', { name: 'Remove' }).click();
+  await page.getByRole('button', { name: 'Rectangle', exact: true }).click();
+  await page.evaluate(() =>
+    Promise.all(document.getAnimations().map((a) => a.finished.catch(() => undefined))),
+  );
+  const results = await new AxeBuilder({ page })
+    .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
+    .options({ resultTypes: ['violations'] })
+    .analyze();
+  expect(results.violations).toEqual([]);
+});
+
+/** A PDF whose pages draw exactly the given content (/F1 = Helvetica, /X1 = a form with text). */
+async function rawPdf(pages: (string | { shared: string; own: string })[]): Promise<Buffer> {
+  const { PDFName, StandardFonts } = await import('pdf-lib');
+  const doc = await PDFDocument.create();
+  const ctx = doc.context;
+  const font = await doc.embedFont(StandardFonts.Helvetica);
+  const stream = (s: string) => ctx.register(ctx.flateStream(new TextEncoder().encode(s)));
+  const shared = new Map<string, ReturnType<typeof stream>>();
+  const form = ctx.register(
+    ctx.flateStream(new TextEncoder().encode('BT /F1 14 Tf 72 500 Td (Inside a graphic) Tj ET'), {
+      Type: 'XObject',
+      Subtype: 'Form',
+      BBox: [0, 0, 612, 792],
+      Resources: { Font: { F1: font.ref } },
+    }),
+  );
+  for (const spec of pages) {
+    const page = doc.addPage([612, 792]);
+    const contents =
+      typeof spec === 'string'
+        ? stream(spec)
+        : ctx.obj([
+            shared.get(spec.shared) ??
+              shared.set(spec.shared, stream(spec.shared)).get(spec.shared)!,
+            stream(spec.own),
+          ]);
+    page.node.set(PDFName.of('Contents'), contents);
+    page.node.set(
+      PDFName.of('Resources'),
+      ctx.obj({ Font: { F1: font.ref }, XObject: { X1: form } }),
+    );
+  }
+  return Buffer.from(await doc.save());
+}
+
+const openRaw = async (page: Page, name: string, bytes: Buffer, pages = 1) => {
+  await page.goto('/edit');
+  await page.getByLabel(PICK).setInputFiles({ name, mimeType: 'application/pdf', buffer: bytes });
+  await expect(page.getByRole('img', { name: `Page 1 of ${pages}` })).toBeVisible();
+  await existingText(page).click();
+};
+const textList = (page: Page) => page.getByRole('list', { name: 'Text on this page' });
+const removeButton = (page: Page) =>
+  page.locator('#edit-properties').getByRole('button', { name: 'Remove' });
+
+test('edit: the same word drawn twice (fake bold) is removed in one go', async ({ page }) => {
+  const bytes = await rawPdf([
+    'BT /F1 24 Tf 72 700 Td (BOLDWORD) Tj ET\nBT /F1 24 Tf 72.3 700 Td (BOLDWORD) Tj ET\n' +
+      'BT /F1 12 Tf 72 600 Td (keep this line) Tj ET',
+  ]);
+  await openRaw(page, 'bold.pdf', bytes);
+  // Both copies are listed, each under the word once.
+  await expect(textList(page).getByRole('button', { name: 'BOLDWORD' })).toHaveCount(2);
+  await textList(page).getByRole('button', { name: 'BOLDWORD' }).first().click();
+  await removeButton(page).click();
+  await page.getByRole('button', { name: 'Save edited PDF' }).click();
+  await expect(page.getByText(DONE)).toBeVisible();
+  await expect(page.getByText('2 pieces of text were removed.')).toBeVisible();
+  const text = await pageText(await download(page, /Download bold-edited\.pdf/), 1);
+  expect(text).not.toContain('BOLDWORD');
+  expect(text).toContain('keep this line');
+});
+
+test('edit: warns when the removed words can still be read elsewhere', async ({ page }) => {
+  // A visible line, and a hidden (OCR-style) copy of it 10 pt lower, plus a copy on page 2.
+  const copy = 'BT 3 Tr /F1 18 Tf 72 690 Td (VISIBLESECRET) Tj ET';
+  const bytes = await rawPdf([
+    `BT /F1 18 Tf 72 700 Td (VISIBLESECRET) Tj ET\n${copy}`,
+    'BT /F1 12 Tf 72 300 Td (VISIBLESECRET) Tj ET',
+  ]);
+  await openRaw(page, 'ocr.pdf', bytes, 2);
+  await textList(page).getByRole('button', { name: 'VISIBLESECRET' }).first().click();
+  await removeButton(page).click();
+  await page.getByRole('button', { name: 'Save edited PDF' }).click();
+  await expect(page.getByText(DONE)).toBeVisible();
+  await expect(page.getByRole('alert')).toContainText(
+    'The same words can still be read elsewhere in the saved file: page 1, page 2.',
+  );
+});
+
+test('edit: says when removed text may stay on a page sharing the content', async ({ page }) => {
+  const head = 'BT /F1 12 Tf 72 750 Td (Shared heading) Tj ET';
+  const bytes = await rawPdf([
+    { shared: head, own: 'BT /F1 12 Tf 72 700 Td (Page one) Tj ET' },
+    { shared: head, own: 'BT /F1 12 Tf 72 700 Td (Page two) Tj ET' },
+    'q /X1 Do Q',
+  ]);
+  await openRaw(page, 'shared.pdf', bytes, 3);
+  const note = page.getByText('Some of this page is drawn from content that page 2 also uses.');
+  await expect(note).toHaveCount(0);
+  await textList(page).getByRole('button', { name: 'Shared heading' }).click();
+  await removeButton(page).click();
+  await expect(note).toBeVisible();
+
+  // A page whose only text is inside an embedded graphic says so.
+  await page.locator('.edit-canvas select').selectOption('2');
+  await expect(page.getByText('Its text may be inside embedded graphics')).toBeVisible();
+});

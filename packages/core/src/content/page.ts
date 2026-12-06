@@ -1,0 +1,506 @@
+// Reads a page's content streams and resources from pdf-lib objects for the interpreter.
+// Decoding is capped (a "zip bomb" stream cannot allocate more than the cap), resource lookups
+// are depth-capped and cycle-safe, and nothing here throws on malformed input: problems become
+// a refusal reason, so one odd page never fails the file.
+import { Inflate, Unzlib } from 'fflate';
+import {
+  type PDFContext,
+  type PDFDocument,
+  PDFArray,
+  PDFDict,
+  PDFName,
+  PDFNumber,
+  type PDFObject,
+  type PDFPage,
+  PDFRawStream,
+  PDFRef,
+  PDFStream,
+  StandardFontEmbedder,
+  StandardFonts,
+} from 'pdf-lib';
+import {
+  type FontInfo,
+  type Interpretation,
+  interpret,
+  type Matrix,
+  type Reason,
+  type Resources,
+} from './interpreter.ts';
+
+/** Decoded content per page, at most. */
+export const MAX_CONTENT_BYTES = 32 * 1024 * 1024;
+
+/**
+ * 'conflicting-versions': the file defines some object twice and its cross-reference table
+ * points to the other definition, so PDF readers may not agree on which page is shown.
+ */
+export type PageReason = Reason | 'content-filter' | 'no-content' | 'conflicting-versions';
+
+export interface PageContent {
+  /** The page's decoded content streams, joined with a newline; null when unreadable. */
+  content: Uint8Array | null;
+  /** The indirect content streams, in order (empty when /Contents is direct or missing). */
+  refs: PDFRef[];
+  /** Each content stream decoded, in order (the parts of `content`). */
+  streams: Uint8Array[];
+  /** Why no text on the page can be removed, if so. */
+  refuse: PageReason | null;
+}
+
+class CapError extends Error {}
+
+const lookup = (ctx: PDFContext, v: PDFObject | undefined): PDFObject | undefined => {
+  try {
+    return v === undefined ? undefined : ctx.lookup(v);
+  } catch {
+    return undefined;
+  }
+};
+const num = (ctx: PDFContext, v: PDFObject | undefined): number | undefined => {
+  const o = lookup(ctx, v);
+  return o instanceof PDFNumber ? o.asNumber() : undefined;
+};
+const nameOf = (ctx: PDFContext, v: PDFObject | undefined): string | undefined => {
+  const o = lookup(ctx, v);
+  return o instanceof PDFName ? o.decodeText() : undefined;
+};
+const dictOf = (ctx: PDFContext, v: PDFObject | undefined): PDFDict | undefined => {
+  const o = lookup(ctx, v);
+  if (o instanceof PDFDict) return o;
+  if (o instanceof PDFStream) return o.dict;
+  return undefined;
+};
+const get = (d: PDFDict | undefined, key: string) => d?.get(PDFName.of(key));
+
+function collect(chunks: Uint8Array[], total: number): Uint8Array {
+  const out = new Uint8Array(total);
+  let at = 0;
+  for (const c of chunks) {
+    out.set(c, at);
+    at += c.length;
+  }
+  return out;
+}
+
+/** Inflate zlib (or raw deflate) data, refusing output beyond `cap`. */
+export function inflateCapped(data: Uint8Array, cap: number): Uint8Array {
+  const run = (raw: boolean) => {
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    const onData = (chunk: Uint8Array) => {
+      total += chunk.length;
+      if (total > cap) throw new CapError();
+      chunks.push(chunk);
+    };
+    const s = raw ? new Inflate(onData) : new Unzlib(onData);
+    s.push(data, true);
+    return collect(chunks, total);
+  };
+  try {
+    return run(false);
+  } catch (err) {
+    if (err instanceof CapError) throw err;
+    return run(true);
+  }
+}
+
+/** A stream's decoded bytes, or a reason it can't be read. */
+export function decodeStream(
+  ctx: PDFContext,
+  stream: PDFStream,
+  budget: number,
+): Uint8Array | 'content-filter' | 'too-complex' | 'malformed' {
+  let raw: Uint8Array;
+  if (stream instanceof PDFRawStream) raw = stream.contents;
+  else {
+    // Streams pdf-lib created itself (only in documents built in memory).
+    const s = stream as PDFStream & { getUnencodedContents?: () => Uint8Array };
+    if (!s.getUnencodedContents) return 'malformed';
+    return s.getUnencodedContents();
+  }
+  const filters = lookup(ctx, get(stream.dict, 'Filter'));
+  const list: string[] = [];
+  if (filters instanceof PDFArray) {
+    for (let i = 0; i < filters.size(); i++) {
+      const f = nameOf(ctx, filters.get(i));
+      if (!f) return 'content-filter';
+      list.push(f);
+    }
+  } else if (filters instanceof PDFName) list.push(filters.decodeText());
+  else if (filters !== undefined) return 'content-filter';
+  if (list.length === 0) return raw.length > budget ? 'too-complex' : raw;
+  if (list.length > 1 || (list[0] !== 'FlateDecode' && list[0] !== 'Fl')) return 'content-filter';
+  // A predictor on a content stream is legal but unheard of; refuse rather than guess.
+  const parms = dictOf(ctx, get(stream.dict, 'DecodeParms'));
+  if (parms && (num(ctx, get(parms, 'Predictor')) ?? 1) > 1) return 'content-filter';
+  try {
+    return inflateCapped(raw, budget);
+  } catch (err) {
+    return err instanceof CapError ? 'too-complex' : 'malformed';
+  }
+}
+
+/** Read and decode a page's /Contents. */
+export function readContent(page: PDFPage): PageContent {
+  const ctx = page.doc.context;
+  const contents = page.node.get(PDFName.of('Contents'));
+  const items: PDFObject[] = [];
+  const refs: PDFRef[] = [];
+  const top = contents instanceof PDFRef ? lookup(ctx, contents) : contents;
+  const parts: Uint8Array[] = [];
+  if (top === undefined) {
+    return { content: new Uint8Array(0), refs, streams: parts, refuse: 'no-content' };
+  }
+  if (top instanceof PDFArray) {
+    for (let i = 0; i < top.size(); i++) {
+      const e = top.get(i);
+      items.push(e);
+    }
+  } else {
+    items.push(contents!);
+  }
+  let total = 0;
+  for (const item of items) {
+    if (item instanceof PDFRef) refs.push(item);
+    const stream = lookup(ctx, item);
+    if (!(stream instanceof PDFStream)) {
+      if (stream === undefined) continue; // a dangling reference draws nothing
+      return { content: null, refs, streams: parts, refuse: 'malformed' };
+    }
+    // A content stream that also calls itself an image or XObject is not one we can trust to
+    // be checked like page content: refuse it.
+    if (
+      stream.dict.has(PDFName.of('Subtype')) ||
+      nameOf(ctx, get(stream.dict, 'Type')) === 'XObject'
+    ) {
+      return { content: null, refs, streams: parts, refuse: 'malformed' };
+    }
+    const bytes = decodeStream(ctx, stream, MAX_CONTENT_BYTES - total);
+    if (typeof bytes === 'string') return { content: null, refs, streams: parts, refuse: bytes };
+    parts.push(bytes);
+    total += bytes.length + 1;
+    if (total > MAX_CONTENT_BYTES) {
+      return { content: null, refs, streams: parts, refuse: 'too-complex' };
+    }
+  }
+  // Streams are joined with a newline, as viewers concatenate them (an operator may be split
+  // across two streams, so they are read as one).
+  const out = new Uint8Array(Math.max(0, total - 1));
+  let at = 0;
+  parts.forEach((p, i) => {
+    if (i > 0) out[at++] = 10;
+    out.set(p, at);
+    at += p.length;
+  });
+  return { content: out, refs, streams: parts, refuse: null };
+}
+
+// ---------- Fonts ----------
+
+const STANDARD: Record<string, StandardFonts> = {
+  helvetica: StandardFonts.Helvetica,
+  'helvetica-bold': StandardFonts.HelveticaBold,
+  'helvetica-oblique': StandardFonts.HelveticaOblique,
+  'helvetica-boldoblique': StandardFonts.HelveticaBoldOblique,
+  arial: StandardFonts.Helvetica,
+  arialmt: StandardFonts.Helvetica,
+  'arial,bold': StandardFonts.HelveticaBold,
+  'arial-boldmt': StandardFonts.HelveticaBold,
+  'times-roman': StandardFonts.TimesRoman,
+  'times-bold': StandardFonts.TimesRomanBold,
+  'times-italic': StandardFonts.TimesRomanItalic,
+  'times-bolditalic': StandardFonts.TimesRomanBoldItalic,
+  timesnewroman: StandardFonts.TimesRoman,
+  timesnewromanpsmt: StandardFonts.TimesRoman,
+  courier: StandardFonts.Courier,
+  'courier-bold': StandardFonts.CourierBold,
+  'courier-oblique': StandardFonts.CourierOblique,
+  'courier-boldoblique': StandardFonts.CourierBoldOblique,
+  couriernew: StandardFonts.Courier,
+  symbol: StandardFonts.Symbol,
+  zapfdingbats: StandardFonts.ZapfDingbats,
+};
+
+/** Width of a code in a standard font with no /Widths (code read as Latin-1). */
+function standardWidth(font: StandardFonts): (code: number) => number {
+  let embedder: StandardFontEmbedder | undefined;
+  try {
+    embedder = StandardFontEmbedder.for(
+      font as unknown as Parameters<typeof StandardFontEmbedder.for>[0],
+    );
+  } catch {
+    return () => 500;
+  }
+  const cache = new Map<number, number>();
+  return (code) => {
+    let w = cache.get(code);
+    if (w === undefined) {
+      try {
+        w =
+          code >= 32 && (code < 127 || code >= 160)
+            ? embedder.widthOfTextAtSize(String.fromCharCode(code), 1000)
+            : 500;
+      } catch {
+        w = 500;
+      }
+      cache.set(code, w);
+    }
+    return w;
+  };
+}
+
+/** Family, weight and slant from the font's name and descriptor flags. */
+function style(base: string, flags: number, weight: number | undefined, italicAngle: number) {
+  const name = base.replace(/^[A-Z]{6}\+/, '').toLowerCase();
+  const family: FontInfo['family'] =
+    flags & 1 || /courier|mono|consol|menlo|inconsolata|typewriter|cmtt|lmmono/.test(name)
+      ? 'mono'
+      : flags & 2 ||
+          /times|serif|roman|georgia|garamond|cambria|book|minion|palatino|baskerville|cmr|lmroman|nimbusrom|caslon|didot|bodoni/.test(
+            name,
+          )
+        ? 'serif'
+        : 'sans';
+  const bold =
+    (flags & 262144) !== 0 ||
+    (weight !== undefined && weight >= 600) ||
+    /bold|black|heavy|semibold|demi|cmbx/.test(name);
+  const italic = (flags & 64) !== 0 || italicAngle !== 0 || /italic|oblique|cmti|cmsl/.test(name);
+  return { family, bold, italic };
+}
+
+const MAX_WIDTH_ENTRIES = 65_536;
+
+export function readFont(ctx: PDFContext, dict: PDFDict): FontInfo {
+  const subtype = nameOf(ctx, get(dict, 'Subtype'));
+  const base = nameOf(ctx, get(dict, 'BaseFont')) ?? '';
+  let descriptorOwner = dict;
+  let codeLength: 1 | 2 = 1;
+  let refuse: Reason | undefined;
+  let width: (code: number) => number;
+
+  if (subtype === 'Type0') {
+    codeLength = 2;
+    const enc = lookup(ctx, get(dict, 'Encoding'));
+    if (enc instanceof PDFName) {
+      const e = enc.decodeText();
+      if (e === 'Identity-V') refuse = 'vertical-text';
+      else if (e !== 'Identity-H') refuse = e.endsWith('-V') ? 'vertical-text' : 'font-encoding';
+    } else if (enc instanceof PDFStream) {
+      refuse = num(ctx, get(enc.dict, 'WMode')) === 1 ? 'vertical-text' : 'font-encoding';
+    } else refuse = 'font-encoding';
+    const descendants = lookup(ctx, get(dict, 'DescendantFonts'));
+    const cid = descendants instanceof PDFArray ? dictOf(ctx, descendants.get(0)) : undefined;
+    if (cid) descriptorOwner = cid;
+    const dw = num(ctx, get(cid, 'DW')) ?? 1000;
+    const widths = new Map<number, number>();
+    const w = lookup(ctx, get(cid, 'W'));
+    if (w instanceof PDFArray) {
+      let i = 0;
+      while (i < w.size() && widths.size < MAX_WIDTH_ENTRIES) {
+        const first = num(ctx, w.get(i));
+        const next = lookup(ctx, w.get(i + 1));
+        if (first === undefined) break;
+        if (next instanceof PDFArray) {
+          for (let k = 0; k < next.size() && widths.size < MAX_WIDTH_ENTRIES; k++) {
+            const v = num(ctx, next.get(k));
+            if (v !== undefined) widths.set(first + k, v);
+          }
+          i += 2;
+        } else {
+          const last = num(ctx, next);
+          const v = num(ctx, w.get(i + 2));
+          if (last === undefined || v === undefined) break;
+          for (let c = first; c <= last && widths.size < MAX_WIDTH_ENTRIES; c++) widths.set(c, v);
+          i += 3;
+        }
+      }
+    }
+    width = (code) => widths.get(code) ?? dw;
+  } else {
+    if (subtype === 'Type3') refuse = 'type3-font';
+    const first = num(ctx, get(dict, 'FirstChar')) ?? 0;
+    const arr = lookup(ctx, get(dict, 'Widths'));
+    const descriptor = dictOf(ctx, get(dict, 'FontDescriptor'));
+    const missing = num(ctx, get(descriptor, 'MissingWidth'));
+    const standard = STANDARD[base.replace(/^[A-Z]{6}\+/, '').toLowerCase()];
+    const fallback = standard ? standardWidth(standard) : () => missing ?? 500;
+    if (arr instanceof PDFArray && subtype !== 'Type3') {
+      const widths: number[] = [];
+      for (let i = 0; i < Math.min(arr.size(), 256); i++) widths.push(num(ctx, arr.get(i)) ?? NaN);
+      width = (code) => {
+        const v = widths[code - first];
+        return v !== undefined && Number.isFinite(v) ? v : (missing ?? fallback(code));
+      };
+    } else {
+      width = fallback;
+    }
+  }
+
+  const descriptor = dictOf(ctx, get(descriptorOwner, 'FontDescriptor'));
+  const flags = num(ctx, get(descriptor, 'Flags')) ?? 0;
+  let ascent = num(ctx, get(descriptor, 'Ascent')) ?? 0;
+  let descent = num(ctx, get(descriptor, 'Descent')) ?? 0;
+  if (!(ascent >= 400 && ascent <= 1500)) ascent = 800;
+  if (!(descent <= 0 && descent >= -600)) descent = -200;
+  if (descent === 0) descent = -200;
+  const s = style(
+    base,
+    flags,
+    num(ctx, get(descriptor, 'FontWeight')),
+    num(ctx, get(descriptor, 'ItalicAngle')) ?? 0,
+  );
+  return { codeLength, width, ascent, descent, ...(refuse ? { refuse } : {}), ...s };
+}
+
+/** Structure elements walked per document, at most; past it every MCID counts as described. */
+export const MAX_STRUCT_NODES = 200_000;
+
+/**
+ * Per page (by ref), the marked-content ids that a structure element with /Alt or /ActualText
+ * covers: removing their text would leave that description in the file. 'all' when the tree
+ * is too big to walk. MCIDs whose page is not given are kept under ANY_PAGE.
+ */
+const ANY_PAGE = '*';
+const altCache = new WeakMap<PDFDocument, Map<string, Set<number>> | 'all'>();
+
+function describedMcids(doc: PDFDocument): Map<string, Set<number>> | 'all' {
+  const hit = altCache.get(doc);
+  if (hit) return hit;
+  const ctx = doc.context;
+  const out = new Map<string, Set<number>>();
+  // An MCID whose page is unknown (no /Pg on the element or its parents) counts on every page.
+  const add = (pg: PDFObject | undefined, mcid: number) => {
+    const key = pg instanceof PDFRef ? String(pg) : ANY_PAGE;
+    let set = out.get(key);
+    if (!set) out.set(key, (set = new Set()));
+    set.add(mcid);
+  };
+  let result: Map<string, Set<number>> | 'all' = out;
+  try {
+    const root = dictOf(ctx, doc.catalog.get(PDFName.of('StructTreeRoot')));
+    const seen = new Set<string>();
+    const stack: { node: PDFObject | undefined; alt: boolean; pg: PDFObject | undefined }[] = [
+      { node: get(root, 'K'), alt: false, pg: undefined },
+    ];
+    let steps = 0;
+    while (stack.length > 0) {
+      if (++steps > MAX_STRUCT_NODES) {
+        result = 'all';
+        break;
+      }
+      const { node, alt, pg } = stack.pop()!;
+      if (node instanceof PDFRef) {
+        const key = String(node);
+        if (seen.has(key)) continue;
+        seen.add(key);
+      }
+      const v = lookup(ctx, node);
+      if (v instanceof PDFNumber) {
+        if (alt) add(pg, v.asNumber());
+      } else if (v instanceof PDFArray) {
+        for (let i = 0; i < v.size(); i++) stack.push({ node: v.get(i), alt, pg });
+      } else if (v instanceof PDFDict) {
+        const ownPg = get(v, 'Pg') ?? pg;
+        const type = nameOf(ctx, get(v, 'Type'));
+        if (type === 'MCR') {
+          const mcid = num(ctx, get(v, 'MCID'));
+          if (alt && mcid !== undefined) add(ownPg, mcid);
+        } else if (type !== 'OBJR') {
+          const described = alt || v.has(PDFName.of('Alt')) || v.has(PDFName.of('ActualText'));
+          stack.push({ node: get(v, 'K'), alt: described, pg: ownPg });
+        }
+      }
+    }
+  } catch {
+    result = 'all';
+  }
+  altCache.set(doc, result);
+  return result;
+}
+
+/** The interpreter's view of a page's (inherited) resources, cached per font object. */
+export function pageResources(page: PDFPage): Resources {
+  const ctx = page.doc.context;
+  let resources: PDFDict | undefined;
+  try {
+    resources = page.node.Resources();
+  } catch {
+    resources = undefined;
+  }
+  const sub = (key: string) => dictOf(ctx, get(resources, key));
+  const fonts = sub('Font');
+  const props = sub('Properties');
+  const xobjects = sub('XObject');
+  const cache = new Map<string, FontInfo | undefined>();
+  return {
+    font(name) {
+      if (cache.has(name)) return cache.get(name);
+      let info: FontInfo | undefined;
+      try {
+        const d = dictOf(ctx, get(fonts, name));
+        info = d ? readFont(ctx, d) : undefined;
+      } catch {
+        info = undefined;
+      }
+      cache.set(name, info);
+      return info;
+    },
+    propertiesReplaceText(name) {
+      const d = dictOf(ctx, get(props, name));
+      return !!d && (d.has(PDFName.of('ActualText')) || d.has(PDFName.of('Alt')));
+    },
+    propertiesMcid(name) {
+      const id = num(ctx, get(dictOf(ctx, get(props, name)), 'MCID'));
+      return id !== undefined && Number.isInteger(id) ? id : null;
+    },
+    mcidAltText(mcid) {
+      const described = describedMcids(page.doc);
+      return (
+        described === 'all' ||
+        !!described.get(String(page.ref))?.has(mcid) ||
+        !!described.get(ANY_PAGE)?.has(mcid)
+      );
+    },
+    form(name) {
+      const x = lookup(ctx, get(xobjects, name));
+      if (!(x instanceof PDFStream) || nameOf(ctx, get(x.dict, 'Subtype')) !== 'Form') {
+        return undefined;
+      }
+      const numbers = (key: string, n: number) => {
+        const a = lookup(ctx, get(x.dict, key));
+        if (!(a instanceof PDFArray) || a.size() !== n) return undefined;
+        const out = Array.from({ length: n }, (_, i) => num(ctx, a.get(i)) ?? NaN);
+        return out.every(Number.isFinite) ? out : undefined;
+      };
+      const bbox = numbers('BBox', 4) as [number, number, number, number] | undefined;
+      if (!bbox) return undefined;
+      const matrix = (numbers('Matrix', 6) as Matrix | undefined) ?? [1, 0, 0, 1, 0, 0];
+      return { bbox, matrix };
+    },
+  };
+}
+
+export interface PageText extends PageContent {
+  interpretation: Interpretation;
+}
+
+/** Decode and interpret one page. Never throws for malformed content. */
+export function readPageText(page: PDFPage): PageText {
+  const content = readContent(page);
+  const empty: Interpretation = { runs: [], refuse: null, forms: [], spans: [] };
+  if (!content.content) return { ...content, interpretation: empty };
+  let interpretation: Interpretation;
+  try {
+    interpretation = interpret(content.content, pageResources(page));
+  } catch {
+    return { ...content, refuse: 'malformed', interpretation: empty };
+  }
+  return { ...content, interpretation };
+}
+
+/** SHA-256 of bytes, as hex. */
+export async function sha256(bytes: Uint8Array): Promise<string> {
+  const digest = await crypto.subtle.digest('SHA-256', bytes as Uint8Array<ArrayBuffer>);
+  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
+}

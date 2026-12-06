@@ -1,8 +1,8 @@
 # 0008: Edit PDF (additive first, true text removal next)
 
-- Status: accepted for release 1 (additive editing); release 2 (removing and replacing existing
-  text) is proposed, pending the coverage check on real-world PDFs described below
-- Date: 2026-12-04
+- Status: accepted. Release 1 (additive editing) shipped in 1.1.0; release 2 (removing and
+  replacing existing text) accepted with the coverage gate marked *partial* (see below)
+- Date: 2026-12-04, release 2 section 2026-12-05
 
 ## Context
 
@@ -41,20 +41,159 @@ it does not hide them either; the editor warns when a cover overlaps one (pdf.js
 rects) and the op returns the count in `OpOutput.data`. Flattening annotations under a cover is
 left for later.
 
-**Release 2: delete and replace existing text, with true removal.** Proposed, not built. It
-ships only if a first spike shows the approach covers most text in real-world PDFs (Word,
-browsers' print to PDF, LibreOffice, LaTeX, design tools, OCR'd scans); otherwise the tool stays
-additive. The design:
-a hand-written, bounded content-stream tokenizer and interpreter in core; the unit of removal is
-a *chain* (a run of show-text operators inside one `BT…ET` with no positioning operator between
-them), cut by byte splicing so surviving text never moves and correctness does not depend on font
-widths; the rewritten stream replaces the old object in place, `/Thumb` and `/PieceInfo` are
-dropped from edited pages and unreachable objects are swept, so no copy of the removed text
-survives; the op re-inspects its own output and the page re-extracts it with pdf.js, and the
-download is refused unless both agree the text is gone. Text it cannot handle confidently (Form
-XObjects, Type 3 fonts, vertical writing, clipping text, `/ActualText`) is listed as "can't edit"
-with the reason. Replacement text is redrawn in the nearest standard font. This part gets its
-own ADR update when it lands.
+**Release 2: delete and replace existing text, with true removal.**
+
+*Reading text.* A hand-written, bounded content-stream tokenizer and interpreter
+(`packages/core/src/content/`) walk each page's decoded content (Flate or unfiltered only; other
+filters are refused) and report *chains*: runs of show-text operators (`Tj TJ ' "`) inside one
+`BT…ET` with no positioning operator between them. A new op, `inspectText`, returns each chain's
+box (visual fractions, as edit items use), size, style, colour, whether it is invisible
+(`Tr 3`/`7`), whether it is removable and, if not, why, plus a SHA-256 of the page's decoded
+content. Limits: 32 MB decoded per page (capped inflate), 5 million tokens, 1,024 operands,
+nesting 64, 20,000 chains per page, 200,000 per file. A chain is removable only if every operator
+in it is: Type 3 fonts, vertical writing, CID fonts other than Identity-H, missing fonts,
+clipping modes (`Tr ≥ 4`), unreadable matrices, text outside `BT…ET` and pages with an inline
+image whose end can't be found are refused with the reason.
+
+*Removing.* `edit` gains a `removeText` item `{ page, hash, runs }`. Removals run before any
+drawing (drawing changes the page's content, and so its hash). A stale hash, an unknown id or a
+refused chain is a typed `invalid_input`. The chosen chains' byte ranges are cut out of the
+decoded content (`'` leaves `T*`, `"` leaves `aw Tw ac Tc T*`, so following lines keep their
+position and spacing); every other byte stays identical, so surviving text never moves and
+correctness does not depend on font widths. *Departure from the plan:* the result is written as
+one new content stream and `/Contents` points at it, instead of overwriting the old object in
+place; the old streams are then removed by the reachability sweep unless another page still
+uses them. This is simpler and handles shared streams and `/Contents` arrays the same way.
+`/Thumb` and `/PieceInfo` are dropped from edited pages. After `doc.flush()`, every object not
+reachable from the trailer (`Root`, `Info`, `Encrypt`, `ID`) is deleted, which also drops objects
+left from earlier incremental revisions; pdf-lib then writes the whole file again, so no
+incremental-update tail survives either. The sweep walks with an explicit stack and a visited
+set and throws a typed `too_large` past 5 million steps: never a partial sweep.
+
+*Verifying, twice.* The op reloads its own output and checks, before returning it: (1) on each
+edited page the surviving chains have the same operator bytes, glyph counts and matrices, in
+order (new text may follow); (2) no stream in the file decodes to an old content stream of an
+edited page (each stream's and the joined content's SHA-256), unless an unedited page still
+draws it; (3) every object is reachable. Any failure is a typed `internal` error and no file.
+Then the editor re-reads the result with pdf.js: every text item that lay inside a removed run's
+box must be gone (same string at the same rounded position), and the download is not offered
+otherwise. Substring scans for removed words belong in tests only (qpdf, streams uncompressed).
+
+*Replacement text (`/ActualText`, `/Alt`).* *Departure from the plan, narrowing it:* marked
+content with inline `/ActualText` or `/Alt` is removable when all the text inside it is removed
+together; the `BDC` (with its property dictionary) and `EMC` are cut too, so no description of
+the words is left behind. Chains that share such a span form a *group*, removed as one, and the
+editor says so. A span never closed, or a group with any refused member, stays refused. The
+`/Properties`-resource form stays refused. Text in marked content whose MCID the structure tree
+describes with `/Alt` or `/ActualText` (on the element or an ancestor) is refused as
+`tagged-alt-text`, since removing it would leave that description in the file; the tree walk is
+capped at 200,000 nodes and, past it, every MCID'd text counts as described.
+
+*Editor.* An "Existing text" toggle outlines every chain pdf.js also sees there (pdf.js supplies
+the label; core decides what is removable). Picking one, on the page or in a "Text on this page"
+list, offers Remove, or Replace (removal plus a text item prefilled with the words, size, style
+and colour, in the nearest standard font) for level text. Removed text is shown struck through,
+never painted over. Invisible text (`Tr 3`, usually an OCR layer) is removable and labelled as a
+hidden text layer whose picture stays on the page. A signed PDF gets a notice that any edit
+breaks the signature.
+
+*What removal does not reach, said in the tool's notice:* words in pictures (scans), Form
+XObjects (embedded graphics; their area is reported and their text is not offered), form fields,
+comments and other annotations, bookmarks, attachments, document metadata, and glyph shapes left
+in embedded fonts. It is not a certified redaction tool.
+
+*Coverage gate: partial.* The planned spike measured how much of the text pdf.js extracts falls
+in a removable chain (`packages/core/scripts/text-coverage.ts`), and a render-diff acceptance
+check (`packages/core/scripts/text-remove-check.ts`) removed up to five random chains per page
+(first 10 pages), one per save, and required every changed pixel to lie in the removed chain's
+box plus 3 px. Files were kept outside the repo and never uploaded.
+
+| Producer | Files | Text items | Covered (chars) | Not covered | Render diff |
+| --- | --- | --- | --- | --- | --- |
+| Chromium print (made locally) | 6 | 205 | 98.1–100% per file | SVG text in a Form XObject | 30/30 |
+| Word via Acrobat PDFMaker 15 (made locally) | 1 | 641 | 100% | - | 20/20 |
+| Microsoft Print to PDF (made locally) | 2 | 182 | 100% | - | 20/20 |
+| pdf-lib (made locally), jsPDF image-only | 2 | 12 | 100% | - (the jsPDF file has no text) | 10/10 |
+| pdfTeX (arXiv 1706.03762, 1512.03385, 1810.04805) | 3 | 7,615 | 96.3–98.2% | figures drawn as Form XObjects | 149/150 |
+| Adobe LiveCycle Designer 6.5 (IRS W-9, W-4, 1040) | 3 | 3,983 | 100% | - | 65/65 |
+| Word via Acrobat PDFMaker 17 and 9 (NIST SP 800-63-3, W3C WAI table example) | 2 | 3,085 | 96.4–100% | `tagged-alt-text` (structure-tree `/Alt`) | 55/55 |
+
+Downloaded samples (public, each under 5 MB): `1706.03762.pdf` (https://arxiv.org/pdf/1706.03762,
+2.2 MB), `1512.03385.pdf` (https://arxiv.org/pdf/1512.03385, 0.8 MB), `1810.04805.pdf`
+(https://arxiv.org/pdf/1810.04805, 0.8 MB), `fw9.pdf` (https://www.irs.gov/pub/irs-pdf/fw9.pdf,
+141 KB), `fw4.pdf` (https://www.irs.gov/pub/irs-pdf/fw4.pdf, 209 KB), `f1040.pdf`
+(https://www.irs.gov/pub/irs-pdf/f1040.pdf, 280 KB), `NIST.SP.800-63-3.pdf`
+(https://nvlpubs.nist.gov/nistpubs/SpecialPublications/NIST.SP.800-63-3.pdf, 1.6 MB), `table.pdf`
+(https://www.w3.org/WAI/WCAG21/working-examples/pdf-table/table.pdf, 67 KB).
+
+Findings acted on: the BERT paper's streams had indirect `/Length` objects, which pdf-lib leaves
+behind unreachable when it rewrites lengths as direct numbers, so the op's own check refused
+every save (no file was made). The sweep now ignores a stream's `/Length` reference, deleting
+those objects; a hand-written regression test covers it. Known limit: the one render-diff miss
+was 6.5 pt symbols in a TeX math font whose ink reaches 1–4 px below the font's declared
+descent. The changed pixels were the removed glyph's own, just outside its reported box (core
+had verified every surviving chain unchanged), so only the on-screen outline is slightly short
+for such glyphs.
+
+Still not measured: LibreOffice, XeTeX/LuaTeX, InDesign/Illustrator and OCR tools (the planned
+LibreOffice and OCR samples were not found at stable public URLs). The gate stays partial until
+those are added.
+
+*Independent review fixes (release 2).* An outside review of the first cut found, and these
+were fixed with regression tests:
+
+- Marking each show operator against every enclosing /ActualText span's run list was quadratic
+  (64 nested spans and a 200,000-operator chain took 124 s). A chain is now marked once per
+  change of the marked-content stack, and that work is capped (`CONTENT_LIMITS.markWork`,
+  10 million): past it the page is refused as `too-complex`.
+- A structure element with /Alt or /ActualText but no /Pg (on itself or a parent) was ignored.
+  Its MCIDs now count as described on every page.
+- The same word drawn twice a hair apart (fake bold) was a dead end: pdf.js gave both items to
+  one run, the other run was never listed, and the save failed the pdf.js check. Runs drawn
+  over a listed run are now listed under its label and removed with it (or the run is shown as
+  not removable when a copy can't be removed). pdf.js items are given to the smallest run that
+  holds them exactly before the slack is used, and judged against all of the page's runs.
+- Other copies of removed words (a hidden OCR layer 10 pt lower, another page) were not looked
+  for, and the docs said the words were gone. pdf.js now searches every page of the result (up
+  to 2,000) for the removed words in text that was there before, and the editor lists the pages
+  where they can still be read. Copy says "the selected text" is checked.
+- A content stream shared with another page keeps its text there (by design); `inspectText`
+  now reports `sharedWith` and the editor says so. A page whose only text is in embedded
+  graphics says that, not "if it is a scan".
+- The verification and the pdf.js check had no negative tests (a no-op `verifyRemovals` passed
+  everything). Each check now has a test feeding it a doctored result, and `existingText.ts` has
+  unit tests. The fuzzer gained structured content streams (nested marked content past the
+  limits, TJ arrays, inline images with a stray `EI`, deep `q`), and the CI pass runs 150
+  iterations instead of 40.
+
+*End-of-release review fixes (release 2).* The end-of-release review (run with an Opus advisor
+while Fable credits were unavailable) found, and these were fixed with regression tests:
+
+- A page content stream marked `/Subtype /Image` was skipped by the old-copy check, so a copy
+  referenced from `/Info` or an unused XObject survived. Content streams carrying `/Subtype`
+  or `/Type /XObject` are now refused; the old-copy check reads every stream (decoding stops at
+  the longest old content's length); and the page's old `/Contents` objects must be gone from
+  the output unless an unedited page uses them ("also used elsewhere in the file").
+- The fuzzer counted a verification refusal as a pass. In removal cases an `internal` error now
+  fails the run. That exposed two interpreter bugs, both caught by verification before any file
+  was made: text shown after ET without a new BT starts where the last chain ended, and a
+  positioning operator whose operands can't be read (`1e5`, a missing operand) moves nothing.
+  Chains whose end position flows on in either way are now refused. It also exposed `/Info`
+  objects pdf-lib can't parse: the replacement it makes when saving left the old one stranded,
+  so metadata is now set before the sweep. Five seeds of 500 iterations ran clean.
+- The search for other copies matched whole pdf.js items, so a hidden OCR layer split one word
+  per item was missed. It now looks for each removed item's significant words (4+ letters or
+  2+ digits, minus a few very common words) among the earlier-drawn text of each page.
+- pdf-lib keeps the last definition of an object in byte order; pdf.js follows the
+  cross-reference table. `content/versions.ts` reads the table chain (classic tables, and
+  cross-reference streams with PNG predictors, which pdf-lib's own reader mis-decodes) and, when
+  some object is defined twice and the table points elsewhere, every page is refused as
+  `conflicting-versions`. On the downloaded samples (four of which are linearized files with an
+  update) it reports no conflict. A real incremental-update test removes text from the update
+  and checks neither revision's text is left.
+- Copy: the notice says the search covers "the pages' text" and lists hidden application data
+  among what removal does not reach. Deferred: a per-run (instead of per-page) shared-content
+  warning.
 
 ## Alternatives rejected
 
@@ -71,5 +210,8 @@ own ADR update when it lands.
 
 - No new dependencies.
 - The header and home page gain an "Edit" group.
-- A cover box hides on screen and in print only; users who need content gone must wait for
-  release 2's text removal, or use a dedicated redaction tool.
+- A cover box hides on screen and in print only; to take text out of the file, users remove it
+  (release 2), with the limits above.
+- Saving with a removal costs a second parse of the output in the worker and a pdf.js read of
+  the edited pages in the page, plus a pdf.js read of every page (up to 2,000) to look for
+  other copies of the removed words.

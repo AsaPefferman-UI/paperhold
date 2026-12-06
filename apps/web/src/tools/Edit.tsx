@@ -9,7 +9,11 @@ import {
   type EditItem,
   type EditResult,
   type FontFamily,
+  type InspectTextResult,
   type OpError,
+  type PageTextInfo,
+  type TextRun,
+  type TextRunReason,
 } from '@pdf-tools/core';
 import {
   useEffect,
@@ -23,16 +27,34 @@ import {
 import { RunPanel } from '../components/RunPanel.tsx';
 import { SingleFile } from '../components/SingleFile.tsx';
 import { ToolPage } from '../components/ToolPage.tsx';
+import {
+  checkRemoved,
+  labelRuns,
+  removalSet,
+  SEARCH_PAGES,
+  seenText,
+  type LabeledRun,
+  type RemovalCheck,
+  type SeenText,
+} from '../lib/existingText.ts';
 import { isPdf, type PickedFile } from '../lib/files.ts';
 import { urlParam } from '../lib/params.ts';
 import type { PageBox, PageInfo } from '../lib/thumbnails.ts';
 import { setLeaveGuard } from '../router.tsx';
 import { useOperation } from '../lib/useOperation.ts';
 import type { ToolMeta } from '../tools.ts';
+import { pool } from '../worker/pool.ts';
 import './Edit.css';
 
-type Item = EditItem & { id: number };
-type Kind = EditItem['kind'];
+type Removal = Extract<EditItem, { kind: 'removeText' }>;
+type Drawn = Exclude<EditItem, Removal>;
+/** Something drawn on the page. */
+type DrawnItem = Drawn & { id: number };
+/** Text already on the page, marked for removal (one run, or a group removed together). */
+type RemovalItem = Removal & { id: number; label: string; removed: TextRun[] };
+type Item = DrawnItem | RemovalItem;
+type Kind = Drawn['kind'];
+const isDrawn = (it: Item): it is DrawnItem => it.kind !== 'removeText';
 type Patch = Partial<Record<string, unknown>>;
 
 const KINDS: { kind: Kind; label: string }[] = [
@@ -51,6 +73,31 @@ const FAMILIES = {
   mono: '"Courier New", Courier, monospace',
 } as const;
 const labelOf = (k: Kind) => KINDS.find((x) => x.kind === k)!.label;
+
+/** Why a run can't be removed, after “This text can’t be removed: ”. */
+const REASONS: Record<TextRunReason, string> = {
+  'type3-font': 'it is drawn with a picture font (Type 3).',
+  'vertical-text': 'it is vertical text.',
+  'font-encoding': 'its font is encoded in a way Paperhold can’t read yet.',
+  'missing-font': 'its font is missing from the file.',
+  'clipping-text': 'it is used as a clipping shape for other content.',
+  'actual-text':
+    'it carries replacement text for screen readers and search that would be left behind.',
+  'tagged-alt-text':
+    'the document’s accessibility tags describe it, and that description would stay.',
+  'bad-matrix': 'it is placed in a way Paperhold can’t read.',
+  'outside-text-object': 'it is written in a way Paperhold can’t read.',
+  malformed: 'this page’s content is damaged.',
+  'inline-image': 'this page has an embedded picture Paperhold can’t read past.',
+  'too-complex': 'this page is too complex.',
+  'content-filter': 'this page’s content is compressed in a way Paperhold can’t read.',
+  'no-content': 'this page has no content.',
+  'conflicting-versions':
+    'this file has two versions of some of its parts, and PDF readers may not agree on which one is shown.',
+};
+
+/** What a save returns: core's result, and pdf.js's check when text was removed. */
+type SavedResult = EditResult & { check?: RemovalCheck };
 
 const LEAVE_MESSAGE =
   'You have edits that are not saved. If you leave, you will lose your changes. Continue?';
@@ -88,17 +135,20 @@ const round = (v: number) => Math.round(v * 1000) / 1000;
 const MIN = 0.01;
 
 function withoutId(item: Item): EditItem {
-  const copy: Partial<Item> = { ...item };
+  if (item.kind === 'removeText') {
+    return { kind: 'removeText', page: item.page, hash: item.hash, runs: item.runs };
+  }
+  const copy: Partial<DrawnItem> = { ...item };
   delete copy.id;
   return copy as EditItem;
 }
 
+const short = (text: string) => (text.length > 30 ? `${text.slice(0, 30)}…` : text);
+
 /** Short name of an item for lists, buttons and announcements. */
 function describe(item: Item): string {
-  if (item.kind === 'text') {
-    const first = item.text.split('\n')[0]!.trim();
-    return `Text “${first.length > 30 ? `${first.slice(0, 30)}…` : first}”`;
-  }
+  if (item.kind === 'text') return `Text “${short(item.text.split('\n')[0]!.trim())}”`;
+  if (item.kind === 'removeText') return `Removed text “${short(item.label)}”`;
   return labelOf(item.kind);
 }
 
@@ -110,7 +160,7 @@ interface History {
   future: Item[][];
 }
 type Action =
-  | { type: 'add'; item: Item }
+  | { type: 'add'; items: Item[] }
   | { type: 'update'; id: number; patch: Patch; record: boolean }
   | { type: 'remove'; id: number }
   | { type: 'order'; id: number; to: 'front' | 'back' }
@@ -129,7 +179,7 @@ function reducer(h: History, a: Action): History {
   });
   switch (a.type) {
     case 'add':
-      return commit([...h.present, a.item]);
+      return commit([...h.present, ...a.items]);
     case 'update': {
       const present = h.present.map((it) =>
         it.id === a.id ? ({ ...it, ...a.patch } as Item) : it,
@@ -146,16 +196,23 @@ function reducer(h: History, a: Action): History {
     }
     case 'checkpoint':
       return commit(h.present);
-    case 'undo':
-      if (h.past.length === 0) return h;
+    case 'undo': {
+      // A checkpoint with no change after it (a field focused, nothing typed) is not a step.
+      let past = h.past;
+      while (past.length > 0 && past[past.length - 1] === h.present) past = past.slice(0, -1);
+      if (past.length === 0) return { ...h, past };
       return {
-        past: h.past.slice(0, -1),
-        present: h.past[h.past.length - 1]!,
+        past: past.slice(0, -1),
+        present: past[past.length - 1]!,
         future: [h.present, ...h.future],
       };
-    case 'redo':
-      if (h.future.length === 0) return h;
-      return { past: [...h.past, h.present], present: h.future[0]!, future: h.future.slice(1) };
+    }
+    case 'redo': {
+      let future = h.future;
+      while (future.length > 0 && future[0] === h.present) future = future.slice(1);
+      if (future.length === 0) return { ...h, future };
+      return { past: [...h.past, h.present], present: future[0]!, future: future.slice(1) };
+    }
     case 'clear':
       return EMPTY_HISTORY;
   }
@@ -167,13 +224,18 @@ interface Rendered {
   url?: string;
   info?: PageInfo;
   annotations?: PageBox[];
+  seen?: SeenText[];
   error?: OpError;
 }
 
 interface OpenDoc {
   file: File;
   pageCount: number;
-  render: (n: number) => Promise<{ url: string; info: PageInfo; annotations: PageBox[] }>;
+  /** The PDF has a digital signature field: any edit breaks the signature. */
+  signed: boolean;
+  render: (
+    n: number,
+  ) => Promise<{ url: string; info: PageInfo; annotations: PageBox[]; seen: SeenText[] }>;
 }
 
 interface PageView {
@@ -182,6 +244,9 @@ interface PageView {
   info?: PageInfo | undefined;
   /** Form fields, comments and links on the page: a cover does not hide them. */
   annotations: PageBox[];
+  /** What pdf.js reads on the page, to label existing text. */
+  seen: SeenText[] | undefined;
+  signed: boolean;
   error: OpError | null;
 }
 
@@ -206,17 +271,26 @@ function usePage(file: File | null, page: number): PageView {
       const o = await openDocument(await file.arrayBuffer());
       destroy = o.destroy;
       if (cancelled) return void destroy();
+      const fields = (await o.doc.getFieldObjects().catch(() => null)) as Record<
+        string,
+        { type?: string }[]
+      > | null;
+      const signed = Object.values(fields ?? {}).some((list) =>
+        list.some((f) => f?.type === 'signature'),
+      );
       setOpened({
         file,
         doc: {
           file,
           pageCount: o.doc.numPages,
+          signed,
           render: async (n) => {
             const r = await renderThumbnail(o.doc, n + 1, 800);
             if (cancelled) URL.revokeObjectURL(r.url);
             else urls.push(r.url);
             const annotations = await annotationBoxes(o.doc, n + 1).catch(() => []);
-            return { ...r, annotations };
+            const seen = await seenText(o.doc, n + 1).catch(() => []);
+            return { ...r, annotations, seen };
           },
         },
       });
@@ -263,6 +337,8 @@ function usePage(file: File | null, page: number): PageView {
     url: hit?.url,
     info: hit?.info,
     annotations: hit?.annotations ?? [],
+    seen: hit?.seen,
+    signed: doc?.signed ?? false,
     error: current?.error ?? hit?.error ?? null,
   };
 }
@@ -284,7 +360,15 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
   const [announcement, setAnnouncement] = useState('');
   const [imageError, setImageError] = useState('');
   const view = usePage(file?.file ?? null, page);
-  const { state, run, cancel, reset } = useOperation('edit');
+  const { state, runLocal, cancel, reset } = useOperation('edit');
+  /** Showing the text already on the page, to remove or replace it. */
+  const [textMode, setTextMode] = useState(false);
+  const [selectedRun, setSelectedRun] = useState<number | null>(null);
+  const [textInfo, setTextInfo] = useState<{
+    file: File;
+    pages?: PageTextInfo[];
+    error?: OpError;
+  } | null>(null);
   const stage = useRef<HTMLDivElement>(null);
   const imageInput = useRef<HTMLInputElement>(null);
   const nextId = useRef(1);
@@ -298,7 +382,7 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
     mode: 'move' | 'resize';
     startX: number;
     startY: number;
-    origin: Item;
+    origin: DrawnItem;
     moved: boolean;
   } | null>(null);
   const firstPage = useRef(urlParam(tool, 'page'));
@@ -307,6 +391,36 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
   const onPage = items.filter((it) => it.page === page);
   const current = items.find((it) => it.id === selected) ?? null;
   const pageCount = view.pageCount;
+
+  // Core reads where the existing text is and what can be removed, once per file.
+  useEffect(() => {
+    if (!file) return;
+    let cancelled = false;
+    const ctl = new AbortController();
+    (async () => {
+      const bytes = await file.file.arrayBuffer();
+      const out = await pool().run(
+        'inspectText',
+        { file: { name: file.file.name, bytes } },
+        { transfer: [bytes], signal: ctl.signal },
+      );
+      if (!cancelled) {
+        setTextInfo({ file: file.file, pages: (out.data as InspectTextResult).pages });
+      }
+    })().catch((err: unknown) => {
+      if (!cancelled) setTextInfo({ file: file.file, error: toOpError(err) });
+    });
+    return () => {
+      cancelled = true;
+      ctl.abort();
+    };
+  }, [file]);
+  const text = textInfo && textInfo.file === file?.file ? textInfo : null;
+  const pageText = text?.pages?.[page];
+  const labeled: LabeledRun[] = pageText && view.seen ? labelRuns(pageText.runs, view.seen) : [];
+  const removedOnPage = onPage.filter((it): it is RemovalItem => it.kind === 'removeText');
+  const removedIds = new Set(removedOnPage.flatMap((it) => it.runs));
+  const runChoice = labeled.find((l) => l.run.id === selectedRun) ?? null;
 
   // Apply the ?page= link parameter once the page count is known.
   useEffect(() => {
@@ -349,11 +463,16 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
     if (state.status !== 'idle') reset();
   };
 
-  const add = (kind: Kind, image?: { index: number; aspect: number }) => {
+  const add = (
+    kind: Kind,
+    image?: { index: number; aspect: number },
+    over: Patch = {},
+    before: Item[] = [],
+  ) => {
     const id = nextId.current++;
     const base = { id, page };
     const pageAspect = view.info?.aspect ?? 1 / Math.SQRT2;
-    let item: Item;
+    let item: DrawnItem;
     switch (kind) {
       case 'text':
         item = {
@@ -417,10 +536,16 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
         item = { ...base, kind, x: 0.3, y: 0.45, width: 0.4, height: 0.1, color: '#ffffff' };
         break;
     }
-    dispatch({ type: 'add', item });
+    item = { ...item, ...over } as DrawnItem;
+    dispatch({ type: 'add', items: [...before, item] });
     setSelected(id);
+    setSelectedRun(null);
     changed();
-    say(`${describe(item)} added to page ${page + 1}. Use the arrow keys to move it.`);
+    say(
+      before.length > 0
+        ? `${describe(before[0]!)} will be removed, and ${describe(item)} added in its place. Change the text in the settings.`
+        : `${describe(item)} added to page ${page + 1}. Use the arrow keys to move it.`,
+    );
     if (kind === 'text') {
       requestAnimationFrame(() => {
         const box = document.getElementById('edit-text');
@@ -432,6 +557,59 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
     } else {
       focusItem(id);
     }
+  };
+
+  /** Mark a run (with the rest of its group) for removal; with `replace`, add new text there. */
+  const removeRun = (choice: LabeledRun, replace = false) => {
+    if (!pageText) return;
+    const { run } = choice;
+    // Its replacement-text group and any copy drawn over it go too, unless already removed.
+    const set = removalSet(pageText.runs, run);
+    if (set.blocked) return;
+    const runs = set.runs.filter((r) => r === run || !removedIds.has(r.id));
+    const label = [
+      ...new Set(
+        runs.map((r) => labeled.find((l) => l.run.id === r.id)?.label ?? '').filter(Boolean),
+      ),
+    ].join(' ');
+    const removal: RemovalItem = {
+      id: nextId.current++,
+      kind: 'removeText',
+      page,
+      hash: pageText.hash,
+      runs: runs.map((r) => r.id),
+      label,
+      removed: runs,
+    };
+    if (replace) {
+      add(
+        'text',
+        undefined,
+        {
+          x: round(clamp(run.box.x, 0, 0.99)),
+          y: round(clamp(run.box.y, 0, 0.99)),
+          text: label,
+          font: run.family,
+          bold: run.bold,
+          italic: run.italic,
+          size: clamp(
+            Math.round(run.size * 2) / 2,
+            EDIT_LIMITS.minFontSize,
+            EDIT_LIMITS.maxFontSize,
+          ),
+          color: run.color ?? '#000000',
+        },
+        [removal],
+      );
+      return;
+    }
+    dispatch({ type: 'add', items: [removal] });
+    changed();
+    say(
+      runs.length > 1
+        ? `${describe(removal)} and ${runs.length - 1} more pieces of text that go with it will be removed when you save.`
+        : `${describe(removal)} will be removed when you save.`,
+    );
   };
 
   const pickImage = async (f: File | undefined) => {
@@ -478,7 +656,11 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
     dispatch({ type: 'remove', id: item.id });
     setSelected(null);
     changed();
-    say(`${describe(item)} deleted.`);
+    say(
+      item.kind === 'removeText'
+        ? `Text “${short(item.label)}” will stay.`
+        : `${describe(item)} deleted.`,
+    );
     stage.current?.focus();
   };
 
@@ -490,7 +672,7 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
   };
 
   /** Move or resize by a step, in fractions of the page. */
-  const nudge = (item: Item, dx: number, dy: number, resize: boolean) => {
+  const nudge = (item: DrawnItem, dx: number, dy: number, resize: boolean) => {
     if (item.kind === 'line') {
       const patch = resize
         ? { x2: clamp(item.x2 + dx, 0, 1), y2: clamp(item.y2 + dy, 0, 1) }
@@ -528,7 +710,7 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
     }
   };
 
-  const onItemKeyDown = (e: KeyboardEvent<HTMLElement>, item: Item) => {
+  const onItemKeyDown = (e: KeyboardEvent<HTMLElement>, item: DrawnItem) => {
     const step = e.shiftKey ? 0.05 : 0.005;
     const arrows: Record<string, [number, number]> = {
       ArrowLeft: [-step, 0],
@@ -565,7 +747,11 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
   };
 
   // Pointer: drag to move, drag the corner handle to resize.
-  const onPointerDown = (e: PointerEvent<HTMLElement>, item: Item, mode: 'move' | 'resize') => {
+  const onPointerDown = (
+    e: PointerEvent<HTMLElement>,
+    item: DrawnItem,
+    mode: 'move' | 'resize',
+  ) => {
     if (e.button !== 0) return;
     e.stopPropagation();
     e.currentTarget.setPointerCapture(e.pointerId);
@@ -623,7 +809,7 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
   };
 
   const go = () =>
-    run(async () => {
+    runLocal(async (signal, onProgress) => {
       const bytes = await file!.file.arrayBuffer();
       // Send only the images still in use, renumbered.
       const used = [...new Set(items.flatMap((it) => (it.kind === 'image' ? [it.image] : [])))];
@@ -631,27 +817,58 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
       const edits: EditItem[] = items
         .map(withoutId)
         .map((it) => (it.kind === 'image' ? { ...it, image: used.indexOf(it.image) } : it));
-      return {
-        args: { file: { name: file!.file.name, bytes }, images: buffers, edits },
-        transfer: [bytes, ...buffers],
-      };
+      const removed = new Map<number, { removed: TextRun[]; all: TextRun[] }>();
+      for (const it of items) {
+        if (it.kind !== 'removeText') continue;
+        const prior = removed.get(it.page);
+        removed.set(it.page, {
+          removed: [...(prior?.removed ?? []), ...it.removed],
+          all: text?.pages?.[it.page]?.runs ?? it.removed,
+        });
+      }
+      // Kept on this side for the check below (the worker gets its own copy).
+      const original = removed.size > 0 ? await file!.file.arrayBuffer() : null;
+      const out = await pool().run(
+        'edit',
+        { file: { name: file!.file.name, bytes }, images: buffers, edits },
+        { transfer: [bytes, ...buffers], signal, onProgress },
+      );
+      // Core checked its own result; pdf.js, a second reader, must agree the runs' words are gone,
+      // and looks through the whole file for other copies of them.
+      if (!original) return out;
+      const check = await checkRemoved(original, out.files[0]!.bytes, removed);
+      const data: SavedResult = { ...(out.data as EditResult), check };
+      return { ...out, data };
     });
 
   const otherPages = items.length - onPage.length;
+  const saved = state.status === 'done' ? (state.data as SavedResult | undefined) : undefined;
+  const removedAfterSave = (saved?.removed ?? []).reduce((n, r) => n + r.runs, 0);
+  const copiesAfterSave = saved?.check?.remaining ?? [];
   const badText = items.find(
     (it) => it.kind === 'text' && unsupportedCharacters(it.text).length > 0,
   );
-  const covering = (item: Item) =>
+  const covering = (item: DrawnItem) =>
     item.kind === 'cover' && item.page === page && view.annotations.some((a) => overlaps(a, item));
   const coveredAfterSave =
     state.status === 'done' ? ((state.data as EditResult | undefined)?.coveredAnnotations ?? 0) : 0;
+  const runState = (r: TextRun) =>
+    removedIds.has(r.id) ? 'removed' : r.editable === true ? 'removable' : 'fixed';
+  const runStateLabel = (r: TextRun) =>
+    removedIds.has(r.id)
+      ? ', will be removed'
+      : r.editable !== true
+        ? ', can’t be removed'
+        : r.hidden
+          ? ', hidden text layer'
+          : '';
   const ptWidth = view.info?.width ?? 612;
   const ptHeight = view.info?.height ?? 792;
 
   return (
     <ToolPage
       tool={tool}
-      notice="Edits are added on top of the page. A cover box hides page content under it but does not remove it: hidden text can still be selected, copied or found by search. It does not hide form fields, comments or links, which show on top. This is not a redaction tool."
+      notice="Removing text takes the text you select out of the page itself, and the saved file is read back to check it is gone and to look for other copies of the same words in the pages’ text. It does not reach words in pictures (such as scans), embedded graphics, form fields, comments, bookmarks, attachments, the document’s properties or hidden application data, and the file’s fonts may still hold the letter shapes they used. A cover box only hides what is under it: covered text can still be selected, copied or found by search. Neither is a certified redaction tool."
     >
       <section className="sheet edit-wide" aria-labelledby="step-file">
         <h2 id="step-file">1. Choose a PDF</h2>
@@ -659,12 +876,13 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
           accept={tool.accept}
           isAccepted={isPdf}
           label="Choose a PDF or drop it here"
-          hint="Then add text, images and shapes, and place them with the mouse or the keyboard."
+          hint="Then add text, images and shapes, or remove or replace text already on the pages."
           file={file}
           onChange={(f) => {
             setFile(f);
             setPage(0);
             setSelected(null);
+            setSelectedRun(null);
             dispatch({ type: 'clear' });
             setImages([]);
             nextImage.current = 0;
@@ -676,6 +894,12 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
         {view.error && (
           <p className="stamp stamp-error" role="alert">
             {view.error.message}
+          </p>
+        )}
+        {view.signed && (
+          <p className="notice" role="note">
+            This PDF has a digital signature. Any edit, even a small one, makes that signature
+            invalid.
           </p>
         )}
       </section>
@@ -699,6 +923,22 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
                   {label}
                 </button>
               ))}
+              <button
+                type="button"
+                className="button"
+                aria-pressed={textMode}
+                onClick={() => {
+                  setTextMode(!textMode);
+                  setSelectedRun(null);
+                  say(
+                    textMode
+                      ? 'Existing text hidden.'
+                      : 'Existing text shown. Pick a piece of text on the page or in “Text on this page” to remove or replace it.',
+                  );
+                }}
+              >
+                Existing text
+              </button>
               <input
                 ref={imageInput}
                 type="file"
@@ -747,6 +987,7 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
                     onChange={(e) => {
                       setPage(Number(e.target.value));
                       setSelected(null);
+                      setSelectedRun(null);
                     }}
                   >
                     {Array.from({ length: pageCount }, (_, i) => (
@@ -783,7 +1024,17 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
                 ) : (
                   <span className="page-placeholder" />
                 )}
-                {onPage.map((item) => (
+                {removedOnPage.flatMap((it) =>
+                  it.removed.map((r) => (
+                    <span
+                      key={`${it.id}-${r.id}`}
+                      className="edit-removed"
+                      aria-hidden="true"
+                      style={boxStyle(r.box)}
+                    />
+                  )),
+                )}
+                {onPage.filter(isDrawn).map((item) => (
                   <ItemView
                     key={item.id}
                     item={item}
@@ -797,6 +1048,24 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
                     onPointerUp={endDrag}
                   />
                 ))}
+                {textMode &&
+                  labeled.map((l) => (
+                    <button
+                      key={l.run.id}
+                      type="button"
+                      className="edit-run"
+                      data-state={runState(l.run)}
+                      data-selected={l.run.id === selectedRun || undefined}
+                      aria-pressed={l.run.id === selectedRun}
+                      aria-label={`Existing text “${short(l.label)}”${runStateLabel(l.run)}`}
+                      style={boxStyle(l.run.box)}
+                      onPointerDown={(e) => e.stopPropagation()}
+                      onClick={() => {
+                        setSelectedRun(l.run.id);
+                        setSelected(null);
+                      }}
+                    />
+                  ))}
               </div>
             </div>
 
@@ -811,8 +1080,40 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
                   }
                 }}
               >
-                <h3>{current ? describe(current) : 'Settings'}</h3>
-                {current ? (
+                <h3>
+                  {textMode && runChoice
+                    ? `Existing text “${short(runChoice.label)}”`
+                    : current
+                      ? describe(current)
+                      : 'Settings'}
+                </h3>
+                {textMode && runChoice ? (
+                  <RunSettings
+                    choice={runChoice}
+                    removal={removedOnPage.find((it) => it.runs.includes(runChoice.run.id))}
+                    blocked={
+                      pageText ? removalSet(pageText.runs, runChoice.run).blocked : undefined
+                    }
+                    onRemove={(replace) => removeRun(runChoice, replace)}
+                    onKeep={(it) => remove(it)}
+                  />
+                ) : current?.kind === 'removeText' ? (
+                  <div className="edit-fields">
+                    <p className="hint">
+                      This text will be taken out of the page when you save. The area it covered is
+                      shown struck through.
+                    </p>
+                    <div className="cluster edit-actions">
+                      <button
+                        type="button"
+                        className="button button-quiet"
+                        onClick={() => remove(current)}
+                      >
+                        Keep this text
+                      </button>
+                    </div>
+                  </div>
+                ) : current ? (
                   <Properties
                     key={current.id}
                     item={current}
@@ -828,7 +1129,8 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
                   />
                 ) : (
                   <p className="hint">
-                    Add something with the buttons above, or select an item to change it.
+                    Add something with the buttons above, or select an item to change it. To remove
+                    or replace text already on the page, choose “Existing text”.
                   </p>
                 )}
               </div>
@@ -846,7 +1148,8 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
                           aria-pressed={item.id === selected}
                           onClick={() => {
                             setSelected(item.id);
-                            focusItem(item.id);
+                            setSelectedRun(null);
+                            if (isDrawn(item)) focusItem(item.id);
                           }}
                         >
                           {describe(item)}
@@ -854,10 +1157,14 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
                         <button
                           type="button"
                           className="button button-quiet"
-                          aria-label={`Delete ${describe(item)}`}
+                          aria-label={
+                            item.kind === 'removeText'
+                              ? `Keep text “${short(item.label)}”`
+                              : `Delete ${describe(item)}`
+                          }
                           onClick={() => remove(item)}
                         >
-                          Delete
+                          {item.kind === 'removeText' ? 'Keep' : 'Delete'}
                         </button>
                       </li>
                     ))}
@@ -869,6 +1176,59 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
                   </p>
                 )}
               </div>
+              {textMode && (
+                <div className="edit-panel">
+                  <h3 id="edit-text-list">Text on this page</h3>
+                  {pageText && pageText.sharedWith.length > 0 && removedOnPage.length > 0 && (
+                    <p className="notice" role="note">
+                      Some of this page is drawn from content that{' '}
+                      {pageText.sharedWith.length === 1 ? 'page' : 'pages'}{' '}
+                      {pageText.sharedWith.map((i) => i + 1).join(', ')} also{' '}
+                      {pageText.sharedWith.length === 1 ? 'uses' : 'use'}. Text you remove here
+                      stays there if it is part of that shared content.
+                    </p>
+                  )}
+                  {text?.error ? (
+                    <p className="hint hint-error" role="status">
+                      The text on this PDF could not be read: {text.error.message}
+                    </p>
+                  ) : !pageText || !view.seen ? (
+                    <p className="hint" role="status">
+                      Reading the text on this page…
+                    </p>
+                  ) : labeled.length === 0 ? (
+                    <p className="hint">
+                      {pageText.graphics.length > 0
+                        ? 'No text that can be removed was found on this page. Its text may be inside embedded graphics, which Paperhold can’t edit, or part of a picture (such as a scan).'
+                        : 'No text was found on this page. If it is a scan, its words are part of a picture and can’t be removed here.'}
+                    </p>
+                  ) : (
+                    <ul className="edit-items edit-text-list" aria-labelledby="edit-text-list">
+                      {labeled.map((l) => (
+                        <li key={l.run.id} className="cluster">
+                          <button
+                            type="button"
+                            className="edit-item-name"
+                            aria-pressed={l.run.id === selectedRun}
+                            onClick={() => {
+                              setSelectedRun(l.run.id);
+                              setSelected(null);
+                            }}
+                          >
+                            {short(l.label)}
+                            <span className="visually-hidden">{runStateLabel(l.run)}</span>
+                          </button>
+                          {removedIds.has(l.run.id) ? (
+                            <span className="hint">Removing</span>
+                          ) : l.run.editable !== true ? (
+                            <span className="hint">Can’t remove</span>
+                          ) : null}
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              )}
             </div>
           </div>
           <p className="visually-hidden" role="status" aria-live="polite">
@@ -889,7 +1249,7 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
             >
               Save edited PDF
             </button>
-            {items.length === 0 && <p className="hint">Add at least one item first.</p>}
+            {items.length === 0 && <p className="hint">Make at least one change first.</p>}
             {badText && (
               <p className="hint">
                 Change the text on page {badText.page + 1} first: it has characters the standard PDF
@@ -897,6 +1257,29 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
               </p>
             )}
           </RunPanel>
+          {removedAfterSave > 0 && (
+            <p className="notice" role="note">
+              {removedAfterSave === 1
+                ? 'One piece of text was'
+                : `${removedAfterSave} pieces of text were`}{' '}
+              removed. The saved file was read back twice, by Paperhold and by a second PDF reader,
+              to check the selected text is gone from where it was.
+            </p>
+          )}
+          {copiesAfterSave.length > 0 && (
+            <p className="notice" role="alert">
+              The same words can still be read elsewhere in the saved file:{' '}
+              {copiesAfterSave.map((c) => `page ${c.page}`).join(', ')}. They may be a hidden text
+              layer (often added by OCR) or another copy. Remove them there too, or check those
+              pages before you share the file.
+            </p>
+          )}
+          {saved?.check?.truncated && (
+            <p className="notice" role="note">
+              Only the first {SEARCH_PAGES} pages were searched for other copies of the removed
+              words.
+            </p>
+          )}
           {coveredAfterSave > 0 && (
             <p className="notice" role="note">
               {coveredAfterSave === 1
@@ -907,6 +1290,88 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
         </section>
       )}
     </ToolPage>
+  );
+}
+
+/** Position a box given in page fractions. */
+const boxStyle = (b: { x: number; y: number; width: number; height: number }) => ({
+  left: `${b.x * 100}%`,
+  top: `${b.y * 100}%`,
+  width: `${b.width * 100}%`,
+  height: `${b.height * 100}%`,
+});
+
+// ---------- Text already on the page ----------
+
+function RunSettings({
+  choice,
+  removal,
+  blocked,
+  onRemove,
+  onKeep,
+}: {
+  choice: LabeledRun;
+  removal: RemovalItem | undefined;
+  /** A run that would have to go with this one but can't be removed. */
+  blocked: TextRun | undefined;
+  onRemove: (replace: boolean) => void;
+  onKeep: (item: RemovalItem) => void;
+}) {
+  const { run } = choice;
+  if (removal) {
+    return (
+      <div className="edit-fields">
+        <p className="hint">This text will be taken out of the page when you save.</p>
+        <div className="cluster edit-actions">
+          <button type="button" className="button button-quiet" onClick={() => onKeep(removal)}>
+            Keep this text
+          </button>
+        </div>
+      </div>
+    );
+  }
+  if (run.editable !== true) {
+    return <p className="hint">This text can’t be removed: {REASONS[run.editable]}</p>;
+  }
+  if (blocked && blocked.editable !== true) {
+    return (
+      <p className="hint">
+        This text can’t be removed: it is drawn more than once, or shares replacement text, with
+        other text that can’t be removed, because {REASONS[blocked.editable]}
+      </p>
+    );
+  }
+  // A replacement is drawn level, so offer it for level text only.
+  const level = run.replaceable && Math.abs(run.angle) < 0.5;
+  return (
+    <div className="edit-fields">
+      {run.hidden && (
+        <p className="hint">
+          This is a hidden text layer (often added by OCR so a scan can be searched). Removing it
+          stops the words being found or copied; the picture of the words stays on the page.
+        </p>
+      )}
+      {run.group !== null && (
+        <p className="hint">
+          This text shares replacement text with other text nearby, so they are removed together.
+        </p>
+      )}
+      <div className="cluster edit-actions">
+        <button type="button" className="button" onClick={() => onRemove(false)}>
+          Remove
+        </button>
+        {level && (
+          <button type="button" className="button" onClick={() => onRemove(true)}>
+            Replace
+          </button>
+        )}
+      </div>
+      {level && (
+        <p className="hint">
+          Replace removes this text and adds new text in its place, in the closest standard font.
+        </p>
+      )}
+    </div>
   );
 }
 
@@ -923,7 +1388,7 @@ function ItemView({
   onPointerMove,
   onPointerUp,
 }: {
-  item: Item;
+  item: DrawnItem;
   image: string | undefined;
   /** Page size as displayed, in points. */
   pagePt: { width: number; height: number };
@@ -1043,7 +1508,7 @@ function Properties({
   onDelete,
   onOrder,
 }: {
-  item: Item;
+  item: DrawnItem;
   covering: boolean;
   onChange: (patch: Patch, record: boolean) => void;
   onCheckpoint: () => void;

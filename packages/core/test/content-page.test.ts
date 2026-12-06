@@ -221,9 +221,9 @@ describe('pageResources', () => {
     expect(res.mcidAltText!(0)).toBe(false);
   });
 
-  it('treats every MCID as described when the structure tree is unreadable', async () => {
+  it('marks MCIDs under a described element, through MCRs and bare numbers, skipping OBJR', async () => {
     const { ctx, page, doc } = await docWithPage();
-    // /K points at a number that is not an integer-like MCID holder: walking is still safe.
+    // An element with /ActualText whose kids are an MCR (MCID 3) and a bare MCID (7).
     const kids = ctx.obj([ctx.obj({ Type: 'MCR', MCID: 3, Pg: page.ref }), 7]);
     const elem = ctx.obj({ Type: 'StructElem', S: 'P', K: kids, Pg: page.ref }) as PDFDict;
     elem.set(PDFName.of('ActualText'), PDFString.of('x'));

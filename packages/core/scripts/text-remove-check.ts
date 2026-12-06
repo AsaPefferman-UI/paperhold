@@ -1,8 +1,9 @@
 // Edit PDF release 2 acceptance: on real files, removing one text run changes nothing on the
-// page outside that run's box. For every page of every PDF in a folder (up to MAX_PAGES), a
-// seeded random removable run is removed through the edit op (which verifies its own result),
-// (up to RUNS_PER_PAGE each, one per save), and the page is rendered before and after with pdf.js: every changed pixel must lie inside
-// the run's box plus a small margin. Prints counts per file only, never the text.
+// page outside that run's box. On each of the first MAX_PAGES pages of every PDF in a folder, up
+// to RUNS_PER_PAGE seeded random removable runs are removed, one per save, through the edit op
+// (which verifies its own result). The page is rendered before and after with pdf.js: every
+// changed pixel must lie inside the run's box plus a small margin. Prints counts per file only,
+// never the text.
 // Usage: node packages/core/scripts/text-remove-check.ts <folder>
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';

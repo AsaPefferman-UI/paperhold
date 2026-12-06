@@ -77,9 +77,10 @@ run in CI.
   pages. Cover boxes hide page content but do not remove it, and do not hide form fields, comments or
   links, so they are not redaction.
 - Edit PDF (release 2): removes or replaces text already on a page, verified twice (core and
-  pdf.js) before download. Coverage was measured on locally made PDFs only (Chromium, Word via
-  Acrobat, Microsoft Print to PDF, jsPDF, pdf-lib); LibreOffice, LaTeX, design tools and OCR
-  output are not yet measured (ADR 0008, "Coverage gate: partial").
+  pdf.js) before download. Coverage measured on Chromium, Word (Acrobat), Microsoft Print to
+  PDF, pdfTeX (arXiv), Adobe Designer (IRS forms) and pdf-lib files: 96–100% of characters per
+  file. LibreOffice, XeTeX/LuaTeX, design tools and OCR output are not yet measured (ADR 0008,
+  "Coverage gate: partial").
 
 ## Open questions for the owner
 

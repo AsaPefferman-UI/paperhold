@@ -114,7 +114,11 @@ export async function removeRuns(
 function children(obj: PDFObject): PDFObject[] {
   if (obj instanceof PDFDict) return [...obj.values()];
   if (obj instanceof PDFArray) return obj.asArray();
-  if (obj instanceof PDFStream) return [...obj.dict.values()];
+  if (obj instanceof PDFStream) {
+    // Not /Length: pdf-lib writes every stream's length as a direct number when it saves, so an
+    // indirect length object would be left over, unreachable, in the output.
+    return [...obj.dict.entries()].filter(([k]) => k !== PDFName.of('Length')).map(([, v]) => v);
+  }
   return [];
 }
 

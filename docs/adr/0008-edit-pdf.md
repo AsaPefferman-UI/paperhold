@@ -103,18 +103,41 @@ comments and other annotations, bookmarks, attachments, document metadata, and g
 in embedded fonts. It is not a certified redaction tool.
 
 *Coverage gate: partial.* The planned spike measured how much of the text pdf.js extracts falls
-in a removable chain (`packages/core/scripts/text-coverage.ts`), on PDFs made locally from
-Chromium print (6 files: article, invoice, resume, code, styled, plain), Word via Acrobat
-PDFMaker (a government form), Microsoft Print to PDF (plain and rotated), jsPDF (image-only) and
-pdf-lib: 1,040 text items, 99.6% of items and 99.8% of characters covered, boxes tight on every
-covered item. The gaps were Chromium ligature `/ActualText` spans (now removable as groups) and
-SVG text drawn in a Form XObject. A render-diff acceptance check
-(`packages/core/scripts/text-remove-check.ts`: remove a random chain, render before and after,
-every changed pixel must lie in that chain's box plus 3 px) passed 90 of 90 removals on the same
-files. LibreOffice, LaTeX (pdfTeX/XeTeX), InDesign/Illustrator and OCR tools were not measured:
-no such files were available without downloading samples, which needs the maintainer's approval.
-The gate is therefore partial; those producers should be added before the feature is advertised
-as broadly as the additive tools.
+in a removable chain (`packages/core/scripts/text-coverage.ts`), and a render-diff acceptance
+check (`packages/core/scripts/text-remove-check.ts`) removed up to five random chains per page
+(first 10 pages), one per save, and required every changed pixel to lie in the removed chain's
+box plus 3 px. Files were kept outside the repo and never uploaded.
+
+| Producer | Files | Text items | Covered (chars) | Not covered | Render diff |
+| --- | --- | --- | --- | --- | --- |
+| Chromium print (made locally) | 6 | 205 | 98.1–100% per file | SVG text in a Form XObject | 30/30 |
+| Word via Acrobat PDFMaker 15 (made locally) | 1 | 641 | 100% | - | 20/20 |
+| Microsoft Print to PDF (made locally) | 2 | 182 | 100% | - | 20/20 |
+| pdf-lib (made locally), jsPDF image-only | 2 | 12 | 100% | - (the jsPDF file has no text) | 10/10 |
+| pdfTeX (arXiv 1706.03762, 1512.03385, 1810.04805) | 3 | 7,615 | 96.3–98.2% | figures drawn as Form XObjects | 149/150 |
+| Adobe LiveCycle Designer 6.5 (IRS W-9, W-4, 1040) | 3 | 3,983 | 100% | - | 65/65 |
+| Word via Acrobat PDFMaker 17 and 9 (NIST SP 800-63-3, W3C WAI table example) | 2 | 3,085 | 96.4–100% | `tagged-alt-text` (structure-tree `/Alt`) | 55/55 |
+
+Downloaded samples (public, each under 5 MB): `1706.03762.pdf` (https://arxiv.org/pdf/1706.03762,
+2.2 MB), `1512.03385.pdf` (https://arxiv.org/pdf/1512.03385, 0.8 MB), `1810.04805.pdf`
+(https://arxiv.org/pdf/1810.04805, 0.8 MB), `fw9.pdf` (https://www.irs.gov/pub/irs-pdf/fw9.pdf,
+141 KB), `fw4.pdf` (https://www.irs.gov/pub/irs-pdf/fw4.pdf, 209 KB), `f1040.pdf`
+(https://www.irs.gov/pub/irs-pdf/f1040.pdf, 280 KB), `NIST.SP.800-63-3.pdf`
+(https://nvlpubs.nist.gov/nistpubs/SpecialPublications/NIST.SP.800-63-3.pdf, 1.6 MB), `table.pdf`
+(https://www.w3.org/WAI/WCAG21/working-examples/pdf-table/table.pdf, 67 KB).
+
+Findings acted on: the BERT paper's streams had indirect `/Length` objects, which pdf-lib leaves
+behind unreachable when it rewrites lengths as direct numbers, so the op's own check refused
+every save (no file was made). The sweep now ignores a stream's `/Length` reference, deleting
+those objects; a hand-written regression test covers it. Known limit: the one render-diff miss
+was 6.5 pt symbols in a TeX math font whose ink reaches 1–4 px below the font's declared
+descent. The changed pixels were the removed glyph's own, just outside its reported box (core
+had verified every surviving chain unchanged), so only the on-screen outline is slightly short
+for such glyphs.
+
+Still not measured: LibreOffice, XeTeX/LuaTeX, InDesign/Illustrator and OCR tools (the planned
+LibreOffice and OCR samples were not found at stable public URLs). The gate stays partial until
+those are added.
 
 ## Alternatives rejected
 

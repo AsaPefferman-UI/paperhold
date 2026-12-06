@@ -6,7 +6,7 @@
 //
 // Fonts, marked-content properties and XObjects come in through callbacks, so this module has
 // no PDF library and can be tested on hand-written streams.
-import { type Token, Tokenizer } from './tokenizer.ts';
+import { latin1, type Token, Tokenizer } from './tokenizer.ts';
 
 export type Matrix = [number, number, number, number, number, number];
 export const IDENTITY: Matrix = [1, 0, 0, 1, 0, 0];
@@ -135,6 +135,8 @@ export const CONTENT_LIMITS = {
   nesting: 64,
   saveDepth: 256,
   runsPerPage: 20_000,
+  /** Marked-content entries applied to chains (one per entry each time a chain is re-marked). */
+  markWork: 10_000_000,
 } as const;
 
 type Operand = number | string | Uint8Array | boolean | null | Operand[] | Map<string, Operand>;
@@ -209,12 +211,17 @@ export function interpret(content: Uint8Array, res: Resources): Interpretation {
   /** Marked-content stack. */
   interface Marked {
     kind: 'plain' | 'inline-alt' | 'resource-alt';
-    mcid: number | null;
+    /** The structure tree describes this entry's MCID with /Alt or /ActualText. */
+    tagged: boolean;
     span: Span | null;
   }
   const marked: Marked[] = [];
   const spans: Span[] = [];
   let chain: Run | null = null;
+  /** Bumped whenever the marked-content stack changes, so a chain is marked once per state. */
+  let markedVersion = 0;
+  let chainVersion = -1;
+  let markWork = 0;
 
   // Operands of the operator being read, and where the first one starts.
   const stack: Value[] = [];
@@ -224,6 +231,7 @@ export function interpret(content: Uint8Array, res: Resources): Interpretation {
   let tokens = 0;
 
   const endChain = () => {
+    chainVersion = -1;
     if (chain && chain.glyphs > 0) {
       if (runs.length >= CONTENT_LIMITS.runsPerPage) pageRefuse = 'too-complex';
       else runs.push(chain);
@@ -236,12 +244,24 @@ export function interpret(content: Uint8Array, res: Resources): Interpretation {
     if (chain) chain.refuse ??= reason;
   };
 
-  /** Apply the marked content around a show operator to the current chain. */
+  /**
+   * Apply the marked content around a show operator to the current chain. Only when the stack
+   * changed since the chain was last marked, so a long chain inside deep marked content costs
+   * one pass, not one per operator. A chain is the last one added to any span it is already in
+   * (chains come in order), so checking a span's last entry is enough.
+   */
   const markChain = (c: Run) => {
+    if (chainVersion === markedVersion) return;
+    chainVersion = markedVersion;
+    markWork += marked.length;
+    if (markWork > CONTENT_LIMITS.markWork) {
+      pageRefuse = 'too-complex';
+      return;
+    }
     for (const m of marked) {
       if (m.kind === 'resource-alt') c.refuse ??= 'actual-text';
-      if (m.mcid !== null && res.mcidAltText?.(m.mcid)) c.refuse ??= 'tagged-alt-text';
-      if (m.span && !m.span.runs.includes(c.id)) {
+      if (m.tagged) c.refuse ??= 'tagged-alt-text';
+      if (m.span && m.span.runs[m.span.runs.length - 1] !== c.id) {
         m.span.runs.push(c.id);
         c.spans.push(m.span.id);
       }
@@ -359,11 +379,7 @@ export function interpret(content: Uint8Array, res: Resources): Interpretation {
     tm = multiply([1, 0, 0, 1, adv, 0], tm);
   };
 
-  const src = (from: number, to: number) => {
-    let s = '';
-    for (let i = from; i < to; i++) s += String.fromCharCode(content[i]!);
-    return s;
-  };
+  const src = (from: number, to: number) => latin1(content, from, to);
   // Byte ranges of the operands currently on the stack, for ".
   const operandRanges: [number, number][] = [];
 
@@ -625,32 +641,37 @@ export function interpret(content: Uint8Array, res: Resources): Interpretation {
         break;
       }
       case 'BMC':
+        markedVersion++;
         if (marked.length >= CONTENT_LIMITS.nesting) pageRefuse = 'too-complex';
-        else marked.push({ kind: 'plain', mcid: null, span: null });
+        else marked.push({ kind: 'plain', tagged: false, span: null });
         break;
       case 'BDC': {
         if (marked.length >= CONTENT_LIMITS.nesting) {
           pageRefuse = 'too-complex';
           break;
         }
+        markedVersion++;
         const props = stack[stack.length - 1];
-        const entry: Marked = { kind: 'plain', mcid: null, span: null };
+        const entry: Marked = { kind: 'plain', tagged: false, span: null };
+        let mcid: number | null = null;
         if (props instanceof Map) {
           const id = props.get('MCID');
-          if (typeof id === 'number' && Number.isInteger(id)) entry.mcid = id;
+          if (typeof id === 'number' && Number.isInteger(id)) mcid = id;
           if (props.has('ActualText') || props.has('Alt')) {
             entry.kind = 'inline-alt';
             entry.span = { id: spans.length, cuts: [{ start, end, keep: '' }], runs: [] };
             spans.push(entry.span);
           }
         } else if (props instanceof Name) {
-          entry.mcid = res.propertiesMcid?.(props.value) ?? null;
+          mcid = res.propertiesMcid?.(props.value) ?? null;
           if (res.propertiesReplaceText(props.value)) entry.kind = 'resource-alt';
         }
+        entry.tagged = mcid !== null && !!res.mcidAltText?.(mcid);
         marked.push(entry);
         break;
       }
       case 'EMC': {
+        markedVersion++;
         const m = marked.pop();
         m?.span?.cuts.push({ start, end, keep: '' });
         break;

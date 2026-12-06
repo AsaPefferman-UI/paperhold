@@ -30,8 +30,11 @@ import { ToolPage } from '../components/ToolPage.tsx';
 import {
   checkRemoved,
   labelRuns,
+  removalSet,
+  SEARCH_PAGES,
   seenText,
   type LabeledRun,
+  type RemovalCheck,
   type SeenText,
 } from '../lib/existingText.ts';
 import { isPdf, type PickedFile } from '../lib/files.ts';
@@ -90,6 +93,9 @@ const REASONS: Record<TextRunReason, string> = {
   'content-filter': 'this page’s content is compressed in a way Paperhold can’t read.',
   'no-content': 'this page has no content.',
 };
+
+/** What a save returns: core's result, and pdf.js's check when text was removed. */
+type SavedResult = EditResult & { check?: RemovalCheck };
 
 const LEAVE_MESSAGE =
   'You have edits that are not saved. If you leave, you will lose your changes. Continue?';
@@ -555,11 +561,15 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
   const removeRun = (choice: LabeledRun, replace = false) => {
     if (!pageText) return;
     const { run } = choice;
-    const runs = run.group === null ? [run] : pageText.runs.filter((r) => r.group === run.group);
-    const label = runs
-      .map((r) => labeled.find((l) => l.run.id === r.id)?.label ?? '')
-      .filter(Boolean)
-      .join(' ');
+    // Its replacement-text group and any copy drawn over it go too, unless already removed.
+    const set = removalSet(pageText.runs, run);
+    if (set.blocked) return;
+    const runs = set.runs.filter((r) => r === run || !removedIds.has(r.id));
+    const label = [
+      ...new Set(
+        runs.map((r) => labeled.find((l) => l.run.id === r.id)?.label ?? '').filter(Boolean),
+      ),
+    ].join(' ');
     const removal: RemovalItem = {
       id: nextId.current++,
       kind: 'removeText',
@@ -805,10 +815,14 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
       const edits: EditItem[] = items
         .map(withoutId)
         .map((it) => (it.kind === 'image' ? { ...it, image: used.indexOf(it.image) } : it));
-      const removed = new Map<number, TextRun[]>();
+      const removed = new Map<number, { removed: TextRun[]; all: TextRun[] }>();
       for (const it of items) {
-        if (it.kind === 'removeText')
-          removed.set(it.page, [...(removed.get(it.page) ?? []), ...it.removed]);
+        if (it.kind !== 'removeText') continue;
+        const prior = removed.get(it.page);
+        removed.set(it.page, {
+          removed: [...(prior?.removed ?? []), ...it.removed],
+          all: text?.pages?.[it.page]?.runs ?? it.removed,
+        });
       }
       // Kept on this side for the check below (the worker gets its own copy).
       const original = removed.size > 0 ? await file!.file.arrayBuffer() : null;
@@ -817,16 +831,18 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
         { file: { name: file!.file.name, bytes }, images: buffers, edits },
         { transfer: [bytes, ...buffers], signal, onProgress },
       );
-      // Core checked its own result; pdf.js, a second reader, must agree the words are gone.
-      if (original) await checkRemoved(original, out.files[0]!.bytes, removed);
-      return out;
+      // Core checked its own result; pdf.js, a second reader, must agree the runs' words are gone,
+      // and looks through the whole file for other copies of them.
+      if (!original) return out;
+      const check = await checkRemoved(original, out.files[0]!.bytes, removed);
+      const data: SavedResult = { ...(out.data as EditResult), check };
+      return { ...out, data };
     });
 
   const otherPages = items.length - onPage.length;
-  const removedAfterSave =
-    state.status === 'done'
-      ? ((state.data as EditResult | undefined)?.removed ?? []).reduce((n, r) => n + r.runs, 0)
-      : 0;
+  const saved = state.status === 'done' ? (state.data as SavedResult | undefined) : undefined;
+  const removedAfterSave = (saved?.removed ?? []).reduce((n, r) => n + r.runs, 0);
+  const copiesAfterSave = saved?.check?.remaining ?? [];
   const badText = items.find(
     (it) => it.kind === 'text' && unsupportedCharacters(it.text).length > 0,
   );
@@ -850,7 +866,7 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
   return (
     <ToolPage
       tool={tool}
-      notice="Removing text takes those words out of the page itself, and the saved file is read back to check they are gone. It does not reach words in pictures (such as scans), embedded graphics, form fields, comments, bookmarks, attachments or the document’s properties, and the file’s fonts may still hold the letter shapes they used. A cover box only hides what is under it: covered text can still be selected, copied or found by search. Neither is a certified redaction tool."
+      notice="Removing text takes the text you select out of the page itself, and the saved file is read back to check it is gone and to look for other copies of the same words. It does not reach words in pictures (such as scans), embedded graphics, form fields, comments, bookmarks, attachments or the document’s properties, and the file’s fonts may still hold the letter shapes they used. A cover box only hides what is under it: covered text can still be selected, copied or found by search. Neither is a certified redaction tool."
     >
       <section className="sheet edit-wide" aria-labelledby="step-file">
         <h2 id="step-file">1. Choose a PDF</h2>
@@ -1073,6 +1089,9 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
                   <RunSettings
                     choice={runChoice}
                     removal={removedOnPage.find((it) => it.runs.includes(runChoice.run.id))}
+                    blocked={
+                      pageText ? removalSet(pageText.runs, runChoice.run).blocked : undefined
+                    }
                     onRemove={(replace) => removeRun(runChoice, replace)}
                     onKeep={(it) => remove(it)}
                   />
@@ -1158,6 +1177,15 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
               {textMode && (
                 <div className="edit-panel">
                   <h3 id="edit-text-list">Text on this page</h3>
+                  {pageText && pageText.sharedWith.length > 0 && removedOnPage.length > 0 && (
+                    <p className="notice" role="note">
+                      Some of this page is drawn from content that{' '}
+                      {pageText.sharedWith.length === 1 ? 'page' : 'pages'}{' '}
+                      {pageText.sharedWith.map((i) => i + 1).join(', ')} also{' '}
+                      {pageText.sharedWith.length === 1 ? 'uses' : 'use'}. Text you remove here
+                      stays there if it is part of that shared content.
+                    </p>
+                  )}
                   {text?.error ? (
                     <p className="hint hint-error" role="status">
                       The text on this PDF could not be read: {text.error.message}
@@ -1168,8 +1196,9 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
                     </p>
                   ) : labeled.length === 0 ? (
                     <p className="hint">
-                      No text was found on this page. If it is a scan, its words are part of a
-                      picture and can’t be removed here.
+                      {pageText.graphics.length > 0
+                        ? 'No text that can be removed was found on this page. Its text may be inside embedded graphics, which Paperhold can’t edit, or part of a picture (such as a scan).'
+                        : 'No text was found on this page. If it is a scan, its words are part of a picture and can’t be removed here.'}
                     </p>
                   ) : (
                     <ul className="edit-items edit-text-list" aria-labelledby="edit-text-list">
@@ -1232,7 +1261,23 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
                 ? 'One piece of text was'
                 : `${removedAfterSave} pieces of text were`}{' '}
               removed. The saved file was read back twice, by Paperhold and by a second PDF reader,
-              to check the words are gone from the pages.
+              to check the selected text is gone from where it was.
+            </p>
+          )}
+          {copiesAfterSave.length > 0 && (
+            <p className="notice" role="alert">
+              The same words can still be read elsewhere in the saved file:{' '}
+              {copiesAfterSave
+                .map((c) => `page ${c.page}${c.count > 1 ? ` (${c.count} places)` : ''}`)
+                .join(', ')}
+              . They may be a hidden text layer (often added by OCR) or another copy. Remove them
+              there too, or check those pages before you share the file.
+            </p>
+          )}
+          {saved?.check?.truncated && (
+            <p className="notice" role="note">
+              Only the first {SEARCH_PAGES} pages were searched for other copies of the removed
+              words.
             </p>
           )}
           {coveredAfterSave > 0 && (
@@ -1261,11 +1306,14 @@ const boxStyle = (b: { x: number; y: number; width: number; height: number }) =>
 function RunSettings({
   choice,
   removal,
+  blocked,
   onRemove,
   onKeep,
 }: {
   choice: LabeledRun;
   removal: RemovalItem | undefined;
+  /** A run that would have to go with this one but can't be removed. */
+  blocked: TextRun | undefined;
   onRemove: (replace: boolean) => void;
   onKeep: (item: RemovalItem) => void;
 }) {
@@ -1284,6 +1332,14 @@ function RunSettings({
   }
   if (run.editable !== true) {
     return <p className="hint">This text can’t be removed: {REASONS[run.editable]}</p>;
+  }
+  if (blocked && blocked.editable !== true) {
+    return (
+      <p className="hint">
+        This text can’t be removed: it is drawn more than once, or shares replacement text, with
+        other text that can’t be removed, because {REASONS[blocked.editable]}
+      </p>
+    );
   }
   // A replacement is drawn level, so offer it for level text only.
   const level = run.replaceable && Math.abs(run.angle) < 0.5;

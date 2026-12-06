@@ -1,7 +1,7 @@
 // inspectText: list the text on pages that Edit PDF can remove, with where it is. Core is the
 // only authority on what can be removed; the editor labels runs from pdf.js and only offers a
 // run that pdf.js also sees there.
-import type { PDFPage } from 'pdf-lib';
+import { PDFArray, PDFName, type PDFPage, PDFRef } from 'pdf-lib';
 import { apply, type Run } from '../content/interpreter.ts';
 import { type PageReason, readPageText, sha256 } from '../content/page.ts';
 import { PdfToolsError } from '../errors.ts';
@@ -60,6 +60,11 @@ export interface PageTextInfo {
   runs: TextRun[];
   /** Areas drawn by embedded graphics (form XObjects), whose text can't be edited. */
   graphics: FractionBox[];
+  /**
+   * Other pages (0-based) that draw some of the same content streams. Removing text writes a
+   * new stream for this page only, so the text stays on those pages.
+   */
+  sharedWith: number[];
 }
 
 export interface InspectTextResult {
@@ -119,9 +124,40 @@ export function describeRun(page: PDFPage, run: Run, pageRefuse: TextRunReason |
 }
 
 /** Inspect one page of a loaded document. */
+/** The page's /Contents references: the entry itself and, for an array, its elements. */
+function contentRefs(page: PDFPage): string[] {
+  const contents = page.node.get(PDFName.of('Contents'));
+  const out: string[] = [];
+  if (contents instanceof PDFRef) out.push(String(contents));
+  const top = contents instanceof PDFRef ? page.doc.context.lookup(contents) : contents;
+  if (top instanceof PDFArray) {
+    for (const e of top.asArray()) if (e instanceof PDFRef) out.push(String(e));
+  }
+  return out;
+}
+
+/** For each page, the other pages that share any of its content streams. */
+function sharing(pages: PDFPage[]): number[][] {
+  const users = new Map<string, number[]>();
+  const refs = pages.map(contentRefs);
+  refs.forEach((list, i) => {
+    for (const r of new Set(list)) {
+      const u = users.get(r);
+      if (u) u.push(i);
+      else users.set(r, [i]);
+    }
+  });
+  return refs.map((list, i) => {
+    const others = new Set<number>();
+    for (const r of list) for (const j of users.get(r) ?? []) if (j !== i) others.add(j);
+    return [...others].sort((a, b) => a - b);
+  });
+}
+
 export async function inspectPage(
   page: PDFPage,
   index: number,
+  sharedWith: number[] = [],
 ): Promise<PageTextInfo & { content: Uint8Array | null }> {
   const text = readPageText(page);
   const refuse = text.refuse ?? text.interpretation.refuse;
@@ -135,6 +171,7 @@ export async function inspectPage(
     refuse,
     runs,
     graphics,
+    sharedWith,
     content: text.content,
   };
 }
@@ -147,19 +184,20 @@ export async function inspectText(args: InspectTextArgs, ctx: OpContext): Promis
     if (!Array.isArray(wanted) || wanted.length > INSPECT_LIMITS.pages) {
       throw new PdfToolsError('invalid_input', 'Choose the pages to inspect.');
     }
+    const shared = sharing(all);
     const pages: PageTextInfo[] = [];
     let total = 0;
     for (const [i, p] of (wanted as unknown[]).entries()) {
       if (typeof p !== 'number' || !Number.isInteger(p) || !all[p]) {
         throw new PdfToolsError('invalid_input', 'A page that does not exist was asked for.');
       }
-      const info = await inspectPage(all[p], p);
+      const info = await inspectPage(all[p], p, shared[p]);
       total += info.runs.length;
       if (total > INSPECT_LIMITS.runsPerFile) {
         throw new PdfToolsError('too_large', 'This PDF has too much text to edit at once.');
       }
-      const { index, hash, refuse, runs, graphics } = info;
-      pages.push({ index, hash, refuse, runs, graphics });
+      const { index, hash, refuse, runs, graphics, sharedWith } = info;
+      pages.push({ index, hash, refuse, runs, graphics, sharedWith });
       ctx.progress((i + 1) / wanted.length);
     }
     const data: InspectTextResult = { pages };

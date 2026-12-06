@@ -1,7 +1,8 @@
 // Text already on a page, for Edit PDF. Core (inspectText) decides what can be removed and
 // where it is; pdf.js supplies what the words say, so the editor only offers a run that pdf.js
 // also sees there. After a save, pdf.js reads the result again: the words that were on the
-// removed runs must be gone (a second engine checking core's own check).
+// removed runs must be gone (a second engine checking core's own check), and the whole file is
+// searched for other copies of the same words (a hidden OCR layer, say), which are reported.
 import { PdfToolsError, type FractionBox, type TextRun } from '@pdf-tools/core';
 import type { PDFDocumentProxy } from 'pdfjs-dist';
 
@@ -50,49 +51,169 @@ export async function seenText(doc: PDFDocumentProxy, pageNumber: number): Promi
 /** Slack around a run's box when matching pdf.js items, as a page fraction. */
 const TOLERANCE = 0.004;
 
-export const contains = (b: FractionBox, x: number, y: number) =>
-  x >= b.x - TOLERANCE &&
-  x <= b.x + b.width + TOLERANCE &&
-  y >= b.y - TOLERANCE &&
-  y <= b.y + b.height + TOLERANCE;
+export const contains = (b: FractionBox, x: number, y: number, slack = TOLERANCE) =>
+  x >= b.x - slack && x <= b.x + b.width + slack && y >= b.y - slack && y <= b.y + b.height + slack;
 
-/** The run (smallest box first) each item falls in, or -1. */
+/**
+ * The run each item falls in, or -1: the smallest box that holds it exactly, else the smallest
+ * that holds it with a little slack (a copy drawn just below must not be taken by the line
+ * above).
+ */
 function owners(runs: TextRun[], items: SeenText[]): number[] {
   const order = runs
     .map((r, i) => [i, r.box.width * r.box.height] as const)
     .sort((p, q) => p[1] - q[1])
     .map(([i]) => i);
-  return items.map((it) => order.find((i) => contains(runs[i]!.box, it.x, it.y)) ?? -1);
+  const index = rowIndex(order.map((i) => runs[i]!.box));
+  return items.map((it) => {
+    // Candidates come back in the order given: smallest box first.
+    const near = index.near(it.y, it.y).map((k) => order[k]!);
+    return (
+      near.find((i) => contains(runs[i]!.box, it.x, it.y, 0)) ??
+      near.find((i) => contains(runs[i]!.box, it.x, it.y)) ??
+      -1
+    );
+  });
 }
 
-/** Label the runs with what pdf.js reads in them; runs pdf.js sees nothing in are left out. */
-export function labelRuns(runs: TextRun[], items: SeenText[]): LabeledRun[] {
-  const parts = runs.map(() => [] as string[]);
-  owners(runs, items).forEach((owner, i) => {
-    if (owner >= 0) parts[owner]!.push(items[i]!.str);
+/** Height of a row in the index below, as a page fraction. */
+const ROW = 0.01;
+
+/**
+ * Boxes bucketed by the rows of the page they cross (with the matching slack), so finding the
+ * boxes near a point or box doesn't scan the whole page. Very tall boxes are always checked.
+ */
+function rowIndex(boxes: FractionBox[]) {
+  const rows = new Map<number, number[]>();
+  const tall: number[] = [];
+  const span = (y1: number, y2: number) =>
+    [Math.floor((y1 - TOLERANCE) / ROW), Math.floor((y2 + TOLERANCE) / ROW)] as const;
+  boxes.forEach((b, k) => {
+    const [r1, r2] = span(b.y, b.y + b.height);
+    if (!(r2 - r1 <= 50)) {
+      tall.push(k);
+      return;
+    }
+    for (let r = r1; r <= r2; r++) {
+      const list = rows.get(r);
+      if (list) list.push(k);
+      else rows.set(r, [k]);
+    }
   });
+  return {
+    /** Indexes of boxes that may come within the slack of [y1, y2], ascending. */
+    near(y1: number, y2: number): number[] {
+      const found = new Set(tall);
+      const [r1, r2] = span(y1, y2);
+      for (let r = r1; r <= Math.min(r2, r1 + 200); r++) {
+        for (const k of rows.get(r) ?? []) found.add(k);
+      }
+      return [...found].sort((a, b) => a - b);
+    },
+  };
+}
+
+/** How much of the smaller of two boxes they share, 0 to 1. */
+export function overlapShare(a: FractionBox, b: FractionBox): number {
+  const w = Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x);
+  const h = Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y);
+  if (w <= 0 || h <= 0) return 0;
+  const smaller = Math.min(a.width * a.height, b.width * b.height);
+  return smaller > 0 ? (w * h) / smaller : 0;
+}
+
+/**
+ * Whether two runs draw the same place at about the same size: the same words drawn twice
+ * (a fake bold, or a shadow), which pdf.js reports as one, so they are removed together.
+ */
+export const isDuplicate = (a: TextRun, b: TextRun) =>
+  a.id !== b.id &&
+  overlapShare(a.box, b.box) >= 0.5 &&
+  Math.min(a.box.height, b.box.height) >= 0.7 * Math.max(a.box.height, b.box.height);
+
+/**
+ * The runs removing `run` takes out: its replacement-text group and every run drawn over it
+ * (and their groups, and so on). `blocked` is a run among them that can't be removed, if any:
+ * removing the rest would still leave those words readable.
+ */
+export function removalSet(
+  runs: TextRun[],
+  run: TextRun,
+): { runs: TextRun[]; blocked: TextRun | undefined } {
+  const set = new Map<number, TextRun>([[run.id, run]]);
+  const queue = [run];
+  for (let r = queue.pop(); r; r = queue.pop()) {
+    for (const other of runs) {
+      if (set.has(other.id)) continue;
+      if ((r.group !== null && other.group === r.group) || isDuplicate(r, other)) {
+        set.set(other.id, other);
+        queue.push(other);
+      }
+    }
+  }
+  const list = runs.filter((r) => set.has(r.id));
+  return { runs: list, blocked: list.find((r) => r.editable !== true) };
+}
+
+/**
+ * Label the runs with what pdf.js reads in them. A run drawn over a labelled run (pdf.js gives
+ * both copies to one) takes its label; other runs pdf.js sees nothing in are left out.
+ */
+export function labelRuns(runs: TextRun[], items: SeenText[]): LabeledRun[] {
+  const parts = runs.map(() => [] as SeenText[]);
+  owners(runs, items).forEach((owner, i) => {
+    const it = items[i]!;
+    // The same words drawn twice, a hair apart (fake bold), are read once.
+    const twice = (o: SeenText) =>
+      o.str === it.str && Math.abs(o.x - it.x) < 0.002 && Math.abs(o.y - it.y) < 0.002;
+    if (owner >= 0 && !parts[owner]!.some(twice)) parts[owner]!.push(it);
+  });
+  const labels = parts.map((p) =>
+    p
+      .map((it) => it.str)
+      .join(' ')
+      .replace(/\s+/g, ' ')
+      .trim(),
+  );
+  const index = rowIndex(runs.map((r) => r.box));
   return runs.flatMap((run, i) => {
-    const label = parts[i]!.join(' ').replace(/\s+/g, ' ').trim();
+    const copyOf = () =>
+      index
+        .near(run.box.y, run.box.y + run.box.height)
+        .find((j) => labels[j] && isDuplicate(run, runs[j]!));
+    const label = labels[i] || labels[copyOf() ?? -1];
     return label ? [{ run, label }] : [];
   });
 }
 
 /**
+ * Which items lay in a removed run. Items are given to runs among all the page's runs, so one
+ * just outside a removed run but inside a kept one stays with the kept one.
+ */
+function inRemoved(before: SeenText[], removed: TextRun[], all: TextRun[]): boolean[] {
+  const runs = [...all, ...removed.filter((r) => !all.some((a) => a.id === r.id))];
+  const ids = new Set(removed.map((r) => r.id));
+  return owners(runs, before).map((o) => o >= 0 && ids.has(runs[o]!.id));
+}
+
+/**
  * Whether every item that lay in a removed run before is gone after. New text (a replacement)
- * may appear; an item drawn the same way as before, at the same place, must not.
+ * may appear; an item drawn the same way as before, at the same place, must not. `all` is
+ * every run on the page.
  */
 export function removedText(
   before: SeenText[],
   after: SeenText[],
   removed: TextRun[],
+  all: TextRun[] = removed,
 ): { ok: boolean; expected: number } {
   const count = new Map<string, number>();
   for (const it of after) count.set(it.key, (count.get(it.key) ?? 0) + 1);
-  const owner = owners(removed, before);
+  const owner = inRemoved(before, removed, all);
   const keep = new Map<string, number>();
   const gone = new Map<string, number>();
   before.forEach((it, i) => {
-    const m = owner[i]! >= 0 ? gone : keep;
+    const m = owner[i] ? gone : keep;
     m.set(it.key, (m.get(it.key) ?? 0) + 1);
   });
   let expected = 0;
@@ -103,26 +224,76 @@ export function removedText(
   return { ok: true, expected };
 }
 
-/** Check a saved file with pdf.js. Throws when removed words can still be read. */
+const normal = (s: string) => s.replace(/\s+/g, ' ').trim().toLowerCase();
+
+/** What pdf.js read inside the removed runs: the words to look for elsewhere (3+ characters). */
+export function removedWords(
+  before: SeenText[],
+  removed: TextRun[],
+  all: TextRun[] = removed,
+): string[] {
+  const owner = inRemoved(before, removed, all);
+  const words = before.flatMap((it, i) => (owner[i] ? [normal(it.str)] : []));
+  return [...new Set(words.filter((w) => w.length >= 3))];
+}
+
+/**
+ * How many items on a page, drawn there before the edit too (so not new text such as a
+ * replacement), still read as one of the removed words.
+ */
+export function remainingCopies(before: SeenText[], after: SeenText[], words: string[]): number {
+  if (words.length === 0) return 0;
+  const old = new Set(before.map((it) => it.key));
+  return after.filter((it) => {
+    if (!old.has(it.key)) return false;
+    const s = normal(it.str);
+    return words.some((w) => s.includes(w));
+  }).length;
+}
+
+/** Pages searched for other copies of removed words, at most. */
+export const SEARCH_PAGES = 2000;
+
+export interface RemovalCheck {
+  /** Pages (1-based) where the removed words can still be read, with how many places. */
+  remaining: { page: number; count: number }[];
+  /** Whether the document had more pages than were searched. */
+  truncated: boolean;
+}
+
+/**
+ * Check a saved file with pdf.js. Throws when words that were in a removed run can still be
+ * read there; reports other copies of those words anywhere in the file.
+ */
 export async function checkRemoved(
   original: ArrayBuffer,
   saved: Uint8Array,
-  removed: Map<number, TextRun[]>,
-): Promise<void> {
+  /** Per page index: the runs removed, and every run on that page. */
+  removed: Map<number, { removed: TextRun[]; all: TextRun[] }>,
+): Promise<RemovalCheck> {
   const { openDocument } = await import('./thumbnails.ts');
   const a = await openDocument(original);
   const b = await openDocument(saved.slice().buffer as ArrayBuffer);
   try {
-    for (const [index, runs] of removed) {
+    const words = new Set<string>();
+    for (const [index, { removed: runs, all }] of removed) {
       const before = await seenText(a.doc, index + 1);
       const after = await seenText(b.doc, index + 1);
-      if (!removedText(before, after, runs).ok) {
+      if (!removedText(before, after, runs, all).ok) {
         throw new PdfToolsError(
           'internal',
           'Some of the text to remove could still be read in the result, so no file was made. Nothing was changed.',
         );
       }
+      for (const w of removedWords(before, runs, all)) words.add(w);
     }
+    const pages = Math.min(b.doc.numPages, SEARCH_PAGES);
+    const remaining: RemovalCheck['remaining'] = [];
+    for (let n = 1; n <= pages; n++) {
+      const count = remainingCopies(await seenText(a.doc, n), await seenText(b.doc, n), [...words]);
+      if (count > 0) remaining.push({ page: n, count });
+    }
+    return { remaining, truncated: b.doc.numPages > SEARCH_PAGES };
   } finally {
     await a.destroy();
     await b.destroy();

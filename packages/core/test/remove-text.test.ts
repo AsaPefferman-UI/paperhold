@@ -4,7 +4,8 @@
 import { PDFDict, PDFDocument, PDFName, PDFNumber, PDFString, StandardFonts } from 'pdf-lib';
 import { describe, expect, it } from 'vitest';
 import { interpret, type Resources } from '../src/content/interpreter.ts';
-import { splice } from '../src/content/remove.ts';
+import { removeRuns, splice, sweepUnreachable, verifyRemovals } from '../src/content/remove.ts';
+import { loadPdf, savePdf } from '../src/pdf.ts';
 import { runOp } from '../src/dispatch.ts';
 import type { EditItem, EditResult } from '../src/ops/edit.ts';
 import type { InspectTextResult, PageTextInfo, TextRun } from '../src/ops/inspect-text.ts';
@@ -25,7 +26,12 @@ interface PageSpec {
 /** Build a PDF whose pages draw exactly the given content, with /F1 = Helvetica. */
 async function build(
   pages: PageSpec[],
-  opts: { shared?: string[]; orphan?: string; tagged?: { page: number; mcid: number } } = {},
+  opts: {
+    shared?: string[];
+    orphan?: string;
+    /** A structure element describing one MCID; `noPg` leaves out its /Pg. */
+    tagged?: { page: number; mcid: number; noPg?: boolean; actualText?: string };
+  } = {},
 ): Promise<Uint8Array> {
   const doc = await PDFDocument.create();
   const ctx = doc.context;
@@ -62,13 +68,11 @@ async function build(
   if (opts.orphan) ctx.register(ctx.stream(enc.encode(opts.orphan)));
   if (opts.tagged) {
     const pageRef = doc.getPages()[opts.tagged.page]!.ref;
-    const elem = ctx.obj({
-      Type: 'StructElem',
-      S: 'Figure',
-      Pg: pageRef,
-      K: opts.tagged.mcid,
-    }) as PDFDict;
-    elem.set(PDFName.of('Alt'), PDFString.of('described'));
+    const elem = ctx.obj({ Type: 'StructElem', S: 'Figure', K: opts.tagged.mcid }) as PDFDict;
+    if (!opts.tagged.noPg) elem.set(PDFName.of('Pg'), pageRef);
+    if (opts.tagged.actualText) {
+      elem.set(PDFName.of('ActualText'), PDFString.of(opts.tagged.actualText));
+    } else elem.set(PDFName.of('Alt'), PDFString.of('described'));
     const root = ctx.obj({ Type: 'StructTreeRoot', K: ctx.register(elem) });
     doc.catalog.set(PDFName.of('StructTreeRoot'), ctx.register(root));
   }
@@ -201,7 +205,10 @@ describe('removeText', () => {
       ],
       { shared: [header] },
     );
-    const [p1] = await inspect(input);
+    const [p1, p2] = await inspect(input);
+    // The editor warns from this that removed text stays on the other page.
+    expect(p1!.sharedWith).toEqual([1]);
+    expect(p2!.sharedWith).toEqual([0]);
     const head = p1!.runs[0]!;
     const { bytes } = await edit(input, [remove(p1!, [head])]);
     await expectValidPdf(bytes);
@@ -210,6 +217,9 @@ describe('removeText', () => {
     expect(texts[0]).toContain('PAGEONE');
     expect(texts[1]).toContain('SHAREDHEAD');
     expect(texts[1]).toContain('PAGETWO');
+    const [q1, q2] = await inspect(bytes);
+    expect(q1!.sharedWith).toEqual([]);
+    expect(q2!.sharedWith).toEqual([]);
   });
 
   it("keeps the next line in place when a run started by ' is removed", async () => {
@@ -353,6 +363,27 @@ describe('removeText and replacement text (/ActualText)', () => {
     const [page] = await inspect(input);
     expect(page!.runs.map((r) => r.editable)).toEqual(['tagged-alt-text', true]);
   });
+
+  it('refuses described text when the structure element names no page', async () => {
+    // Review regression: with no /Pg the run was offered and STRUCTSECRET stayed in the file.
+    const input = await build(
+      [
+        {
+          contents: [
+            '/P <</MCID 0>> BDC BT /F1 12 Tf 72 700 Td (described) Tj ET EMC\n' +
+              '/P <</MCID 1>> BDC BT /F1 12 Tf 72 680 Td (plain) Tj ET EMC',
+          ],
+        },
+        { contents: ['/P <</MCID 0>> BDC BT /F1 12 Tf 72 700 Td (other) Tj ET EMC'] },
+      ],
+      { tagged: { page: 0, mcid: 0, noPg: true, actualText: 'STRUCTSECRET' } },
+    );
+    const pages = await inspect(input);
+    expect(pages[0]!.runs.map((r) => r.editable)).toEqual(['tagged-alt-text', true]);
+    // The page is unknown, so the MCID counts on every page.
+    expect(pages[1]!.runs[0]!.editable).toBe('tagged-alt-text');
+    await expect(edit(input, [remove(pages[0]!, [pages[0]!.runs[0]!])])).rejects.toThrow();
+  });
 });
 
 describe('content splicing', () => {
@@ -438,5 +469,69 @@ describe('removeText on hand-written files', () => {
     const raw = await rawText(bytes);
     expect(raw).not.toContain('GONEWORD');
     expect(raw).toContain('stays');
+  });
+});
+
+describe('verifyRemovals', () => {
+  // Each check must catch a doctored result on its own (a no-op check would pass every other test).
+  async function prepared() {
+    const input = await build([{ contents: [TWO_LINES] }]);
+    const [page] = await inspect(input);
+    const doc = await loadPdf(buf(input));
+    const removal = await removeRuns(doc, doc.getPage(0), page!.hash, [page!.runs[0]!.id]);
+    await doc.flush();
+    sweepUnreachable(doc.context);
+    const saved = await savePdf(doc);
+    const removals = new Map([[0, removal]]);
+    const out = async () => loadPdf(buf(saved));
+    return { removals, out, removal };
+  }
+  const setContent = (doc: PDFDocument, text: string) =>
+    doc
+      .getPage(0)
+      .node.set(
+        PDFName.of('Contents'),
+        doc.context.register(doc.context.flateStream(enc.encode(text))),
+      );
+
+  it('passes the real result', async () => {
+    const { removals, out } = await prepared();
+    await expect(verifyRemovals(await out(), removals)).resolves.toBeUndefined();
+  });
+
+  it('fails when text that should stay changed', async () => {
+    const { removals, out } = await prepared();
+    const doc = await out();
+    setContent(doc, 'BT /F1 12 Tf 72 680 Td (keepmX) Tj ET');
+    await expect(verifyRemovals(doc, removals)).rejects.toThrow(/should stay changed/);
+  });
+
+  it('fails when text that should stay is gone', async () => {
+    const { removals, out } = await prepared();
+    const doc = await out();
+    setContent(doc, 'q Q');
+    await expect(verifyRemovals(doc, removals)).rejects.toThrow(/should stay is gone/);
+  });
+
+  it('fails when an old copy of the page is still in the file', async () => {
+    const { removals, removal, out } = await prepared();
+    const doc = await out();
+    const copy = doc.context.register(doc.context.flateStream(removal.original));
+    doc.catalog.set(PDFName.of('Junk'), copy);
+    await expect(verifyRemovals(doc, removals)).rejects.toThrow(/old copy/);
+  });
+
+  it('fails when the file has unreachable objects', async () => {
+    const { removals, out } = await prepared();
+    const doc = await out();
+    doc.context.register(doc.context.obj({ Leftover: 1 }));
+    await expect(verifyRemovals(doc, removals)).rejects.toThrow(/unused objects/);
+  });
+
+  it('fails when an edited page is missing', async () => {
+    const { removal, out } = await prepared();
+    await expect(verifyRemovals(await out(), new Map([[5, removal]]))).rejects.toThrow(
+      /page is missing/,
+    );
   });
 });

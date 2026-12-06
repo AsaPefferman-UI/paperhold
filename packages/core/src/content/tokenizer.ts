@@ -31,8 +31,25 @@ const MAX_WORD = 127;
 export class Tokenizer {
   pos = 0;
   private readonly b: Uint8Array;
+  /** Scratch space for a string's bytes, reused and grown as needed. */
+  private out = new Uint8Array(256);
+  private outLen = 0;
   constructor(bytes: Uint8Array) {
     this.b = bytes;
+  }
+
+  private put(v: number) {
+    if (this.outLen === this.out.length) {
+      const grown = new Uint8Array(this.out.length * 2);
+      grown.set(this.out);
+      this.out = grown;
+    }
+    this.out[this.outLen++] = v;
+  }
+
+  /** The scratch bytes as a new array. */
+  private taken(): Uint8Array {
+    return this.out.slice(0, this.outLen);
   }
 
   /** The next token, or null at the end of the data. */
@@ -101,7 +118,7 @@ export class Tokenizer {
   private literal(start: number): Token {
     const b = this.b;
     const n = b.length;
-    const out: number[] = [];
+    this.outLen = 0;
     let depth = 1;
     let i = start + 1;
     while (i < n) {
@@ -116,19 +133,19 @@ export class Tokenizer {
         i += 2;
         switch (d) {
           case 0x6e:
-            out.push(10);
+            this.put(10);
             break;
           case 0x72:
-            out.push(13);
+            this.put(13);
             break;
           case 0x74:
-            out.push(9);
+            this.put(9);
             break;
           case 0x62:
-            out.push(8);
+            this.put(8);
             break;
           case 0x66:
-            out.push(12);
+            this.put(12);
             break;
           case 13: // line continuation (\ CR, \ CR LF)
             if (b[i] === 10) i++;
@@ -142,9 +159,9 @@ export class Tokenizer {
                 v = v * 8 + (b[i]! - 0x30);
                 i++;
               }
-              out.push(v & 255);
+              this.put(v & 255);
             } else {
-              out.push(d);
+              this.put(d);
             }
         }
         continue;
@@ -154,17 +171,17 @@ export class Tokenizer {
         i++;
         break;
       }
-      out.push(c);
+      this.put(c);
       i++;
     }
     this.pos = i;
-    return { type: 'string', start, end: i, value: Uint8Array.from(out), hex: false };
+    return { type: 'string', start, end: i, value: this.taken(), hex: false };
   }
 
   private hex(start: number): Token {
     const b = this.b;
     const n = b.length;
-    const out: number[] = [];
+    this.outLen = 0;
     let i = start + 1;
     let high = -1;
     while (i < n && b[i] !== 0x3e) {
@@ -173,14 +190,14 @@ export class Tokenizer {
       if (v < 0) continue; // whitespace (and junk) inside hex strings is ignored
       if (high < 0) high = v;
       else {
-        out.push(high * 16 + v);
+        this.put(high * 16 + v);
         high = -1;
       }
     }
-    if (high >= 0) out.push(high * 16);
+    if (high >= 0) this.put(high * 16);
     if (i < n) i++; // the closing >
     this.pos = i;
-    return { type: 'string', start, end: i, value: Uint8Array.from(out), hex: true };
+    return { type: 'string', start, end: i, value: this.taken(), hex: true };
   }
 
   private name(start: number): Token {
@@ -297,9 +314,12 @@ function plausibleAfter(b: Uint8Array, from: number): boolean {
   return true;
 }
 
-function latin1(b: Uint8Array, start: number, end: number): string {
+export function latin1(b: Uint8Array, start: number, end: number): string {
+  // In chunks: spreading a very long range would overflow the argument limit.
   let s = '';
-  for (let i = start; i < end; i++) s += String.fromCharCode(b[i]!);
+  for (let i = start; i < end; i += 8192) {
+    s += String.fromCharCode(...b.subarray(i, Math.min(end, i + 8192)));
+  }
   return s;
 }
 

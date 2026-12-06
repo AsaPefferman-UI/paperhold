@@ -13,13 +13,13 @@ import { fileURLToPath } from 'node:url';
 import { Worker } from 'node:worker_threads';
 import { readFixture } from '../fixtures/corpus.ts';
 import type { OpArgs, OpName } from '../src/protocol.ts';
-import { contentPdfs } from './content-corpus.ts';
+import { contentPdf, contentPdfs, generateContent } from './content-corpus.ts';
 import type { Auto, CaseResult } from './fuzz-worker.ts';
 import { mutate, rng } from './mutate.ts';
 
 const here = dirname(fileURLToPath(import.meta.url));
 
-const ITERATIONS = Number(process.env.FUZZ_ITERATIONS ?? 40);
+const ITERATIONS = Number(process.env.FUZZ_ITERATIONS ?? 150);
 const SEED =
   process.env.FUZZ_SEED === 'random'
     ? Math.floor(Math.random() * 2 ** 31)
@@ -52,7 +52,8 @@ const buf = (b: Uint8Array) => b.slice().buffer as ArrayBuffer;
 type FileIn = { name: string; bytes: Uint8Array };
 type Case = {
   op: OpName;
-  input: 'pdf' | 'image' | 'text';
+  /** 'generated': a fresh random content stream each time (see generateContent). */
+  input: 'pdf' | 'image' | 'text' | 'generated';
   args: (f: FileIn) => OpArgs[OpName];
   /** Filled in by the worker from an inspectText of the same file (see fuzz-worker.ts). */
   auto?: Auto;
@@ -165,6 +166,14 @@ const CASES: Case[] = [
     auto: 'stale',
     args: (f) => ({ file: one(f), images: [], edits: [] }),
   },
+  // Structured content streams: deep marked content, TJ arrays, inline images, q/Q depth.
+  { op: 'inspectText', input: 'generated', args: (f) => ({ file: one(f) }) },
+  {
+    op: 'edit',
+    input: 'generated',
+    auto: 'remove',
+    args: (f) => ({ file: one(f), images: [], edits: [] }),
+  },
   { op: 'unlock', input: 'pdf', args: (f) => ({ file: one(f), password: 'correct horse' }) },
   {
     op: 'addTextLayer',
@@ -235,10 +244,22 @@ console.info(`fuzz: seed=${SEED} iterations=${ITERATIONS} ops=${ONLY?.join(',') 
 for (let i = 0; i < ITERATIONS; i++) {
   for (const c of CASES) {
     if (ONLY && !ONLY.includes(c.op)) continue;
-    const pool = c.input === 'pdf' ? PDFS : c.input === 'text' ? TEXT_PDFS : IMAGES;
-    const base = pool[Math.floor(random() * pool.length)]!;
-    const other = pool[Math.floor(random() * pool.length)]!.bytes;
-    const { bytes, applied } = mutate(base.bytes, random, other);
+    let base: FileIn;
+    let bytes: Uint8Array;
+    let applied: string[];
+    if (c.input === 'generated') {
+      // Used as made half the time, so well-formed streams reach removal and verification.
+      base = { name: 'generated.pdf', bytes: await contentPdf(generateContent(random)) };
+      ({ bytes, applied } =
+        random() < 0.5
+          ? { bytes: base.bytes, applied: ['generated'] }
+          : mutate(base.bytes, random, base.bytes));
+    } else {
+      const pool = c.input === 'pdf' ? PDFS : c.input === 'text' ? TEXT_PDFS : IMAGES;
+      base = pool[Math.floor(random() * pool.length)]!;
+      const other = pool[Math.floor(random() * pool.length)]!.bytes;
+      ({ bytes, applied } = mutate(base.bytes, random, other));
+    }
     runs++;
     const r = await runCase(c.op, c.args({ name: base.name, bytes }), c.auto, random());
     if (r.outcome === 'ok') outcomes.ok++;

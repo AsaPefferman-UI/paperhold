@@ -139,6 +139,33 @@ Still not measured: LibreOffice, XeTeX/LuaTeX, InDesign/Illustrator and OCR tool
 LibreOffice and OCR samples were not found at stable public URLs). The gate stays partial until
 those are added.
 
+*Independent review fixes (release 2).* An outside review of the first cut found, and these
+were fixed with regression tests:
+
+- Marking each show operator against every enclosing /ActualText span's run list was quadratic
+  (64 nested spans and a 200,000-operator chain took 124 s). A chain is now marked once per
+  change of the marked-content stack, and that work is capped (`CONTENT_LIMITS.markWork`,
+  10 million): past it the page is refused as `too-complex`.
+- A structure element with /Alt or /ActualText but no /Pg (on itself or a parent) was ignored.
+  Its MCIDs now count as described on every page.
+- The same word drawn twice a hair apart (fake bold) was a dead end: pdf.js gave both items to
+  one run, the other run was never listed, and the save failed the pdf.js check. Runs drawn
+  over a listed run are now listed under its label and removed with it (or the run is shown as
+  not removable when a copy can't be removed). pdf.js items are given to the smallest run that
+  holds them exactly before the slack is used, and judged against all of the page's runs.
+- Other copies of removed words (a hidden OCR layer 10 pt lower, another page) were not looked
+  for, and the docs said the words were gone. pdf.js now searches every page of the result (up
+  to 2,000) for the removed words in text that was there before, and the editor lists the pages
+  where they can still be read. Copy says "the selected text" is checked.
+- A content stream shared with another page keeps its text there (by design); `inspectText`
+  now reports `sharedWith` and the editor says so. A page whose only text is in embedded
+  graphics says that, not "if it is a scan".
+- The verification and the pdf.js check had no negative tests (a no-op `verifyRemovals` passed
+  everything). Each check now has a test feeding it a doctored result, and `existingText.ts` has
+  unit tests. The fuzzer gained structured content streams (nested marked content past the
+  limits, TJ arrays, inline images with a stray `EI`, deep `q`), and the CI pass runs 150
+  iterations instead of 40.
+
 ## Alternatives rejected
 
 - **White box over the old text, new text on top** (what some tools call editing): leaves the
@@ -157,4 +184,5 @@ those are added.
 - A cover box hides on screen and in print only; to take text out of the file, users remove it
   (release 2), with the limits above.
 - Saving with a removal costs a second parse of the output in the worker and a pdf.js read of
-  the edited pages in the page.
+  the edited pages in the page, plus a pdf.js read of every page (up to 2,000) to look for
+  other copies of the removed words.

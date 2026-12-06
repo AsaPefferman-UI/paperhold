@@ -347,8 +347,9 @@ export const MAX_STRUCT_NODES = 200_000;
 /**
  * Per page (by ref), the marked-content ids that a structure element with /Alt or /ActualText
  * covers: removing their text would leave that description in the file. 'all' when the tree
- * is too big to walk.
+ * is too big to walk. MCIDs whose page is not given are kept under ANY_PAGE.
  */
+const ANY_PAGE = '*';
 const altCache = new WeakMap<PDFDocument, Map<string, Set<number>> | 'all'>();
 
 function describedMcids(doc: PDFDocument): Map<string, Set<number>> | 'all' {
@@ -356,9 +357,9 @@ function describedMcids(doc: PDFDocument): Map<string, Set<number>> | 'all' {
   if (hit) return hit;
   const ctx = doc.context;
   const out = new Map<string, Set<number>>();
+  // An MCID whose page is unknown (no /Pg on the element or its parents) counts on every page.
   const add = (pg: PDFObject | undefined, mcid: number) => {
-    if (!(pg instanceof PDFRef)) return;
-    const key = String(pg);
+    const key = pg instanceof PDFRef ? String(pg) : ANY_PAGE;
     let set = out.get(key);
     if (!set) out.set(key, (set = new Set()));
     set.add(mcid);
@@ -443,7 +444,11 @@ export function pageResources(page: PDFPage): Resources {
     },
     mcidAltText(mcid) {
       const described = describedMcids(page.doc);
-      return described === 'all' || !!described.get(String(page.ref))?.has(mcid);
+      return (
+        described === 'all' ||
+        !!described.get(String(page.ref))?.has(mcid) ||
+        !!described.get(ANY_PAGE)?.has(mcid)
+      );
     },
     form(name) {
       const x = lookup(ctx, get(xobjects, name));

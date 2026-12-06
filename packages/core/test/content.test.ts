@@ -301,6 +301,35 @@ describe('interpret', () => {
       expect(r.refuse).toBe('too-complex');
     });
 
+    it('marks a long chain inside deep ActualText spans in linear time', () => {
+      // Review regression: 64 nested spans, 19,990 short chains, then one chain of 200,000
+      // show operators took 124 s when every operator rescanned each span's run list.
+      const open = '/Span <</ActualText (x)>> BDC '.repeat(64);
+      const short = 'BT /F1 10 Tf (a) Tj ET\n'.repeat(19_990);
+      const long = `BT /F1 10 Tf ${'(a) Tj '.repeat(200_000)}ET\n`;
+      const t0 = performance.now();
+      const r = run(`${open}${short}${long}${'EMC '.repeat(64)}`);
+      expect(performance.now() - t0).toBeLessThan(5000);
+      expect(r.refuse).toBeNull();
+      expect(r.runs).toHaveLength(19_991);
+      expect(r.spans.every((s) => s.runs.length === 19_991)).toBe(true);
+      expect(r.runs.at(-1)!.spans).toHaveLength(64);
+    });
+
+    it('caps the work of re-marking chains as marked content changes', () => {
+      const r = run(
+        `${'/S BMC '.repeat(63)}BT /F1 10 Tf ${'/S BMC (a) Tj EMC '.repeat(160_000)}ET`,
+      );
+      expect(r.refuse).toBe('too-complex');
+    });
+
+    it('adds a chain to a span that opens partway through it', () => {
+      const r = run('BT /F1 10 Tf (A) Tj /Span <</ActualText (x)>> BDC (B) Tj EMC (C) Tj ET');
+      expect(r.runs).toHaveLength(1);
+      expect(r.runs[0]!.spans).toEqual([0]);
+      expect(r.spans[0]!.runs).toEqual([r.runs[0]!.id]);
+    });
+
     it('survives random bytes', () => {
       let seed = 12345;
       const bytes = new Uint8Array(10_000);

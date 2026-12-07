@@ -131,28 +131,105 @@ export const isDuplicate = (a: TextRun, b: TextRun) =>
   overlapShare(a.box, b.box) >= 0.5 &&
   Math.min(a.box.height, b.box.height) >= 0.7 * Math.max(a.box.height, b.box.height);
 
+export interface RemovalSet {
+  runs: TextRun[];
+  blocked: TextRun | undefined;
+}
+
+/** Grid cell size for finding copies, as a fraction of the page. */
+const CELL = 0.02;
+
+/** The grid cells a box covers, or null when it covers too many (it is then always checked). */
+function cells(b: FractionBox): number[] | null {
+  const at = (v: number) => Math.max(-1000, Math.min(1000, Math.floor(v / CELL)));
+  const [x1, x2, y1, y2] = [at(b.x), at(b.x + b.width), at(b.y), at(b.y + b.height)];
+  if (!((x2 - x1 + 1) * (y2 - y1 + 1) <= 64)) return null;
+  const out: number[] = [];
+  for (let y = y1; y <= y2; y++) for (let x = x1; x <= x2; x++) out.push(y * 4096 + x);
+  return out;
+}
+
+interface Prepared {
+  /** Run indexes by grid cell; `big` holds the runs that cover too many cells. */
+  grid: Map<number, number[]>;
+  big: number[];
+  groups: Map<number, number[]>;
+  sets: Map<number, RemovalSet>;
+}
+
+/** Per runs array, built once: a grid of the boxes, the runs of each group, and the answers. */
+const prepared = new WeakMap<TextRun[], Prepared>();
+
+function prepare(runs: TextRun[]): Prepared {
+  const hit = prepared.get(runs);
+  if (hit) return hit;
+  const p: Prepared = { grid: new Map(), big: [], groups: new Map(), sets: new Map() };
+  const push = (m: Map<number, number[]>, key: number, k: number) => {
+    const list = m.get(key);
+    if (list) list.push(k);
+    else m.set(key, [k]);
+  };
+  runs.forEach((r, k) => {
+    if (r.group !== null) push(p.groups, r.group, k);
+    const c = cells(r.box);
+    if (c) for (const key of c) push(p.grid, key, k);
+    else p.big.push(k);
+  });
+  prepared.set(runs, p);
+  return p;
+}
+
 /**
  * The runs removing `run` takes out: its replacement-text group and every run drawn over it
  * (and their groups, and so on). `blocked` is a run among them that can't be removed, if any:
  * removing the rest would still leave those words readable.
+ *
+ * Groups and a grid of the boxes are built once per runs array, and each answer is kept, so
+ * asking again on every render costs nothing.
  */
-export function removalSet(
-  runs: TextRun[],
-  run: TextRun,
-): { runs: TextRun[]; blocked: TextRun | undefined } {
-  const set = new Map<number, TextRun>([[run.id, run]]);
+export function removalSet(runs: TextRun[], run: TextRun): RemovalSet {
+  const p = prepare(runs);
+  const hit = p.sets.get(run.id);
+  if (hit) return hit;
+  const taken = new Set<number>([run.id]);
+  const groupsTaken = new Set<number>();
   const queue = [run];
-  for (let r = queue.pop(); r; r = queue.pop()) {
-    for (const other of runs) {
-      if (set.has(other.id)) continue;
-      if ((r.group !== null && other.group === r.group) || isDuplicate(r, other)) {
-        set.set(other.id, other);
-        queue.push(other);
-      }
+  const take = (other: TextRun) => {
+    if (taken.has(other.id)) return;
+    taken.add(other.id);
+    queue.push(other);
+  };
+  // This call's copy of each cell visited, with taken runs dropped as they are met: a run
+  // leaves a cell once, so a large group costs about its size, not its size squared.
+  const open = new Map<number, number[]>();
+  let big = p.big;
+  const search = (list: number[], r: TextRun) => {
+    const left: number[] = [];
+    for (const k of list) {
+      const other = runs[k]!;
+      if (taken.has(other.id)) continue;
+      if (isDuplicate(r, other)) take(other);
+      else left.push(k);
     }
+    return left;
+  };
+  for (let r = queue.pop(); r; r = queue.pop()) {
+    // Each group is taken whole, once.
+    if (r.group !== null && !groupsTaken.has(r.group)) {
+      groupsTaken.add(r.group);
+      for (const k of p.groups.get(r.group) ?? []) take(runs[k]!);
+    }
+    // A copy drawn over the run shares at least one of its cells.
+    for (const key of cells(r.box) ?? [...p.grid.keys()]) {
+      const list = open.get(key) ?? p.grid.get(key);
+      if (list) open.set(key, search(list, r));
+    }
+    big = search(big, r);
   }
-  const list = runs.filter((r) => set.has(r.id));
-  return { runs: list, blocked: list.find((r) => r.editable !== true) };
+  const list = runs.filter((r) => taken.has(r.id));
+  const set = { runs: list, blocked: list.find((r) => r.editable !== true) };
+  p.sets.set(run.id, set);
+  return set;
 }
 
 /**

@@ -6,6 +6,19 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Fixed
+
+- Edit PDF: removing an abbreviation drawn with expansion text (`/E`, such as "Conf." spelled
+  out in full) now removes the expansion text too; before, the spelled-out words stayed in the
+  file. Expansion text kept in a page resource keeps the text locked, as replacement text does.
+- Edit PDF: text that the document's structure tree describes is now locked even when the tree
+  is malformed: a reference to the text without its `/Type`, an element found only through the
+  tree's index of pages, and descriptions given as expansion text (`/E`). Before, such text
+  could be removed and its description stayed in the file.
+- Edit PDF: selecting one piece of a very large group of linked text no longer freezes the page.
+  Working out what else goes with it took seconds on every redraw for a group of 20,000 pieces;
+  it now takes milliseconds and is worked out once.
+
 ## [1.2.0] - 2026-12-06
 
 ### Added

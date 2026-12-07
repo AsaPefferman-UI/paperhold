@@ -356,10 +356,18 @@ export function readFont(ctx: PDFContext, dict: PDFDict): FontInfo {
 /** Structure elements walked per document, at most; past it every MCID counts as described. */
 export const MAX_STRUCT_NODES = 200_000;
 
+/** Whether a dictionary carries text that describes or replaces its content. */
+const describes = (d: PDFDict) =>
+  d.has(PDFName.of('Alt')) || d.has(PDFName.of('ActualText')) || d.has(PDFName.of('E'));
+
 /**
- * Per page (by ref), the marked-content ids that a structure element with /Alt or /ActualText
- * covers: removing their text would leave that description in the file. 'all' when the tree
+ * Per page (by ref), the marked-content ids that a structure element with /Alt, /ActualText or
+ * /E covers: removing their text would leave that description in the file. 'all' when the tree
  * is too big to walk. MCIDs whose page is not given are kept under ANY_PAGE.
+ *
+ * Malformed trees are read generously: any dictionary with an /MCID counts as a marked-content
+ * reference (with or without /Type /MCR), and elements are found both from /K down and from the
+ * /ParentTree, which maps each page's MCIDs straight to their elements.
  */
 const ANY_PAGE = '*';
 const altCache = new WeakMap<PDFDocument, Map<string, Set<number>> | 'all'>();
@@ -370,54 +378,130 @@ function describedMcids(doc: PDFDocument): Map<string, Set<number>> | 'all' {
   const ctx = doc.context;
   const out = new Map<string, Set<number>>();
   // An MCID whose page is unknown (no /Pg on the element or its parents) counts on every page.
-  const add = (pg: PDFObject | undefined, mcid: number) => {
-    const key = pg instanceof PDFRef ? String(pg) : ANY_PAGE;
+  const add = (pg: PDFObject | string | undefined, mcid: number) => {
+    const key = pg instanceof PDFRef ? String(pg) : typeof pg === 'string' ? pg : ANY_PAGE;
     let set = out.get(key);
     if (!set) out.set(key, (set = new Set()));
     set.add(mcid);
   };
   let result: Map<string, Set<number>> | 'all' = out;
+  let steps = 0;
+  const step = () => {
+    if (++steps > MAX_STRUCT_NODES) throw new TooBig();
+  };
   try {
     const root = dictOf(ctx, doc.catalog.get(PDFName.of('StructTreeRoot')));
     const seen = new Set<string>();
-    const stack: { node: PDFObject | undefined; alt: boolean; pg: PDFObject | undefined }[] = [
-      { node: get(root, 'K'), alt: false, pg: undefined },
-    ];
-    let steps = 0;
-    while (stack.length > 0) {
-      if (++steps > MAX_STRUCT_NODES) {
-        result = 'all';
-        break;
-      }
-      const { node, alt, pg } = stack.pop()!;
-      if (node instanceof PDFRef) {
-        const key = String(node);
-        if (seen.has(key)) continue;
-        seen.add(key);
-      }
-      const v = lookup(ctx, node);
-      if (v instanceof PDFNumber) {
-        if (alt) add(pg, v.asNumber());
-      } else if (v instanceof PDFArray) {
-        for (let i = 0; i < v.size(); i++) stack.push({ node: v.get(i), alt, pg });
-      } else if (v instanceof PDFDict) {
-        const ownPg = get(v, 'Pg') ?? pg;
-        const type = nameOf(ctx, get(v, 'Type'));
-        if (type === 'MCR') {
+    type Item = { node: PDFObject | undefined; alt: boolean; pg: PDFObject | string | undefined };
+    const stack: Item[] = [{ node: get(root, 'K'), alt: false, pg: undefined }];
+    const walk = () => {
+      while (stack.length > 0) {
+        step();
+        const { node, alt, pg } = stack.pop()!;
+        if (node instanceof PDFRef) {
+          const key = String(node);
+          if (seen.has(key)) continue;
+          seen.add(key);
+        }
+        const v = lookup(ctx, node);
+        if (v instanceof PDFNumber) {
+          if (alt) add(pg, v.asNumber());
+        } else if (v instanceof PDFArray) {
+          for (let i = 0; i < v.size(); i++) stack.push({ node: v.get(i), alt, pg });
+        } else if (v instanceof PDFDict) {
+          const type = nameOf(ctx, get(v, 'Type'));
+          if (type === 'OBJR') continue;
+          const ownPg = get(v, 'Pg') ?? pg;
+          const described = alt || describes(v);
           const mcid = num(ctx, get(v, 'MCID'));
-          if (alt && mcid !== undefined) add(ownPg, mcid);
-        } else if (type !== 'OBJR') {
-          const described = alt || v.has(PDFName.of('Alt')) || v.has(PDFName.of('ActualText'));
-          stack.push({ node: get(v, 'K'), alt: described, pg: ownPg });
+          if (mcid !== undefined && described) add(ownPg, mcid);
+          if (type !== 'MCR') stack.push({ node: get(v, 'K'), alt: described, pg: ownPg });
         }
       }
+    };
+    walk();
+
+    // Whether an element or one of its ancestors (by /P) describes its content, memoized.
+    const ancestry = new Map<string, boolean>();
+    const describedUp = (node: PDFObject | undefined): boolean => {
+      const path: string[] = [];
+      let answer = false;
+      for (let cur = node, depth = 0; depth < 1000; depth++) {
+        step();
+        const key = cur instanceof PDFRef ? String(cur) : null;
+        if (key !== null) {
+          const known = ancestry.get(key);
+          if (known !== undefined) {
+            answer = known;
+            break;
+          }
+          if (path.includes(key)) break;
+          path.push(key);
+        }
+        const d = dictOf(ctx, cur);
+        if (!d || d === root || nameOf(ctx, get(d, 'Type')) === 'StructTreeRoot') break;
+        if (describes(d)) {
+          answer = true;
+          break;
+        }
+        cur = get(d, 'P');
+      }
+      for (const key of path) ancestry.set(key, answer);
+      return answer;
+    };
+
+    // The page each /StructParents value belongs to.
+    const pageOf = new Map<number, string>();
+    for (const page of doc.getPages()) {
+      const sp = num(ctx, page.node.get(PDFName.of('StructParents')));
+      if (sp !== undefined) pageOf.set(sp, String(page.ref));
     }
+
+    // The /ParentTree is a number tree: /Nums [key value ...] and /Kids. A value that is an
+    // array lists, by MCID, the element that owns each marked-content sequence on the page.
+    const trees: PDFObject[] = [];
+    const parentTree = get(root, 'ParentTree');
+    if (parentTree) trees.push(parentTree);
+    const treeSeen = new Set<string>();
+    while (trees.length > 0) {
+      step();
+      const t = trees.pop()!;
+      if (t instanceof PDFRef) {
+        if (treeSeen.has(String(t))) continue;
+        treeSeen.add(String(t));
+      }
+      const d = dictOf(ctx, t);
+      if (!d) continue;
+      const kids = lookup(ctx, get(d, 'Kids'));
+      if (kids instanceof PDFArray) for (let i = 0; i < kids.size(); i++) trees.push(kids.get(i));
+      const nums = lookup(ctx, get(d, 'Nums'));
+      if (!(nums instanceof PDFArray)) continue;
+      for (let i = 0; i + 1 < nums.size(); i += 2) {
+        step();
+        const key = num(ctx, nums.get(i));
+        const value = nums.get(i + 1);
+        const list = lookup(ctx, value);
+        const elements = list instanceof PDFArray ? list.asArray() : [value];
+        elements.forEach((element, mcid) => {
+          step();
+          const up = describedUp(element);
+          const page = list instanceof PDFArray && key !== undefined ? pageOf.get(key) : undefined;
+          if (list instanceof PDFArray && up) add(page, mcid);
+          // Walk the element's own /K too: it may list MCIDs the array does not.
+          const e = dictOf(ctx, element);
+          if (e) stack.push({ node: element, alt: up, pg: get(e, 'Pg') ?? page });
+        });
+      }
+    }
+    walk();
   } catch {
     result = 'all';
   }
   altCache.set(doc, result);
   return result;
 }
+
+class TooBig extends Error {}
 
 /** The interpreter's view of a page's (inherited) resources, cached per font object. */
 export function pageResources(page: PDFPage): Resources {
@@ -448,7 +532,7 @@ export function pageResources(page: PDFPage): Resources {
     },
     propertiesReplaceText(name) {
       const d = dictOf(ctx, get(props, name));
-      return !!d && (d.has(PDFName.of('ActualText')) || d.has(PDFName.of('Alt')));
+      return !!d && describes(d);
     },
     propertiesMcid(name) {
       const id = num(ctx, get(dictOf(ctx, get(props, name)), 'MCID'));

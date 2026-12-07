@@ -23,7 +23,8 @@
 
     /* The blue focus ring is too faint on dark-mode manila; the band's ink is not. */
     & .wordmark:focus-visible,
-    & .tab-link:focus-visible {
+    & .tab-link:focus-visible,
+    & .theme-toggle:focus-visible {
       outline-color: var(--on-manila);
     }
   }
@@ -42,8 +43,10 @@
       flex: 1;
       min-width: 0;
 
+      /* On phones the tabs take their own row, below the logo and the theme toggle. */
       @media (max-width: 40rem) {
         flex-basis: 100%;
+        order: 1;
       }
     }
   }
@@ -264,6 +267,26 @@
     &[aria-current='page'] {
       font-weight: 700;
       box-shadow: inset 3px 0 0 var(--primary);
+    }
+  }
+
+  /* Light/dark toggle at the band's right end, beside the tabs (beside the logo on phones). */
+  .theme-toggle {
+    align-self: center;
+    display: grid;
+    place-items: center;
+    width: 44px;
+    height: 44px;
+    margin-left: auto;
+    padding: 0;
+    border: 0;
+    border-radius: var(--radius);
+    background: none;
+    color: var(--on-manila);
+    cursor: pointer;
+
+    &:hover {
+      background: color-mix(in srgb, var(--paper) 45%, transparent);
     }
   }
 

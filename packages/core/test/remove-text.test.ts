@@ -31,6 +31,8 @@ async function build(
     orphan?: string;
     /** A structure element describing one MCID; `noPg` leaves out its /Pg. */
     tagged?: { page: number; mcid: number; noPg?: boolean; actualText?: string };
+    /** Builds a structure tree by hand (for malformed shapes). */
+    tree?: (doc: PDFDocument) => void;
   } = {},
 ): Promise<Uint8Array> {
   const doc = await PDFDocument.create();
@@ -76,6 +78,7 @@ async function build(
     const root = ctx.obj({ Type: 'StructTreeRoot', K: ctx.register(elem) });
     doc.catalog.set(PDFName.of('StructTreeRoot'), ctx.register(root));
   }
+  opts.tree?.(doc);
   return doc.save({ useObjectStreams: false });
 }
 
@@ -383,6 +386,128 @@ describe('removeText and replacement text (/ActualText)', () => {
     // The page is unknown, so the MCID counts on every page.
     expect(pages[1]!.runs[0]!.editable).toBe('tagged-alt-text');
     await expect(edit(input, [remove(pages[0]!, [pages[0]!.runs[0]!])])).rejects.toThrow();
+  });
+});
+
+describe('removeText and expansion text (/E)', () => {
+  it('cuts an inline /E span with its text', async () => {
+    // Pre-merge check regression: the run was removable and ZZEXPANDZZ stayed in the stream.
+    const input = await build([
+      {
+        contents: [
+          '/Span <</E (ZZEXPANDZZ)>> BDC BT /F1 12 Tf 72 700 Td (Conf.) Tj ET EMC\n' +
+            'BT /F1 12 Tf 72 680 Td (keepme) Tj ET',
+        ],
+      },
+    ]);
+    const [page] = await inspect(input);
+    const [abbr] = page!.runs;
+    expect(abbr!.editable).toBe(true);
+    const { bytes } = await edit(input, [remove(page!, [abbr!])]);
+    const raw = await rawText(bytes);
+    expect(raw).not.toContain('ZZEXPANDZZ');
+    expect(raw).not.toContain('Conf.');
+    expect(await items(bytes)).toEqual([['keepme', 72, 680]]);
+  });
+
+  it('refuses text whose /E is in a /Properties resource', async () => {
+    const input = await build([
+      {
+        contents: ['/Span /P1 BDC BT /F1 12 Tf 72 700 Td (Conf.) Tj ET EMC'],
+        properties: { P1: { E: 'ZZEXPANDZZ' } },
+      },
+    ]);
+    const [page] = await inspect(input);
+    expect(page!.runs[0]!.editable).toBe('actual-text');
+  });
+});
+
+describe('removeText and malformed structure trees', () => {
+  const content =
+    '/P <</MCID 0>> BDC BT /F1 12 Tf 72 700 Td (described) Tj ET EMC\n' +
+    '/P <</MCID 1>> BDC BT /F1 12 Tf 72 680 Td (plain) Tj ET EMC';
+
+  it('refuses text an element describes with /E', async () => {
+    const input = await build([{ contents: [content] }], {
+      tree(doc) {
+        const ctx = doc.context;
+        const page = doc.getPages()[0]!.ref;
+        const elem = ctx.obj({ Type: 'StructElem', S: 'Span', Pg: page, K: 0 }) as PDFDict;
+        elem.set(PDFName.of('E'), PDFString.of('STRUCTSECRET'));
+        const root = ctx.obj({ Type: 'StructTreeRoot', K: ctx.register(elem) });
+        doc.catalog.set(PDFName.of('StructTreeRoot'), ctx.register(root));
+      },
+    });
+    const [page] = await inspect(input);
+    expect(page!.runs.map((r) => r.editable)).toEqual(['tagged-alt-text', true]);
+  });
+
+  it('refuses text reached through a marked-content reference without /Type /MCR', async () => {
+    // Pre-merge check regression: the reference was skipped and STRUCTSECRET stayed in the file.
+    const input = await build([{ contents: [content] }], {
+      tree(doc) {
+        const ctx = doc.context;
+        const page = doc.getPages()[0]!.ref;
+        const mcr = ctx.obj({ Pg: page, MCID: 0 });
+        const elem = ctx.obj({ Type: 'StructElem', S: 'Figure', K: [mcr] }) as PDFDict;
+        elem.set(PDFName.of('ActualText'), PDFString.of('STRUCTSECRET'));
+        const root = ctx.obj({ Type: 'StructTreeRoot', K: ctx.register(elem) });
+        doc.catalog.set(PDFName.of('StructTreeRoot'), ctx.register(root));
+      },
+    });
+    const [page] = await inspect(input);
+    expect(page!.runs.map((r) => r.editable)).toEqual(['tagged-alt-text', true]);
+    await expect(edit(input, [remove(page!, [page!.runs[0]!])])).rejects.toThrow();
+  });
+
+  it('refuses text whose element is reachable only through the /ParentTree', async () => {
+    // Pre-merge check regression: /K did not lead to the element, so its text was offered.
+    const input = await build(
+      [{ contents: [content] }, { contents: [content.replace('(described)', '(other)')] }],
+      {
+        tree(doc) {
+          const ctx = doc.context;
+          const [first, second] = doc.getPages();
+          first!.node.set(PDFName.of('StructParents'), PDFNumber.of(0));
+          second!.node.set(PDFName.of('StructParents'), PDFNumber.of(1));
+          const root = ctx.obj({ Type: 'StructTreeRoot', K: [] }) as PDFDict;
+          const rootRef = ctx.register(root);
+          // Neither element gives /Pg or /K: only the /ParentTree ties them to the pages.
+          const elem = ctx.obj({ Type: 'StructElem', S: 'Figure', P: rootRef }) as PDFDict;
+          elem.set(PDFName.of('Alt'), PDFString.of('STRUCTSECRET'));
+          const plain = ctx.obj({ Type: 'StructElem', S: 'P', P: rootRef });
+          const elemRef = ctx.register(elem);
+          const plainRef = ctx.register(plain);
+          const leaf = ctx.obj({ Nums: [1, [plainRef, plainRef]] });
+          const tree = ctx.obj({ Nums: [0, [elemRef, plainRef]], Kids: [ctx.register(leaf)] });
+          root.set(PDFName.of('ParentTree'), ctx.register(tree));
+          doc.catalog.set(PDFName.of('StructTreeRoot'), rootRef);
+        },
+      },
+    );
+    const pages = await inspect(input);
+    expect(pages[0]!.runs.map((r) => r.editable)).toEqual(['tagged-alt-text', true]);
+    // The second page's MCID 0 belongs to an undescribed element.
+    expect(pages[1]!.runs.map((r) => r.editable)).toEqual([true, true]);
+  });
+
+  it('refuses text whose element inherits a description from its parent via /P', async () => {
+    const input = await build([{ contents: [content] }], {
+      tree(doc) {
+        const ctx = doc.context;
+        doc.getPages()[0]!.node.set(PDFName.of('StructParents'), PDFNumber.of(0));
+        const root = ctx.obj({ Type: 'StructTreeRoot' }) as PDFDict;
+        const rootRef = ctx.register(root);
+        const parent = ctx.obj({ Type: 'StructElem', S: 'Figure', P: rootRef }) as PDFDict;
+        parent.set(PDFName.of('ActualText'), PDFString.of('STRUCTSECRET'));
+        const child = ctx.obj({ Type: 'StructElem', S: 'Span', P: ctx.register(parent) });
+        const tree = ctx.obj({ Nums: [0, [ctx.register(child)]] });
+        root.set(PDFName.of('ParentTree'), ctx.register(tree));
+        doc.catalog.set(PDFName.of('StructTreeRoot'), rootRef);
+      },
+    });
+    const [page] = await inspect(input);
+    expect(page!.runs.map((r) => r.editable)).toEqual(['tagged-alt-text', true]);
   });
 });
 

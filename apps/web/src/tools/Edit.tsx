@@ -17,6 +17,7 @@ import {
 } from '@pdf-tools/core';
 import {
   useEffect,
+  useMemo,
   useReducer,
   useRef,
   useState,
@@ -417,10 +418,15 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
   }, [file]);
   const text = textInfo && textInfo.file === file?.file ? textInfo : null;
   const pageText = text?.pages?.[page];
-  const labeled: LabeledRun[] = pageText && view.seen ? labelRuns(pageText.runs, view.seen) : [];
+  const seen = view.seen;
+  const labeled: LabeledRun[] = useMemo(
+    () => (pageText && seen ? labelRuns(pageText.runs, seen) : []),
+    [pageText, seen],
+  );
+  const labeledById = useMemo(() => new Map(labeled.map((l) => [l.run.id, l])), [labeled]);
   const removedOnPage = onPage.filter((it): it is RemovalItem => it.kind === 'removeText');
   const removedIds = new Set(removedOnPage.flatMap((it) => it.runs));
-  const runChoice = labeled.find((l) => l.run.id === selectedRun) ?? null;
+  const runChoice = (selectedRun !== null && labeledById.get(selectedRun)) || null;
 
   // Apply the ?page= link parameter once the page count is known.
   useEffect(() => {
@@ -568,9 +574,7 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
     if (set.blocked) return;
     const runs = set.runs.filter((r) => r === run || !removedIds.has(r.id));
     const label = [
-      ...new Set(
-        runs.map((r) => labeled.find((l) => l.run.id === r.id)?.label ?? '').filter(Boolean),
-      ),
+      ...new Set(runs.map((r) => labeledById.get(r.id)?.label ?? '').filter(Boolean)),
     ].join(' ');
     const removal: RemovalItem = {
       id: nextId.current++,

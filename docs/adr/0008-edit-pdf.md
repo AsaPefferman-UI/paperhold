@@ -79,15 +79,18 @@ Then the editor re-reads the result with pdf.js: every text item that lay inside
 box must be gone (same string at the same rounded position), and the download is not offered
 otherwise. Substring scans for removed words belong in tests only (qpdf, streams uncompressed).
 
-*Replacement text (`/ActualText`, `/Alt`).* *Departure from the plan, narrowing it:* marked
-content with inline `/ActualText` or `/Alt` is removable when all the text inside it is removed
+*Replacement text (`/ActualText`, `/Alt`, `/E`).* *Departure from the plan, narrowing it:* marked
+content with inline `/ActualText`, `/Alt` or `/E` (expansion text) is removable when all the text inside it is removed
 together; the `BDC` (with its property dictionary) and `EMC` are cut too, so no description of
 the words is left behind. Chains that share such a span form a *group*, removed as one, and the
 editor says so. A span never closed, or a group with any refused member, stays refused. The
 `/Properties`-resource form stays refused. Text in marked content whose MCID the structure tree
-describes with `/Alt` or `/ActualText` (on the element or an ancestor) is refused as
-`tagged-alt-text`, since removing it would leave that description in the file; the tree walk is
-capped at 200,000 nodes and, past it, every MCID'd text counts as described.
+describes with `/Alt`, `/ActualText` or `/E` (on the element or an ancestor) is refused as
+`tagged-alt-text`, since removing it would leave that description in the file. Malformed trees
+are read generously: elements are found from `/K` and from the `/ParentTree` (whose arrays map
+each page's MCIDs to their elements; ancestors are then followed by `/P`), and any dictionary
+with an `/MCID` counts as a marked-content reference. The walk is capped at 200,000 nodes and,
+past it, every MCID'd text counts as described.
 
 *Editor.* An "Existing text" toggle outlines every chain pdf.js also sees there (pdf.js supplies
 the label; core decides what is removable). Picking one, on the page or in a "Text on this page"

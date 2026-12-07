@@ -134,6 +134,36 @@ describe('removalSet', () => {
     const runs = [run(1, 0.1, 0.1), run(2, 0.1005, 0.1, { editable: 'type3-font' })];
     expect(removalSet(runs, runs[0]!).blocked?.id).toBe(2);
   });
+
+  it('finds a copy of a run too wide for the grid', () => {
+    const runs = [run(1, 0, 0.5, {}, 1), run(2, 0.001, 0.5, {}, 0.999), run(3, 0, 0.7, {}, 1)];
+    expect(removalSet(runs, runs[0]!).runs.map((r) => r.id)).toEqual([1, 2]);
+  });
+
+  it('keeps the answer for a run, so asking on every render costs nothing', () => {
+    const runs = [run(1, 0.1, 0.1, { group: 1 }), run(2, 0.5, 0.5, { group: 1 })];
+    expect(removalSet(runs, runs[1]!)).toBe(removalSet(runs, runs[1]!));
+  });
+
+  it('takes a group of 20,000 runs in linear time', () => {
+    // Pre-merge check regression: one 19,991-run /ActualText group took 2.7 s per call, on
+    // the main thread, on every render while one of its runs was selected.
+    const n = 20_000;
+    const row = (i: number) => run(i, i / n, 0.5, { group: 1 }, 0.004, 0.01);
+    const grid = (i: number) =>
+      run(i, (i % 200) / 200, Math.floor(i / 200) / 100, { group: 1 }, 0.004, 0.01);
+    for (const make of [row, grid]) {
+      const runs = Array.from({ length: n }, (_, i) => make(i));
+      // A copy outside the group, drawn over one of its runs, goes too; one apart does not.
+      runs.push(run(n, runs[777]!.box.x + 0.0001, runs[777]!.box.y, {}, 0.004, 0.01));
+      runs.push(run(n + 1, 0.5, 2, {}, 0.004, 0.01));
+      const t0 = performance.now();
+      const set = removalSet(runs, runs[n - 1]!);
+      expect(performance.now() - t0).toBeLessThan(500);
+      expect(set.runs).toHaveLength(n + 1);
+      expect(set.runs.at(-1)!.id).toBe(n);
+    }
+  });
 });
 
 describe('removedText', () => {

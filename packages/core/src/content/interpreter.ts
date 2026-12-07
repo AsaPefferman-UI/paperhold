@@ -59,11 +59,11 @@ export type Reason =
 
 export interface Resources {
   font(name: string): FontInfo | undefined;
-  /** Whether a /Properties entry carries /ActualText or /Alt. */
+  /** Whether a /Properties entry carries /ActualText, /Alt or /E. */
   propertiesReplaceText(name: string): boolean;
   /** The /MCID of a /Properties entry, if any. */
   propertiesMcid?(name: string): number | null;
-  /** Whether the structure tree gives this page's marked content `mcid` /Alt or /ActualText. */
+  /** Whether the structure tree gives this page's marked content `mcid` /Alt, /ActualText or /E. */
   mcidAltText?(mcid: number): boolean;
   /** A form XObject's bounding box in its own space and its /Matrix; undefined for others. */
   form(name: string): { bbox: [number, number, number, number]; matrix: Matrix } | undefined;
@@ -108,9 +108,9 @@ export interface Run {
 }
 
 /**
- * Marked content whose inline properties carry /ActualText or /Alt. Its text can be removed
- * only all together, and then the BDC and EMC operators go too, so no replacement text is
- * left behind describing words that are gone.
+ * Marked content whose inline properties carry /ActualText, /Alt or /E (expansion text). Its
+ * text can be removed only all together, and then the BDC and EMC operators go too, so no
+ * replacement text is left behind describing words that are gone.
  */
 export interface Span {
   id: number;
@@ -686,7 +686,7 @@ export function interpret(content: Uint8Array, res: Resources): Interpretation {
         if (props instanceof Map) {
           const id = props.get('MCID');
           if (typeof id === 'number' && Number.isInteger(id)) mcid = id;
-          if (props.has('ActualText') || props.has('Alt')) {
+          if (props.has('ActualText') || props.has('Alt') || props.has('E')) {
             entry.kind = 'inline-alt';
             entry.span = { id: spans.length, cuts: [{ start, end, keep: '' }], runs: [] };
             spans.push(entry.span);

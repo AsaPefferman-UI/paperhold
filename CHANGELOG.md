@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+## [1.2.1] - 2026-12-07
+
 ### Fixed
 
 - Edit PDF: removing an abbreviation drawn with expansion text (`/E`, such as "Conf." spelled
@@ -196,7 +198,8 @@ First public release.
 - Landing hero screenshot regenerated with the new header, now `merge-tool.webp` (67 KB; the
   grain made the PNG 323 KB).
 
-[Unreleased]: https://github.com/AsaPefferman-UI/paperhold/compare/v1.2.0...HEAD
+[Unreleased]: https://github.com/AsaPefferman-UI/paperhold/compare/v1.2.1...HEAD
+[1.2.1]: https://github.com/AsaPefferman-UI/paperhold/compare/v1.2.0...v1.2.1
 [1.2.0]: https://github.com/AsaPefferman-UI/paperhold/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/AsaPefferman-UI/paperhold/compare/v1.0.2...v1.1.0
 [1.0.2]: https://github.com/AsaPefferman-UI/paperhold/compare/v1.0.1...v1.0.2

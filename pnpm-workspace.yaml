@@ -7,12 +7,8 @@ onlyBuiltDependencies: []
 strictDepBuilds: true
 # Refuse versions published less than 7 days ago (minutes).
 minimumReleaseAge: 10080
-# Security exception (2026-12-04): cross-spawn <7.1.1 (via eslint, dev only) has Windows command
-# injection advisories (GHSA-ghv9-86vm-4v8m, GHSA-m6qr-m48x-3xhh, GHSA-w3gc-668g-rf8f), all fixed
-# in 7.1.1, which is younger than the 7-day rule above until 2026-12-05 23:09 UTC. Exempt only
-# that version and pin it. REMOVE the exclude after 2026-12-05; the pin can go once eslint's own
-# range resolves to >=7.1.1.
-minimumReleaseAgeExclude:
-  - cross-spawn@7.1.1
+# Security pin: cross-spawn <7.1.1 (via eslint, dev only) has Windows command injection
+# advisories (GHSA-ghv9-86vm-4v8m, GHSA-m6qr-m48x-3xhh, GHSA-w3gc-668g-rf8f). Pin a fixed version;
+# the override can go once eslint's own range resolves to a fixed one.
 overrides:
   cross-spawn: 8.0.0

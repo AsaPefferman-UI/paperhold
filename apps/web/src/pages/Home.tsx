@@ -3,8 +3,27 @@ import { contentSecurityPolicy } from '../../security-headers.ts';
 import { Icon } from '../components/Icon.tsx';
 import { Link } from '../router.tsx';
 import { SITE } from '../site.ts';
-import { PAGES, TOOL_GROUPS } from '../tools.ts';
+import { PAGES, TOOL_GROUPS, type ToolGroup } from '../tools.ts';
 import '../landing.css';
+
+/**
+ * Which tool groups share a white box on the index, in order. Edit has a single tool, so Sign and
+ * secure sits below it in the same box. Any group not listed gets a box of its own.
+ */
+const BOXES: readonly (readonly string[])[] = [
+  ['Edit', 'Sign and secure'],
+  ['Arrange'],
+  ['Convert'],
+];
+
+const indexBoxes: ToolGroup[][] = (() => {
+  const byTitle = new Map(TOOL_GROUPS.map((g) => [g.title, g]));
+  const boxes = BOXES.map((titles) => titles.flatMap((t) => byTitle.get(t) ?? []));
+  const placed = new Set(boxes.flat());
+  return [...boxes, ...TOOL_GROUPS.filter((g) => !placed.has(g)).map((g) => [g])].filter(
+    (b) => b.length > 0,
+  );
+})();
 
 /** Glide to the tool index (instant under reduced motion) and start keyboard focus there. */
 function toTools(e: MouseEvent<HTMLAnchorElement>) {
@@ -48,22 +67,26 @@ export default function Home() {
           All tools
         </h2>
         <div className="index-groups">
-          {TOOL_GROUPS.map((g) => (
-            <div key={g.title} className="index-group">
-              <h3>{g.title}</h3>
-              <ul>
-                {g.tools.map((t, i) => (
-                  <li key={t.path}>
-                    <Link href={t.path} className="index-link">
-                      <span className="tab" data-tone={i % 4} aria-hidden="true">
-                        {t.tab.slice(0, 1)}
-                      </span>
-                      <span className="index-name">{t.name}</span>
-                      <span className="index-desc">{t.description}</span>
-                    </Link>
-                  </li>
-                ))}
-              </ul>
+          {indexBoxes.map((box) => (
+            <div key={box[0]!.title} className="index-group">
+              {box.map((g) => (
+                <div key={g.title} className="index-section">
+                  <h3>{g.title}</h3>
+                  <ul>
+                    {g.tools.map((t, i) => (
+                      <li key={t.path}>
+                        <Link href={t.path} className="index-link">
+                          <span className="tab" data-tone={i % 4} aria-hidden="true">
+                            {t.tab.slice(0, 1)}
+                          </span>
+                          <span className="index-name">{t.name}</span>
+                          <span className="index-desc">{t.description}</span>
+                        </Link>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              ))}
             </div>
           ))}
         </div>

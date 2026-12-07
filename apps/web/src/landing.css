@@ -99,6 +99,13 @@
     color: var(--ink-soft);
   }
 
+  /* A second group in the same box starts below a divider, like the rows above it. */
+  .index-section + .index-section {
+    margin-top: var(--space-2);
+    padding-top: var(--space-4);
+    border-top: 1px solid var(--paper-edge);
+  }
+
   .index-group ul {
     list-style: none;
     margin: 0;
@@ -114,7 +121,6 @@
     /* Bleeds into the card's padding so the hover fill has room around the text. */
     margin-inline: calc(-1 * var(--space-2));
     padding: var(--space-3) var(--space-2);
-    border-top: 1px solid var(--paper-edge);
     border-radius: var(--radius);
     color: var(--ink);
     text-decoration: none;
@@ -126,8 +132,10 @@
     }
   }
 
-  .index-group li:first-child .index-link {
-    border-top: 0;
+  /* Row lines sit on the list items, not the rounded links, so they stay straight to the ends
+     like the divider between sections. */
+  .index-group li + li {
+    border-top: 1px solid var(--paper-edge);
   }
 
   .index-link .tab {

@@ -6,6 +6,11 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Changed
+
+- Home page index: Sign and secure now sits below Edit in the same box (Edit has one tool), so
+  the index shows three boxes. The header menus keep all four groups.
+
 ## [1.2.1] - 2026-12-07
 
 ### Fixed

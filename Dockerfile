@@ -1,8 +1,9 @@
 # Self-host image: static build served by unprivileged nginx with the production CSP.
-FROM node:24-slim AS build
+FROM node:26-slim AS build
 WORKDIR /app
-RUN corepack enable
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml .npmrc ./
+# Node 25+ no longer ships corepack: install the pnpm version pinned in package.json.
+RUN npm install -g "$(node -p "require('./package.json').packageManager")"
 COPY apps/web/package.json apps/web/
 COPY packages/core/package.json packages/core/
 RUN pnpm install --frozen-lockfile

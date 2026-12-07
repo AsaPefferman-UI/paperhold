@@ -5,8 +5,8 @@ must keep it that way.
 
 ## Setup
 
-Requires Node 24 (see `.nvmrc`) and pnpm (the exact version is pinned in `package.json`; use
-`corepack pnpm` or `npx pnpm@<version>` if you do not have it).
+Requires Node 26 (see `.nvmrc`) and pnpm (the exact version is pinned in `package.json`; use
+`npx pnpm@<version>` if you do not have it).
 
 ```sh
 pnpm install

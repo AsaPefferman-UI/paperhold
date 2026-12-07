@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-07
+
 ### Added
 
 - A light / dark mode toggle at the right end of the header. Until it is used the site follows
@@ -15,6 +17,10 @@ All notable changes to this project are documented here. The format is based on
 
 - Home page index: Sign and secure now sits below Edit in the same box (Edit has one tool), so
   the index shows three boxes. The header menus keep all four groups.
+- Node.js 26 for building, testing and the self-host image (was 24). The image now installs
+  pnpm with npm, since Node 26 no longer ships corepack. Contributors need Node 26 (`.nvmrc`).
+- Dependency updates: cross-spawn 8 (dev only), Vite 8.4, Vitest 5.1.2, ESLint 10.16,
+  typescript-eslint 8.74 and type packages.
 
 ## [1.2.1] - 2026-12-07
 
@@ -208,7 +214,8 @@ First public release.
 - Landing hero screenshot regenerated with the new header, now `merge-tool.webp` (67 KB; the
   grain made the PNG 323 KB).
 
-[Unreleased]: https://github.com/AsaPefferman-UI/paperhold/compare/v1.2.1...HEAD
+[Unreleased]: https://github.com/AsaPefferman-UI/paperhold/compare/v1.3.0...HEAD
+[1.3.0]: https://github.com/AsaPefferman-UI/paperhold/compare/v1.2.1...v1.3.0
 [1.2.1]: https://github.com/AsaPefferman-UI/paperhold/compare/v1.2.0...v1.2.1
 [1.2.0]: https://github.com/AsaPefferman-UI/paperhold/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/AsaPefferman-UI/paperhold/compare/v1.0.2...v1.1.0

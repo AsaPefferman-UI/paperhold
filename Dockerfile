@@ -1,5 +1,5 @@
 # Self-host image: static build served by unprivileged nginx with the production CSP.
-FROM node:24-slim AS build
+FROM node:26-slim AS build
 WORKDIR /app
 RUN corepack enable
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml .npmrc ./

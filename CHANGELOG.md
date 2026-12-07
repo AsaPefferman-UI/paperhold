@@ -6,6 +6,11 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Added
+
+- A light / dark mode toggle at the right end of the header. Until it is used the site follows
+  the system setting, as before; the choice is kept in this browser (explained on `/privacy`).
+
 ### Changed
 
 - Home page index: Sign and secure now sits below Edit in the same box (Edit has one tool), so

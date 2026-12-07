@@ -4,6 +4,7 @@ import { SITE } from '../site.ts';
 import { TOOL_GROUPS } from '../tools.ts';
 import { Icon } from './Icon.tsx';
 import { Logo } from './Logo.tsx';
+import { ThemeToggle } from './ThemeToggle.tsx';
 import { UpdateBanner } from './UpdateBanner.tsx';
 import './Layout.css';
 
@@ -84,6 +85,7 @@ export function Layout({ path, children }: { path: string; children: ReactNode }
               })}
             </ul>
           </nav>
+          <ThemeToggle />
         </div>
       </header>
       <UpdateBanner />

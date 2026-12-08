@@ -13,6 +13,7 @@ import { PAGES, TOOLS } from '../apps/web/src/tools.ts';
 const BASE = process.env.BASE_URL ?? 'http://localhost:3103';
 const LIGHTHOUSE = 'lighthouse@13.6.0';
 const MIN = { performance: 0.9, accessibility: 1 };
+const ATTEMPTS = 5;
 const paths = (process.env.LH_PATHS?.split(',') ??
   [...PAGES, ...TOOLS].map((p) => p.path)) as string[];
 const out = mkdtempSync(join(tmpdir(), 'lh-'));
@@ -38,7 +39,8 @@ for (const path of paths) {
   const quoted =
     process.platform === 'win32' ? args.map((x) => (x.includes(' ') ? `"${x}"` : x)) : args;
   // Lighthouse sometimes crashes while tracing headless Chrome on CI runners (e.g. NO_NAVSTART).
-  // Retry only those crashes; a completed run with low scores still fails below.
+  // Retry only those crashes; a completed run with low scores still fails below. The crashes
+  // come in bursts (three in a row on one page, Dec 2026), so wait longer before each retry.
   for (let attempt = 1; ; attempt++) {
     try {
       execFileSync('npx', quoted, {
@@ -48,8 +50,12 @@ for (const path of paths) {
       });
       break;
     } catch (err) {
-      if (attempt >= 3) throw err;
-      console.warn(`Lighthouse crashed on ${path} (attempt ${attempt}/3); retrying.`);
+      if (attempt >= ATTEMPTS) throw err;
+      const wait = 5 * attempt;
+      console.warn(
+        `Lighthouse crashed on ${path} (attempt ${attempt}/${ATTEMPTS}); retrying in ${wait} s.`,
+      );
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, wait * 1000);
     }
   }
   const lhr = JSON.parse(readFileSync(report, 'utf8')) as {

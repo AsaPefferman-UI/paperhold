@@ -353,8 +353,12 @@ export function readFont(ctx: PDFContext, dict: PDFDict): FontInfo {
   return { codeLength, width, ascent, descent, ...(refuse ? { refuse } : {}), ...s };
 }
 
-/** Structure elements walked per document, at most; past it every MCID counts as described. */
-export const MAX_STRUCT_NODES = 200_000;
+/**
+ * Steps allowed in each pass over a structure tree (the walk down /K, the /ParentTree, and the
+ * second walk from the elements it names); past it every MCID counts as described. Each pass
+ * gets its own budget so a large, well-formed tree (a long Word export) is read in full.
+ */
+export const MAX_STRUCT_NODES = 1_000_000;
 
 /** Whether a dictionary carries text that describes or replaces its content. */
 const describes = (d: PDFDict) =>
@@ -389,9 +393,14 @@ function describedMcids(doc: PDFDocument): Map<string, Set<number>> | 'all' {
   const step = () => {
     if (++steps > MAX_STRUCT_NODES) throw new TooBig();
   };
+  const nextPass = () => {
+    steps = 0;
+  };
   try {
     const root = dictOf(ctx, doc.catalog.get(PDFName.of('StructTreeRoot')));
-    const seen = new Set<string>();
+    // Each element is walked at most twice: once undescribed, and again if the /ParentTree shows
+    // it is described after all (its own /K may list MCIDs the tree's array leaves out).
+    const seen = new Map<string, boolean>();
     type Item = { node: PDFObject | undefined; alt: boolean; pg: PDFObject | string | undefined };
     const stack: Item[] = [{ node: get(root, 'K'), alt: false, pg: undefined }];
     const walk = () => {
@@ -400,8 +409,9 @@ function describedMcids(doc: PDFDocument): Map<string, Set<number>> | 'all' {
         const { node, alt, pg } = stack.pop()!;
         if (node instanceof PDFRef) {
           const key = String(node);
-          if (seen.has(key)) continue;
-          seen.add(key);
+          const was = seen.get(key);
+          if (was === true || (was === false && !alt)) continue;
+          seen.set(key, alt);
         }
         const v = lookup(ctx, node);
         if (v instanceof PDFNumber) {
@@ -420,6 +430,7 @@ function describedMcids(doc: PDFDocument): Map<string, Set<number>> | 'all' {
       }
     };
     walk();
+    nextPass();
 
     // Whether an element or one of its ancestors (by /P) describes its content, memoized.
     const ancestry = new Map<string, boolean>();
@@ -463,6 +474,7 @@ function describedMcids(doc: PDFDocument): Map<string, Set<number>> | 'all' {
     const parentTree = get(root, 'ParentTree');
     if (parentTree) trees.push(parentTree);
     const treeSeen = new Set<string>();
+    const queued = new Set<string>();
     while (trees.length > 0) {
       step();
       const t = trees.pop()!;
@@ -487,12 +499,20 @@ function describedMcids(doc: PDFDocument): Map<string, Set<number>> | 'all' {
           const up = describedUp(element);
           const page = list instanceof PDFArray && key !== undefined ? pageOf.get(key) : undefined;
           if (list instanceof PDFArray && up) add(page, mcid);
-          // Walk the element's own /K too: it may list MCIDs the array does not.
+          // Walk the element's own /K too: it may list MCIDs the array does not. An element owns
+          // many MCIDs; queue it once.
           const e = dictOf(ctx, element);
-          if (e) stack.push({ node: element, alt: up, pg: get(e, 'Pg') ?? page });
+          if (!e) return;
+          if (element instanceof PDFRef) {
+            const key = String(element);
+            if (queued.has(key)) return;
+            queued.add(key);
+          }
+          stack.push({ node: element, alt: up, pg: get(e, 'Pg') ?? page });
         });
       }
     }
+    nextPass();
     walk();
   } catch {
     result = 'all';

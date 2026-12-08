@@ -89,8 +89,10 @@ describes with `/Alt`, `/ActualText` or `/E` (on the element or an ancestor) is 
 `tagged-alt-text`, since removing it would leave that description in the file. Malformed trees
 are read generously: elements are found from `/K` and from the `/ParentTree` (whose arrays map
 each page's MCIDs to their elements; ancestors are then followed by `/P`), and any dictionary
-with an `/MCID` counts as a marked-content reference. The walk is capped at 200,000 nodes and,
-past it, every MCID'd text counts as described.
+with an `/MCID` counts as a marked-content reference. Each pass (down `/K`, the `/ParentTree`,
+and the second walk from the elements it names) is capped at 1,000,000 steps and, past it, every
+MCID'd text counts as described. An element is queued from the `/ParentTree` once, and walked
+again only if the tree shows it is described after `/K` found it undescribed.
 
 *Editor.* An "Existing text" toggle outlines every chain pdf.js also sees there (pdf.js supplies
 the label; core decides what is removable). Picking one, on the page or in a "Text on this page"

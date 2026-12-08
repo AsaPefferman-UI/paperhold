@@ -50,7 +50,9 @@ export default function Home() {
       <section className="hero" aria-labelledby="hero-title">
         <div className="hero-copy">
           <h1 id="hero-title">Your PDFs never leave this tab</h1>
-          <p className="hero-lede">Merge, split, compress, sign and OCR, all on your own device.</p>
+          <p className="hero-lede">
+            Edit, merge, split, compress, sign and OCR, all on your own device.
+          </p>
           <div className="hero-actions">
             <a className="button button-primary" href="#tools" onClick={toTools}>
               Choose a tool

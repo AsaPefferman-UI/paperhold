@@ -64,6 +64,11 @@ import './Edit.css';
 /** What a save returns: core's result, and pdf.js's check when text was removed. */
 type SavedResult = EditResult & { check?: RemovalCheck };
 
+/** Zoom levels, as multiples of the page's width when it fits. */
+const ZOOMS = [1, 1.5, 2, 3];
+/** Widest the page is drawn, in CSS pixels (the device pixel ratio is applied on top, up to 2). */
+const MAX_DRAW = 2400;
+
 const LEAVE_MESSAGE =
   'You have edits that are not saved. If you leave, you will lose your changes. Continue?';
 
@@ -83,7 +88,9 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
   const [images, setImages] = useState<ImageSource[]>([]);
   const [announcement, setAnnouncement] = useState('');
   const [imageError, setImageError] = useState('');
-  const view = usePage(file?.file ?? null, page);
+  const [zoom, setZoom] = useState(1);
+  const drawWidth = Math.min(MAX_DRAW, Math.round(800 * zoom));
+  const view = usePage(file?.file ?? null, page, drawWidth);
   const { state, runLocal, cancel, reset } = useOperation('edit');
   /** Showing the text already on the page, to remove or replace it. */
   const [textMode, setTextMode] = useState(false);
@@ -120,6 +127,10 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
   const [ghost, setGhost] = useState<{ a: Point; b: Point } | null>(null);
   /** The text item being typed on the page. */
   const [inline, setInline] = useState<number | null>(null);
+  /** The page number as typed, until it is a page that exists. */
+  const [pageDraft, setPageDraft] = useState<string | null>(null);
+  const top = useRef<HTMLDivElement>(null);
+  const viewport = useRef<HTMLDivElement>(null);
   /**
    * Showing the page as edited (Edit) or as it will be saved (Result). Unset: Result once the
    * file is saved, Edit otherwise.
@@ -190,6 +201,37 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
       removeGuard();
     };
   }, [unsaved]);
+
+  // The sticky bar's height, so focused items scroll clear of it (WCAG 2.4.11).
+  useEffect(() => {
+    const bar = top.current;
+    if (!bar) return;
+    const root = document.documentElement;
+    const measure = () => root.style.setProperty('--edit-bar-height', `${bar.offsetHeight}px`);
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(bar);
+    return () => {
+      observer.disconnect();
+      root.style.removeProperty('--edit-bar-height');
+    };
+  }, [pageCount]);
+
+  // Ctrl (or Cmd) with the wheel zooms the page, as in other viewers.
+  useEffect(() => {
+    const el = viewport.current;
+    if (!el) return;
+    const onWheel = (e: WheelEvent) => {
+      if (!e.ctrlKey && !e.metaKey) return;
+      e.preventDefault();
+      setZoom((z) => {
+        const i = ZOOMS.indexOf(z);
+        return ZOOMS[clamp(i + (e.deltaY < 0 ? 1 : -1), 0, ZOOMS.length - 1)]!;
+      });
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onWheel);
+  }, [pageCount]);
 
   // Release image URLs when they are replaced or the tool closes.
   const forgetImages = () => {
@@ -490,6 +532,14 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
       disarm('Cancelled.');
       return;
     }
+    if (
+      (e.key === 'PageUp' || e.key === 'PageDown') &&
+      !target.matches('input, textarea, select')
+    ) {
+      e.preventDefault();
+      goTo(page + (e.key === 'PageDown' ? 1 : -1));
+      return;
+    }
     if (target.matches('input, textarea, select')) return; // keep native undo in fields
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
       e.preventDefault();
@@ -557,6 +607,18 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
         ? 'Click the page where the text goes. Press Escape to cancel.'
         : `Click the page where the ${label.toLowerCase()} goes, or drag to draw it. Press Escape to cancel.`,
     );
+  };
+  /** Show page `n` (counted from 0). `typing`: the page number field keeps what was typed. */
+  const goTo = (n: number, typing = false) => {
+    const next = clamp(n, 0, Math.max(0, pageCount - 1));
+    if (!typing) setPageDraft(null);
+    if (next === page) return;
+    setPage(next);
+    setSelected(null);
+    setSelectedRun(null);
+    setInline(null);
+    disarm();
+    say(`Page ${next + 1} of ${pageCount}.`);
   };
   /** A point on the page, from a pointer event. */
   const pointAt = (e: PointerEvent<HTMLElement>): Point | null => {
@@ -647,7 +709,7 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
       return out.files[0]!.bytes.slice().buffer;
     },
     page,
-    800,
+    drawWidth,
   );
 
   /** Start editing a (new) file from scratch. */
@@ -743,78 +805,151 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
           onKeyDown={onEditorKeyDown}
         >
           <h2 id="step-edit">2. Edit the pages</h2>
-          <div className="edit-bar cluster">
-            <div role="group" aria-label="Add to this page" className="edit-add cluster">
-              {KINDS.map(({ kind, label }) => (
+          <div className="edit-top" ref={top}>
+            <div className="edit-bar cluster">
+              <div role="group" aria-label="Add to this page" className="edit-add cluster">
+                {KINDS.map(({ kind, label }) => (
+                  <button
+                    key={kind}
+                    type="button"
+                    className="button"
+                    aria-pressed={kind === 'image' ? undefined : armed === kind}
+                    onClick={(e) => {
+                      if (kind === 'image') {
+                        disarm();
+                        imageInput.current?.click();
+                      } else if (e.detail === 0 || armed === kind) {
+                        // Keyboard, or a second click: put it in the middle of the page.
+                        disarm();
+                        add(kind);
+                      } else {
+                        arm(kind, label);
+                      }
+                    }}
+                  >
+                    {label}
+                  </button>
+                ))}
                 <button
-                  key={kind}
                   type="button"
                   className="button"
-                  aria-pressed={kind === 'image' ? undefined : armed === kind}
-                  onClick={(e) => {
-                    if (kind === 'image') {
-                      disarm();
-                      imageInput.current?.click();
-                    } else if (e.detail === 0 || armed === kind) {
-                      // Keyboard, or a second click: put it in the middle of the page.
-                      disarm();
-                      add(kind);
-                    } else {
-                      arm(kind, label);
-                    }
+                  aria-pressed={textMode}
+                  onClick={() => {
+                    disarm();
+                    setMode('edit');
+                    setTextMode(!textMode);
+                    setSelectedRun(null);
+                    say(
+                      textMode
+                        ? 'Existing text hidden.'
+                        : 'Existing text shown. Pick a piece of text on the page or in “Text on this page” to remove or replace it.',
+                    );
                   }}
                 >
-                  {label}
+                  Existing text
                 </button>
-              ))}
-              <button
-                type="button"
-                className="button"
-                aria-pressed={textMode}
-                onClick={() => {
-                  disarm();
-                  setMode('edit');
-                  setTextMode(!textMode);
-                  setSelectedRun(null);
-                  say(
-                    textMode
-                      ? 'Existing text hidden.'
-                      : 'Existing text shown. Pick a piece of text on the page or in “Text on this page” to remove or replace it.',
-                  );
-                }}
-              >
-                Existing text
-              </button>
-              <input
-                ref={imageInput}
-                type="file"
-                accept="image/png,image/jpeg"
-                className="visually-hidden"
-                tabIndex={-1}
-                aria-hidden="true"
-                onChange={(e) => {
-                  void pickImage(e.target.files?.[0]);
-                  e.currentTarget.value = '';
-                }}
-              />
+                <input
+                  ref={imageInput}
+                  type="file"
+                  accept="image/png,image/jpeg"
+                  className="visually-hidden"
+                  tabIndex={-1}
+                  aria-hidden="true"
+                  onChange={(e) => {
+                    void pickImage(e.target.files?.[0]);
+                    e.currentTarget.value = '';
+                  }}
+                />
+              </div>
+              <div className="edit-history cluster">
+                <button
+                  type="button"
+                  className="button button-quiet"
+                  disabled={history.past.length === 0}
+                  onClick={() => undoRedo('undo')}
+                >
+                  Undo
+                </button>
+                <button
+                  type="button"
+                  className="button button-quiet"
+                  disabled={history.future.length === 0}
+                  onClick={() => undoRedo('redo')}
+                >
+                  Redo
+                </button>
+              </div>
             </div>
-            <div className="edit-history cluster">
-              <button
-                type="button"
-                className="button button-quiet"
-                disabled={history.past.length === 0}
-                onClick={() => undoRedo('undo')}
-              >
-                Undo
-              </button>
-              <button
-                type="button"
-                className="button button-quiet"
-                disabled={history.future.length === 0}
-                onClick={() => undoRedo('redo')}
-              >
-                Redo
-              </button>
+            <div className="toolbar cluster edit-toolbar">
+              <div role="group" aria-label="View" className="edit-view cluster">
+                <button
+                  type="button"
+                  className="button button-quiet"
+                  aria-pressed={!showResult}
+                  onClick={() => setMode('edit')}
+                >
+                  Edit
+                </button>
+                <button
+                  type="button"
+                  className="button button-quiet"
+                  aria-pressed={showResult}
+                  disabled={items.length === 0}
+                  onClick={() => {
+                    disarm();
+                    setInline(null);
+                    setMode('result');
+                  }}
+                >
+                  Result
+                </button>
+              </div>
+              <div role="group" aria-label="Pages" className="edit-pages cluster">
+                <button
+                  type="button"
+                  className="button button-quiet"
+                  disabled={page === 0}
+                  onClick={() => goTo(page - 1)}
+                >
+                  Previous<span className="visually-hidden"> page</span>
+                </button>
+                <label className="field inline-field">
+                  <span>Page</span>
+                  <input
+                    type="number"
+                    inputMode="numeric"
+                    min={1}
+                    max={pageCount}
+                    value={pageDraft ?? String(page + 1)}
+                    aria-describedby="edit-page-count"
+                    onChange={(e) => {
+                      setPageDraft(e.target.value);
+                      const n = Number(e.target.value);
+                      if (Number.isInteger(n) && n >= 1 && n <= pageCount) goTo(n - 1, true);
+                    }}
+                    onBlur={() => setPageDraft(null)}
+                  />
+                </label>
+                <span id="edit-page-count">of {pageCount}</span>
+                <button
+                  type="button"
+                  className="button button-quiet"
+                  disabled={page >= pageCount - 1}
+                  onClick={() => goTo(page + 1)}
+                >
+                  Next<span className="visually-hidden"> page</span>
+                </button>
+              </div>
+              <label className="field inline-field">
+                <span>Zoom</span>
+                <select value={zoom} onChange={(e) => setZoom(Number(e.target.value))}>
+                  {ZOOMS.map((z) => (
+                    <option key={z} value={z}>
+                      {z === 1 ? 'Fit width' : `${z * 100}%`}
+                    </option>
+                  ))}
+                </select>
+              </label>
             </div>
           </div>
           {imageError && (
@@ -825,48 +960,6 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
 
           <div className="edit-layout">
             <div className="edit-canvas">
-              <div className="toolbar cluster">
-                <div role="group" aria-label="View" className="edit-view cluster">
-                  <button
-                    type="button"
-                    className="button button-quiet"
-                    aria-pressed={!showResult}
-                    onClick={() => setMode('edit')}
-                  >
-                    Edit
-                  </button>
-                  <button
-                    type="button"
-                    className="button button-quiet"
-                    aria-pressed={showResult}
-                    disabled={items.length === 0}
-                    onClick={() => {
-                      disarm();
-                      setInline(null);
-                      setMode('result');
-                    }}
-                  >
-                    Result
-                  </button>
-                </div>
-                <label className="field inline-field">
-                  <span>Page</span>
-                  <select
-                    value={page}
-                    onChange={(e) => {
-                      setPage(Number(e.target.value));
-                      setSelected(null);
-                      setSelectedRun(null);
-                    }}
-                  >
-                    {Array.from({ length: pageCount }, (_, i) => (
-                      <option key={i} value={i}>
-                        {i + 1} of {pageCount}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-              </div>
               {showResult && (
                 <p
                   className={result.status === 'error' ? 'stamp stamp-error' : 'hint'}
@@ -881,12 +974,17 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
                       : 'Making the result…'}
                 </p>
               )}
-              <p className="hint" id="edit-keys">
-                Select an item, then use the arrow keys to move it (hold Shift for bigger steps),
-                Alt with the arrow keys to resize it, Enter to edit its settings (Escape comes back)
-                and Delete to remove it. If your screen reader uses the arrow keys, pick the item in
-                “Items on this page” and type its position and size in the settings instead.
-              </p>
+              <details className="edit-help">
+                <summary>Keyboard and screen reader help</summary>
+                <p className="hint" id="edit-keys">
+                  Select an item, then use the arrow keys to move it (hold Shift for bigger steps),
+                  Alt with the arrow keys to resize it, Enter to edit its settings (Escape comes
+                  back) and Delete to remove it. Choosing a tool with Enter or Space puts it in the
+                  middle of the page. Page Up and Page Down change the page. If your screen reader
+                  uses the arrow keys, pick the item in “Items on this page” and type its position
+                  and size in the settings instead.
+                </p>
+              </details>
               <p className="visually-hidden" id="edit-inline-help">
                 Press Escape or Control+Enter when you are done.
               </p>
@@ -906,131 +1004,141 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
                   </button>
                 </p>
               )}
-              {showResult ? (
-                <div
-                  className="edit-stage edit-result"
-                  style={{ aspectRatio: String(view.info?.aspect ?? 1 / Math.SQRT2) }}
-                  aria-busy={result.status === 'running'}
-                >
-                  {result.status === 'ready' ? (
-                    <img
-                      src={result.url}
-                      alt={`Page ${page + 1} of ${pageCount}, as it will be saved`}
-                      className="edit-page"
-                      draggable={false}
-                    />
-                  ) : (
-                    <span className="page-placeholder" />
-                  )}
-                </div>
-              ) : (
-                <div
-                  className="edit-stage"
-                  ref={stage}
-                  tabIndex={-1}
-                  style={{
-                    aspectRatio: String(view.info?.aspect ?? 1 / Math.SQRT2),
-                    ['--pt' as string]: `calc(100cqw / ${ptWidth})`,
-                  }}
-                  data-armed={armed ?? undefined}
-                  onPointerDown={onStageDown}
-                  onPointerMove={onStageMove}
-                  onPointerUp={onStageUp}
-                  onPointerCancel={() => disarm()}
-                >
-                  {view.url ? (
-                    <img
-                      src={view.url}
-                      alt={`Page ${page + 1} of ${pageCount}`}
-                      className="edit-page"
-                      draggable={false}
-                    />
-                  ) : (
-                    <span className="page-placeholder" />
-                  )}
-                  {removedOnPage.flatMap((it) =>
-                    it.removed.map((r) => (
-                      <span
-                        key={`${it.id}-${r.id}`}
-                        className="edit-removed"
-                        aria-hidden="true"
-                        style={boxStyle(r.box)}
+              <div
+                className="edit-viewport"
+                ref={viewport}
+                role="region"
+                aria-label="Page view"
+                // Focusable so a zoomed page can be scrolled with the keyboard.
+                tabIndex={0}
+                style={{ ['--zoom' as string]: String(zoom) }}
+              >
+                {showResult ? (
+                  <div
+                    className="edit-stage edit-result"
+                    style={{ aspectRatio: String(view.info?.aspect ?? 1 / Math.SQRT2) }}
+                    aria-busy={result.status === 'running'}
+                  >
+                    {result.status === 'ready' ? (
+                      <img
+                        src={result.url}
+                        alt={`Page ${page + 1} of ${pageCount}, as it will be saved`}
+                        className="edit-page"
+                        draggable={false}
                       />
-                    )),
-                  )}
-                  {onPage.filter(isDrawn).map((item) => (
-                    <ItemView
-                      key={item.id}
-                      item={item}
-                      image={item.kind === 'image' ? images[item.image]?.url : undefined}
-                      pagePt={{ width: ptWidth, height: ptHeight }}
-                      selected={item.id === selected}
-                      editing={item.id === inline}
-                      onFocus={() => setSelected(item.id)}
-                      onKeyDown={(e) => onItemKeyDown(e, item)}
-                      onDoubleClick={() => {
-                        if (item.kind === 'text') setInline(item.id);
-                      }}
-                      onPointerDown={(e, mode) => onPointerDown(e, item, mode)}
-                      onPointerMove={onPointerMove}
-                      onPointerUp={endDrag}
-                    />
-                  ))}
-                  {ghost &&
-                    (armed === 'line' ? (
-                      <svg
-                        className="edit-ghost-line"
-                        viewBox="0 0 100 100"
-                        preserveAspectRatio="none"
-                        aria-hidden="true"
-                      >
-                        <line
-                          x1={ghost.a.x * 100}
-                          y1={ghost.a.y * 100}
-                          x2={ghost.b.x * 100}
-                          y2={ghost.b.y * 100}
-                          vectorEffect="non-scaling-stroke"
-                        />
-                      </svg>
                     ) : (
-                      <span
-                        className="edit-ghost"
-                        aria-hidden="true"
-                        style={boxStyle(boxFrom(ghost.a, ghost.b))}
+                      <span className="page-placeholder" />
+                    )}
+                  </div>
+                ) : (
+                  <div
+                    className="edit-stage"
+                    ref={stage}
+                    tabIndex={-1}
+                    style={{
+                      aspectRatio: String(view.info?.aspect ?? 1 / Math.SQRT2),
+                      ['--pt' as string]: `calc(100cqw / ${ptWidth})`,
+                    }}
+                    data-armed={armed ?? undefined}
+                    onPointerDown={onStageDown}
+                    onPointerMove={onStageMove}
+                    onPointerUp={onStageUp}
+                    onPointerCancel={() => disarm()}
+                  >
+                    {view.url ? (
+                      <img
+                        src={view.url}
+                        alt={`Page ${page + 1} of ${pageCount}`}
+                        className="edit-page"
+                        draggable={false}
+                      />
+                    ) : (
+                      <span className="page-placeholder" />
+                    )}
+                    {removedOnPage.flatMap((it) =>
+                      it.removed.map((r) => (
+                        <span
+                          key={`${it.id}-${r.id}`}
+                          className="edit-removed"
+                          aria-hidden="true"
+                          style={boxStyle(r.box)}
+                        />
+                      )),
+                    )}
+                    {onPage.filter(isDrawn).map((item) => (
+                      <ItemView
+                        key={item.id}
+                        item={item}
+                        image={item.kind === 'image' ? images[item.image]?.url : undefined}
+                        pagePt={{ width: ptWidth, height: ptHeight }}
+                        selected={item.id === selected}
+                        editing={item.id === inline}
+                        onFocus={() => setSelected(item.id)}
+                        onKeyDown={(e) => onItemKeyDown(e, item)}
+                        onDoubleClick={() => {
+                          if (item.kind === 'text') setInline(item.id);
+                        }}
+                        onPointerDown={(e, mode) => onPointerDown(e, item, mode)}
+                        onPointerMove={onPointerMove}
+                        onPointerUp={endDrag}
                       />
                     ))}
-                  {inlineItem && (
-                    <InlineText
-                      key={inlineItem.id}
-                      item={inlineItem}
-                      onStart={() => dispatch({ type: 'checkpoint' })}
-                      onChange={(value) => update(inlineItem.id, { text: value }, false)}
-                      onDone={(restore) => {
-                        setInline(null);
-                        if (restore) focusItem(inlineItem.id);
-                      }}
-                    />
-                  )}
-                  {textMode &&
-                    labeled.map((l) => (
-                      <button
-                        key={l.run.id}
-                        type="button"
-                        className="edit-run"
-                        data-state={runState(l.run)}
-                        data-selected={l.run.id === selectedRun || undefined}
-                        aria-pressed={l.run.id === selectedRun}
-                        aria-label={`Existing text “${short(l.label)}”${runStateLabel(l.run)}`}
-                        style={boxStyle(l.run.box)}
-                        onPointerDown={(e) => e.stopPropagation()}
-                        onClick={() => {
-                          setSelectedRun(l.run.id);
-                          setSelected(null);
+                    {ghost &&
+                      (armed === 'line' ? (
+                        <svg
+                          className="edit-ghost-line"
+                          viewBox="0 0 100 100"
+                          preserveAspectRatio="none"
+                          aria-hidden="true"
+                        >
+                          <line
+                            x1={ghost.a.x * 100}
+                            y1={ghost.a.y * 100}
+                            x2={ghost.b.x * 100}
+                            y2={ghost.b.y * 100}
+                            vectorEffect="non-scaling-stroke"
+                          />
+                        </svg>
+                      ) : (
+                        <span
+                          className="edit-ghost"
+                          aria-hidden="true"
+                          style={boxStyle(boxFrom(ghost.a, ghost.b))}
+                        />
+                      ))}
+                    {inlineItem && (
+                      <InlineText
+                        key={inlineItem.id}
+                        item={inlineItem}
+                        onStart={() => dispatch({ type: 'checkpoint' })}
+                        onChange={(value) => update(inlineItem.id, { text: value }, false)}
+                        onDone={(restore) => {
+                          setInline(null);
+                          if (restore) focusItem(inlineItem.id);
                         }}
                       />
-                    ))}
-                </div>
-              )}
+                    )}
+                    {textMode &&
+                      labeled.map((l) => (
+                        <button
+                          key={l.run.id}
+                          type="button"
+                          className="edit-run"
+                          data-state={runState(l.run)}
+                          data-selected={l.run.id === selectedRun || undefined}
+                          aria-pressed={l.run.id === selectedRun}
+                          aria-label={`Existing text “${short(l.label)}”${runStateLabel(l.run)}`}
+                          style={boxStyle(l.run.box)}
+                          onPointerDown={(e) => e.stopPropagation()}
+                          onClick={() => {
+                            setSelectedRun(l.run.id);
+                            setSelected(null);
+                          }}
+                        />
+                      ))}
+                  </div>
+                )}
+              </div>
             </div>
 
             <div className="edit-side">

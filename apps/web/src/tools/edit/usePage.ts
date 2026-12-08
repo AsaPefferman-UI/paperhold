@@ -5,6 +5,8 @@ import { seenText, type SeenText } from '../../lib/existingText.ts';
 import type { PageBox, PageInfo } from '../../lib/thumbnails.ts';
 
 interface Rendered {
+  /** Width the page was drawn at, in CSS pixels. */
+  width?: number;
   url?: string;
   info?: PageInfo;
   annotations?: PageBox[];
@@ -17,8 +19,11 @@ interface OpenDoc {
   pageCount: number;
   /** The PDF has a digital signature field: any edit breaks the signature. */
   signed: boolean;
+  /** Draw page `n` `width` CSS pixels wide; `known` skips reading what is already known of it. */
   render: (
     n: number,
+    width: number,
+    known?: Rendered,
   ) => Promise<{ url: string; info: PageInfo; annotations: PageBox[]; seen: SeenText[] }>;
 }
 
@@ -34,8 +39,14 @@ export interface PageView {
   error: OpError | null;
 }
 
-/** Open the PDF once and render the page being edited, keeping each rendered page. */
-export function usePage(file: File | null, page: number): PageView {
+/** Pages kept drawn; older ones are dropped and drawn again when shown. */
+const KEEP = 12;
+
+/**
+ * Open the PDF once and draw the page being edited `width` CSS pixels wide, keeping the last few
+ * pages drawn. A page drawn smaller is shown until the larger drawing is ready.
+ */
+export function usePage(file: File | null, page: number, width = 800): PageView {
   const [opened, setOpened] = useState<{ file: File; doc?: OpenDoc; error?: OpError } | null>(null);
   const [pages, setPages] = useState<{ doc: OpenDoc | null; map: Map<number, Rendered> }>({
     doc: null,
@@ -68,12 +79,13 @@ export function usePage(file: File | null, page: number): PageView {
           file,
           pageCount: o.doc.numPages,
           signed,
-          render: async (n) => {
-            const r = await renderThumbnail(o.doc, n + 1, 800);
+          render: async (n, w, known) => {
+            const r = await renderThumbnail(o.doc, n + 1, w);
             if (cancelled) URL.revokeObjectURL(r.url);
             else urls.push(r.url);
-            const annotations = await annotationBoxes(o.doc, n + 1).catch(() => []);
-            const seen = await seenText(o.doc, n + 1).catch(() => []);
+            const annotations =
+              known?.annotations ?? (await annotationBoxes(o.doc, n + 1).catch(() => []));
+            const seen = known?.seen ?? (await seenText(o.doc, n + 1).catch(() => []));
             return { ...r, annotations, seen };
           },
         },
@@ -91,8 +103,9 @@ export function usePage(file: File | null, page: number): PageView {
   const map = pages.doc === doc ? pages.map : null;
   const hit = map?.get(page);
 
+  const stale = !hit || (!hit.error && (hit.width ?? 0) < width);
   useEffect(() => {
-    if (!doc || hit) return;
+    if (!doc || !stale) return;
     let cancelled = false;
     const store = (r: Rendered) => {
       if (cancelled) {
@@ -102,19 +115,28 @@ export function usePage(file: File | null, page: number): PageView {
       }
       setPages((s) => {
         const next = new Map(s.doc === doc ? s.map : []);
+        const old = next.get(page);
+        if (old?.url && old.url !== r.url) URL.revokeObjectURL(old.url);
+        next.delete(page); // re-inserted last: the most recently drawn
         next.set(page, r);
+        for (const [n, drawn] of next) {
+          if (next.size <= KEEP) break;
+          if (drawn.url) URL.revokeObjectURL(drawn.url);
+          next.delete(n);
+        }
         return { doc, map: next };
       });
     };
-    doc
-      .render(page)
-      .then(store, () =>
-        store({ error: { code: 'damaged', message: 'This page could not be shown.' } }),
-      );
+    doc.render(page, width, hit).then(
+      (r) => store({ ...r, width }),
+      () => store({ error: { code: 'damaged', message: 'This page could not be shown.' } }),
+    );
     return () => {
       cancelled = true;
     };
-  }, [doc, page, hit]);
+    // `hit` is read for what is already known of the page; a new drawing of it must not restart.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [doc, page, width, stale]);
 
   return {
     pageCount: doc?.pageCount ?? 0,

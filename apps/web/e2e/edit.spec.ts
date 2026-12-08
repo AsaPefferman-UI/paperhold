@@ -206,7 +206,7 @@ test('edit: a password-protected PDF is explained', async ({ page }) => {
 test('edit: ?page= opens that page', async ({ page }) => {
   await page.goto('/edit?page=2');
   await page.getByLabel(PICK).setInputFiles(fixture('simple.pdf'));
-  await expect(page.locator('.toolbar select')).toHaveValue('1');
+  await expect(page.getByLabel('Page', { exact: true })).toHaveValue('2');
   await expect(page.getByRole('img', { name: 'Page 2 of 3' })).toBeVisible();
 });
 
@@ -538,7 +538,7 @@ test('edit: says when removed text may stay on a page sharing the content', asyn
   await expect(note).toBeVisible();
 
   // A page whose only text is inside an embedded graphic says so.
-  await page.locator('.edit-canvas select').selectOption('2');
+  await page.getByLabel('Page', { exact: true }).fill('3');
   await expect(page.getByText('Its text may be inside embedded graphics')).toBeVisible();
 });
 
@@ -708,4 +708,91 @@ test('edit: after saving, keep editing or edit the saved file', async ({ page })
   await expect(existingText(page)).toHaveAttribute('aria-pressed', 'true');
   await expect(textList(page).getByRole('button', { name: TYPED })).toBeVisible();
   await expect(textList(page).getByRole('button', { name: 'Hello from page 1' })).toHaveCount(0);
+});
+
+// ---------- The workspace (v1.4) ----------
+
+test('edit: move between pages with the buttons, the number and Page Down', async ({ page }) => {
+  await page.goto('/edit');
+  await page.getByLabel(PICK).setInputFiles(fixture('simple.pdf'));
+  await expect(page.getByRole('img', { name: 'Page 1 of 3' })).toBeVisible();
+  const previous = page.getByRole('button', { name: 'Previous page' });
+  const next = page.getByRole('button', { name: 'Next page' });
+  const number = page.getByLabel('Page', { exact: true });
+  await expect(previous).toBeDisabled();
+  await next.click();
+  await expect(page.getByRole('img', { name: 'Page 2 of 3' })).toBeVisible();
+  await expect(number).toHaveValue('2');
+  await number.fill('3');
+  await expect(page.getByRole('img', { name: 'Page 3 of 3' })).toBeVisible();
+  await expect(next).toBeDisabled();
+  // A number that is not a page is left as typed and changes nothing.
+  await number.fill('9');
+  await expect(page.getByRole('img', { name: 'Page 3 of 3' })).toBeVisible();
+  await number.blur();
+  await expect(number).toHaveValue('3');
+  await page.locator('.edit-stage').focus();
+  await page.keyboard.press('PageUp');
+  await expect(page.getByRole('img', { name: 'Page 2 of 3' })).toBeVisible();
+});
+
+test('edit: zoom draws the page larger and keeps items in place', async ({ page }) => {
+  await page.goto('/edit');
+  await page.getByLabel(PICK).setInputFiles(fixture('simple.pdf'));
+  const img = page.getByRole('img', { name: 'Page 1 of 3' });
+  await expect(img).toBeVisible();
+  await place(page, 'Rectangle', { x: 0.4, y: 0.6 });
+  const stage = page.locator('.edit-stage');
+  const before = (await stage.boundingBox())!.width;
+  const natural = await img.evaluate((el) => (el as HTMLImageElement).naturalWidth);
+  await page.getByLabel('Zoom').selectOption('2');
+  await expect.poll(async () => (await stage.boundingBox())!.width).toBeCloseTo(before * 2, 0);
+  await expect
+    .poll(() => img.evaluate((el) => (el as HTMLImageElement).naturalWidth))
+    .toBeGreaterThan(natural);
+  // The rectangle keeps its place on the page.
+  expect(Number(await page.getByLabel('From left (%)', { exact: true }).inputValue())).toBeCloseTo(
+    25,
+    0,
+  );
+  const rect = (await page.locator('.edit-rectangle').boundingBox())!;
+  const s = (await stage.boundingBox())!;
+  expect((rect.x - s.x) / s.width).toBeCloseTo(0.25, 2);
+});
+
+test('edit: small existing text has a target at least 24 px tall', async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 812 });
+  await page.goto('/edit');
+  await page.getByLabel(PICK).setInputFiles(fixture('simple.pdf'));
+  await expect(page.getByRole('img', { name: 'Page 1 of 3' })).toBeVisible();
+  await existingText(page).click();
+  const run = page.locator('.edit-run').first();
+  const box = (await run.boundingBox())!;
+  expect(box.height).toBeLessThan(24);
+  const target = await run.evaluate((el) => {
+    const b = getComputedStyle(el, '::before');
+    return el.getBoundingClientRect().height - parseFloat(b.top) - parseFloat(b.bottom);
+  });
+  expect(target).toBeGreaterThanOrEqual(24);
+  // No sideways scrolling at phone width.
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375);
+});
+
+test('no axe violations on edit zoomed in, with the result shown', async ({
+  page,
+  browserName,
+}) => {
+  test.skip(browserName === 'firefox', 'axe is skipped in Firefox, see a11y.spec.ts');
+  await page.goto('/edit');
+  await page.getByLabel(PICK).setInputFiles(fixture('simple.pdf'));
+  await expect(page.getByRole('img', { name: 'Page 1 of 3' })).toBeVisible();
+  await place(page, 'Rectangle');
+  await page.getByLabel('Zoom').selectOption('1.5');
+  await page.getByRole('button', { name: 'Result', exact: true }).click();
+  await expect(page.getByRole('img', { name: 'Page 1 of 3, as it will be saved' })).toBeVisible();
+  const results = await new AxeBuilder({ page })
+    .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
+    .options({ resultTypes: ['violations'] })
+    .analyze();
+  expect(results.violations).toEqual([]);
 });

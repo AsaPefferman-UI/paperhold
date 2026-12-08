@@ -217,6 +217,20 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
     };
   }, [pageCount]);
 
+  // Escape puts a chosen tool down, wherever focus is (Safari does not focus clicked buttons).
+  useEffect(() => {
+    if (!armed) return;
+    const onKey = (e: globalThis.KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      setArmed(null);
+      setGhost(null);
+      placing.current = null;
+      setAnnouncement('Cancelled.');
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [armed]);
+
   // Ctrl (or Cmd) with the wheel zooms the page, as in other viewers.
   useEffect(() => {
     const el = viewport.current;
@@ -528,10 +542,6 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
 
   const onEditorKeyDown = (e: KeyboardEvent<HTMLElement>) => {
     const target = e.target as HTMLElement;
-    if (e.key === 'Escape' && armed) {
-      disarm('Cancelled.');
-      return;
-    }
     if (
       (e.key === 'PageUp' || e.key === 'PageDown') &&
       !target.matches('input, textarea, select')

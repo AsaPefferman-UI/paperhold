@@ -200,6 +200,30 @@ while Fable credits were unavailable) found, and these were fixed with regressio
   among what removal does not reach. Deferred: a per-run (instead of per-page) shared-content
   warning.
 
+### Release 3 (1.4): the workspace
+
+UI only: no change to the edit op, the removal checks or the limits, and no new dependency.
+
+- **Placing.** A tool chosen with a pointer is armed; a click on the page places the item there
+  and a drag draws it. Choosing a tool with the keyboard still puts it in the middle of the page,
+  so the keyboard path is unchanged. Text is typed in place, in a field laid over the item with
+  the same font, size and baseline; the settings' Text field edits the same text. Boxes have
+  eight handles, lines one at each end, text one that changes its size.
+- **Result.** A Result view runs the edit op on the current items in the worker and draws that
+  page of the output with pdf.js. It is the saved file, not a simulation, so it cannot show
+  removed text as hidden when it is gone or gone when it is hidden; the edit view still shows
+  a removal struck through, never painted over. Result runs only when asked for and is
+  cancelled when the items change. It skips the page app's whole-file search for copies
+  (`checkRemoved`), which still runs on Save; core's own check of its output runs as always.
+  After a save the saved file is shown; "Edit the saved file" opens it as the new input,
+  because removals change the page hashes later removals are checked against.
+- **Workspace.** One bar holds the tools, Edit/Result, page controls and zoom, sticky on screens
+  with room, with scroll padding so focused items are not hidden under it. Zoom (to 300%)
+  redraws the page wider, up to 2,400 CSS pixels; the last 12 drawn pages are kept. Existing
+  text gets a pointer target at least 24 px tall.
+- **Kept as it was.** The permanent notice, word for word (the threat model's answer to a
+  cover box being mistaken for redaction).
+
 ## Alternatives rejected
 
 - **White box over the old text, new text on top** (what some tools call editing): leaves the
@@ -210,6 +234,9 @@ while Fable credits were unavailable) found, and these were fixed with regressio
 - **`@pdf-lib/fontkit` and an embedded open font for non-Latin text**: a new dependency and
   about 0.5–1 MB of font; deferred until users ask (Watermark and Page numbers share the limit).
 - **Freehand drawing**: no good keyboard equivalent; deferred.
+- **Masking replaced text in the edit view** so a replacement reads cleanly before saving: it
+  would paint over text that is still in the file, which this ADR rules out. Result shows the
+  saved file instead.
 
 ## Consequences
 

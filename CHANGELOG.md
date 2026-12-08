@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+## [1.3.1] - 2026-12-07
+
 ### Fixed
 
 - Edit PDF: long tagged documents (a long Word export, say) no longer have all their tagged text
@@ -222,7 +224,8 @@ First public release.
 - Landing hero screenshot regenerated with the new header, now `merge-tool.webp` (67 KB; the
   grain made the PNG 323 KB).
 
-[Unreleased]: https://github.com/AsaPefferman-UI/paperhold/compare/v1.3.0...HEAD
+[Unreleased]: https://github.com/AsaPefferman-UI/paperhold/compare/v1.3.1...HEAD
+[1.3.1]: https://github.com/AsaPefferman-UI/paperhold/compare/v1.3.0...v1.3.1
 [1.3.0]: https://github.com/AsaPefferman-UI/paperhold/compare/v1.2.1...v1.3.0
 [1.2.1]: https://github.com/AsaPefferman-UI/paperhold/compare/v1.2.0...v1.2.1
 [1.2.0]: https://github.com/AsaPefferman-UI/paperhold/compare/v1.1.0...v1.2.0

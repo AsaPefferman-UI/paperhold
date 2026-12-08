@@ -36,7 +36,8 @@ import { useOperation } from '../lib/useOperation.ts';
 import type { ToolMeta } from '../tools.ts';
 import { pool } from '../worker/pool.ts';
 import { EMPTY_HISTORY, reducer } from './edit/history.ts';
-import { ItemView } from './edit/ItemView.tsx';
+import { boxFrom, dragPatch, placement, type DragMode, type Point } from './edit/geometry.ts';
+import { InlineText, ItemView } from './edit/ItemView.tsx';
 import {
   boxStyle,
   clamp,
@@ -101,12 +102,23 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
   const imageUrls = useRef<string[]>([]);
   const drag = useRef<{
     id: number;
-    mode: 'move' | 'resize';
+    mode: DragMode;
     startX: number;
     startY: number;
     origin: DrawnItem;
+    /** The item's height as a fraction of the page, for resizing text. */
+    height: number;
     moved: boolean;
   } | null>(null);
+  /** The tool chosen with a pointer, waiting for a click or drag on the page. */
+  const [armed, setArmed] = useState<Kind | null>(null);
+  /** A new item being drawn on the page with a drag. */
+  const placing = useRef<{ start: Point; startX: number; startY: number; moved: boolean } | null>(
+    null,
+  );
+  const [ghost, setGhost] = useState<{ a: Point; b: Point } | null>(null);
+  /** The text item being typed on the page. */
+  const [inline, setInline] = useState<number | null>(null);
   const firstPage = useRef(urlParam(tool, 'page'));
 
   const items = history.present;
@@ -195,6 +207,8 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
     image?: { index: number; aspect: number },
     over: Patch = {},
     before: Item[] = [],
+    /** Type the text on the page rather than in the settings. */
+    inPlace = false,
   ) => {
     const id = nextId.current++;
     const base = { id, page };
@@ -271,9 +285,13 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
     say(
       before.length > 0
         ? `${describe(before[0]!)} will be removed, and ${describe(item)} added in its place. Change the text in the settings.`
-        : `${describe(item)} added to page ${page + 1}. Use the arrow keys to move it.`,
+        : inPlace
+          ? `${describe(item)} added to page ${page + 1}. Type your text, then press Escape.`
+          : `${describe(item)} added to page ${page + 1}. Use the arrow keys to move it.`,
     );
-    if (kind === 'text') {
+    if (kind === 'text' && inPlace) {
+      setInline(id);
+    } else if (kind === 'text') {
       requestAnimationFrame(() => {
         const box = document.getElementById('edit-text');
         if (box instanceof HTMLTextAreaElement) {
@@ -461,6 +479,10 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
 
   const onEditorKeyDown = (e: KeyboardEvent<HTMLElement>) => {
     const target = e.target as HTMLElement;
+    if (e.key === 'Escape' && armed) {
+      disarm('Cancelled.');
+      return;
+    }
     if (target.matches('input, textarea, select')) return; // keep native undo in fields
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
       e.preventDefault();
@@ -471,22 +493,21 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
     }
   };
 
-  // Pointer: drag to move, drag the corner handle to resize.
-  const onPointerDown = (
-    e: PointerEvent<HTMLElement>,
-    item: DrawnItem,
-    mode: 'move' | 'resize',
-  ) => {
+  // Pointer: drag to move, drag a handle to resize.
+  const onPointerDown = (e: PointerEvent<HTMLElement>, item: DrawnItem, mode: DragMode) => {
     if (e.button !== 0) return;
     e.stopPropagation();
     e.currentTarget.setPointerCapture(e.pointerId);
     setSelected(item.id);
+    const r = stage.current?.getBoundingClientRect();
+    const el = (e.currentTarget.closest('[data-item]') ?? e.currentTarget).getBoundingClientRect();
     drag.current = {
       id: item.id,
       mode,
       startX: e.clientX,
       startY: e.clientY,
       origin: item,
+      height: r ? el.height / r.height : 0,
       moved: false,
     };
   };
@@ -494,43 +515,76 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
     const d = drag.current;
     const r = stage.current?.getBoundingClientRect();
     if (!d || !r) return;
-    const dx = (e.clientX - d.startX) / r.width;
-    const dy = (e.clientY - d.startY) / r.height;
     if (!d.moved) {
       if (Math.abs(e.clientX - d.startX) + Math.abs(e.clientY - d.startY) < 3) return;
       d.moved = true;
       dispatch({ type: 'checkpoint' });
       changed();
     }
-    const o = d.origin;
-    let patch: Patch;
-    if (o.kind === 'line') {
-      patch =
-        d.mode === 'resize'
-          ? { x2: round(clamp(o.x2 + dx, 0, 1)), y2: round(clamp(o.y2 + dy, 0, 1)) }
-          : {
-              x1: round(clamp(o.x1 + dx, 0, 1)),
-              y1: round(clamp(o.y1 + dy, 0, 1)),
-              x2: round(clamp(o.x2 + dx, 0, 1)),
-              y2: round(clamp(o.y2 + dy, 0, 1)),
-            };
-    } else if (o.kind === 'text') {
-      patch = { x: round(clamp(o.x + dx, 0, 0.99)), y: round(clamp(o.y + dy, 0, 0.99)) };
-    } else if (d.mode === 'resize') {
-      patch = {
-        width: round(clamp(o.width + dx, MIN, 1 - o.x)),
-        height: round(clamp(o.height + dy, MIN, 1 - o.y)),
-      };
-    } else {
-      patch = {
-        x: round(clamp(o.x + dx, 0, 1 - o.width)),
-        y: round(clamp(o.y + dy, 0, 1 - o.height)),
-      };
-    }
-    dispatch({ type: 'update', id: d.id, patch, record: false });
+    const dx = (e.clientX - d.startX) / r.width;
+    const dy = (e.clientY - d.startY) / r.height;
+    dispatch({
+      type: 'update',
+      id: d.id,
+      patch: dragPatch(d.origin, d.mode, dx, dy, d.height),
+      record: false,
+    });
   };
   const endDrag = () => {
     drag.current = null;
+  };
+
+  const disarm = (message?: string) => {
+    setArmed(null);
+    setGhost(null);
+    placing.current = null;
+    if (message) say(message);
+  };
+  const arm = (kind: Kind, label: string) => {
+    setArmed(kind);
+    setSelected(null);
+    setSelectedRun(null);
+    say(
+      kind === 'text'
+        ? 'Click the page where the text goes. Press Escape to cancel.'
+        : `Click the page where the ${label.toLowerCase()} goes, or drag to draw it. Press Escape to cancel.`,
+    );
+  };
+  /** A point on the page, from a pointer event. */
+  const pointAt = (e: PointerEvent<HTMLElement>): Point | null => {
+    const r = stage.current?.getBoundingClientRect();
+    if (!r || r.width === 0 || r.height === 0) return null;
+    return {
+      x: clamp((e.clientX - r.left) / r.width, 0, 1),
+      y: clamp((e.clientY - r.top) / r.height, 0, 1),
+    };
+  };
+  const onStageDown = (e: PointerEvent<HTMLDivElement>) => {
+    if (!armed || e.button !== 0) {
+      setSelected(null);
+      return;
+    }
+    const p = pointAt(e);
+    if (!p) return;
+    e.preventDefault();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    placing.current = { start: p, startX: e.clientX, startY: e.clientY, moved: false };
+  };
+  const onStageMove = (e: PointerEvent<HTMLDivElement>) => {
+    const pl = placing.current;
+    const p = pl && pointAt(e);
+    if (!pl || !p || armed === 'text') return;
+    if (!pl.moved && Math.abs(e.clientX - pl.startX) + Math.abs(e.clientY - pl.startY) < 3) return;
+    pl.moved = true;
+    setGhost({ a: pl.start, b: p });
+  };
+  const onStageUp = (e: PointerEvent<HTMLDivElement>) => {
+    const pl = placing.current;
+    const kind = armed;
+    if (!pl || !kind) return;
+    const end = pointAt(e) ?? pl.start;
+    disarm();
+    add(kind, undefined, placement(kind, pl.start, end, pl.moved, ptHeight), [], kind === 'text');
   };
 
   const go = () =>
@@ -566,6 +620,10 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
       return { ...out, data };
     });
 
+  const inlineItem =
+    onPage.find(
+      (it): it is Extract<DrawnItem, { kind: 'text' }> => it.id === inline && it.kind === 'text',
+    ) ?? null;
   const otherPages = items.length - onPage.length;
   const saved = state.status === 'done' ? (state.data as SavedResult | undefined) : undefined;
   const removedAfterSave = (saved?.removed ?? []).reduce((n, r) => n + r.runs, 0);
@@ -643,7 +701,19 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
                   key={kind}
                   type="button"
                   className="button"
-                  onClick={() => (kind === 'image' ? imageInput.current?.click() : add(kind))}
+                  aria-pressed={kind === 'image' ? undefined : armed === kind}
+                  onClick={(e) => {
+                    if (kind === 'image') {
+                      disarm();
+                      imageInput.current?.click();
+                    } else if (e.detail === 0 || armed === kind) {
+                      // Keyboard, or a second click: put it in the middle of the page.
+                      disarm();
+                      add(kind);
+                    } else {
+                      arm(kind, label);
+                    }
+                  }}
                 >
                   {label}
                 </button>
@@ -653,6 +723,7 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
                 className="button"
                 aria-pressed={textMode}
                 onClick={() => {
+                  disarm();
                   setTextMode(!textMode);
                   setSelectedRun(null);
                   say(
@@ -729,6 +800,25 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
                 and Delete to remove it. If your screen reader uses the arrow keys, pick the item in
                 “Items on this page” and type its position and size in the settings instead.
               </p>
+              <p className="visually-hidden" id="edit-inline-help">
+                Press Escape or Control+Enter when you are done.
+              </p>
+              {armed && (
+                <p className="edit-armed cluster">
+                  <span>
+                    {armed === 'text'
+                      ? 'Click the page where the text goes.'
+                      : `Click the page where the ${KINDS.find((k) => k.kind === armed)!.label.toLowerCase()} goes, or drag to draw it.`}
+                  </span>
+                  <button
+                    type="button"
+                    className="button button-quiet"
+                    onClick={() => disarm('Cancelled.')}
+                  >
+                    Cancel
+                  </button>
+                </p>
+              )}
               <div
                 className="edit-stage"
                 ref={stage}
@@ -737,7 +827,11 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
                   aspectRatio: String(view.info?.aspect ?? 1 / Math.SQRT2),
                   ['--pt' as string]: `calc(100cqw / ${ptWidth})`,
                 }}
-                onPointerDown={() => setSelected(null)}
+                data-armed={armed ?? undefined}
+                onPointerDown={onStageDown}
+                onPointerMove={onStageMove}
+                onPointerUp={onStageUp}
+                onPointerCancel={() => disarm()}
               >
                 {view.url ? (
                   <img
@@ -766,13 +860,52 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
                     image={item.kind === 'image' ? images[item.image]?.url : undefined}
                     pagePt={{ width: ptWidth, height: ptHeight }}
                     selected={item.id === selected}
+                    editing={item.id === inline}
                     onFocus={() => setSelected(item.id)}
                     onKeyDown={(e) => onItemKeyDown(e, item)}
+                    onDoubleClick={() => {
+                      if (item.kind === 'text') setInline(item.id);
+                    }}
                     onPointerDown={(e, mode) => onPointerDown(e, item, mode)}
                     onPointerMove={onPointerMove}
                     onPointerUp={endDrag}
                   />
                 ))}
+                {ghost &&
+                  (armed === 'line' ? (
+                    <svg
+                      className="edit-ghost-line"
+                      viewBox="0 0 100 100"
+                      preserveAspectRatio="none"
+                      aria-hidden="true"
+                    >
+                      <line
+                        x1={ghost.a.x * 100}
+                        y1={ghost.a.y * 100}
+                        x2={ghost.b.x * 100}
+                        y2={ghost.b.y * 100}
+                        vectorEffect="non-scaling-stroke"
+                      />
+                    </svg>
+                  ) : (
+                    <span
+                      className="edit-ghost"
+                      aria-hidden="true"
+                      style={boxStyle(boxFrom(ghost.a, ghost.b))}
+                    />
+                  ))}
+                {inlineItem && (
+                  <InlineText
+                    key={inlineItem.id}
+                    item={inlineItem}
+                    onStart={() => dispatch({ type: 'checkpoint' })}
+                    onChange={(value) => update(inlineItem.id, { text: value }, false)}
+                    onDone={(restore) => {
+                      setInline(null);
+                      if (restore) focusItem(inlineItem.id);
+                    }}
+                  />
+                )}
                 {textMode &&
                   labeled.map((l) => (
                     <button

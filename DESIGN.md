@@ -53,7 +53,7 @@ icons, Open Graph images and the landing screenshot are regenerated from them wi
 
 - Every colour through a token; dark mode redefines tokens only, under `:root[data-theme='dark']`.
   `public/theme.js` sets `data-theme` before first paint: the choice saved by the header toggle,
-  else the system setting.
+  else light (the default for everyone, whatever the system setting).
 - No modals for tasks; the privacy note is always visible under the tool name.
 - Colour fades carry state; movement is removed under `prefers-reduced-motion`.
 - Touch targets 44px minimum for row actions and buttons.

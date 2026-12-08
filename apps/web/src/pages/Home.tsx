@@ -1,6 +1,7 @@
 import { useEffect, type MouseEvent } from 'react';
 import { contentSecurityPolicy } from '../../security-headers.ts';
 import { Icon } from '../components/Icon.tsx';
+import { ToolIcon } from '../components/ToolIcon.tsx';
 import { Link } from '../router.tsx';
 import { SITE } from '../site.ts';
 import { PAGES, TOOL_GROUPS, type ToolGroup } from '../tools.ts';
@@ -77,7 +78,7 @@ export default function Home() {
                       <li key={t.path}>
                         <Link href={t.path} className="index-link">
                           <span className="tab" data-tone={i % 4} aria-hidden="true">
-                            {t.tab.slice(0, 1)}
+                            <ToolIcon path={t.path} />
                           </span>
                           <span className="index-name">{t.name}</span>
                           <span className="index-desc">{t.description}</span>

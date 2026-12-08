@@ -37,7 +37,9 @@ async function place(page: Page, name: string, at = { x: 0.5, y: 0.5 }) {
 /** The page's box, scrolled into view first. */
 async function stageBox(page: Page) {
   const stage = page.locator('.edit-stage');
-  await stage.scrollIntoViewIfNeeded();
+  // Line its top up under the sticky bar (scroll-padding-top), so a raw mouse
+  // press near the top lands on the page, not on the bar covering it.
+  await stage.evaluate((el) => el.scrollIntoView({ block: 'start' }));
   return (await stage.boundingBox())!;
 }
 
@@ -619,8 +621,8 @@ test('edit: drag a side handle to resize from that side', async ({ page }) => {
   await expect(page.getByRole('img', { name: 'Page 1 of 3' })).toBeVisible();
   await place(page, 'Rectangle');
   const handle = page.locator('.edit-handle[data-handle="w"]');
-  const h = (await handle.boundingBox())!;
   const b = await stageBox(page);
+  const h = (await handle.boundingBox())!;
   await page.mouse.move(h.x + h.width / 2, h.y + h.height / 2);
   await page.mouse.down();
   await page.mouse.move(h.x + h.width / 2 - b.width * 0.1, h.y + h.height / 2, { steps: 5 });

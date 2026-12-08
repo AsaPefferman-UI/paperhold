@@ -44,6 +44,13 @@ export async function openDocument(
   }
 }
 
+/**
+ * Largest canvas drawn, in pixels and per side: under the smallest browser limits (Safari allows
+ * about 16.7 million pixels). A larger request is drawn at this size and scaled up on screen.
+ */
+export const MAX_CANVAS_PIXELS = 16_000_000;
+export const MAX_CANVAS_SIDE = 16_000;
+
 /** Render one page to an object URL of a PNG `width` CSS pixels wide (device-pixel aware). */
 export async function renderThumbnail(
   doc: PDFDocumentProxy,
@@ -52,7 +59,12 @@ export async function renderThumbnail(
 ): Promise<{ url: string; info: PageInfo }> {
   const page = await doc.getPage(pageNumber);
   const base = page.getViewport({ scale: 1 });
-  const scale = (width * Math.min(2, globalThis.devicePixelRatio || 1)) / base.width;
+  const wanted = (width * Math.min(2, globalThis.devicePixelRatio || 1)) / base.width;
+  const scale = Math.min(
+    wanted,
+    Math.sqrt(MAX_CANVAS_PIXELS / (base.width * base.height)),
+    MAX_CANVAS_SIDE / Math.max(base.width, base.height),
+  );
   const viewport = page.getViewport({ scale });
   const canvas = document.createElement('canvas');
   canvas.width = Math.ceil(viewport.width);

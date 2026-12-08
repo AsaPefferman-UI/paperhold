@@ -5,6 +5,9 @@ import { toOpError, type OpError } from '@pdf-tools/core';
 import type { PDFDocumentProxy } from 'pdfjs-dist';
 import { useEffect, useRef, useState } from 'react';
 
+/** Pause after the last change before the result is made again. */
+const SETTLE_MS = 250;
+
 export interface ResultView {
   status: 'idle' | 'running' | 'ready' | 'error';
   url?: string | undefined;
@@ -45,6 +48,9 @@ export function useResult(
     const ctl = new AbortController();
     let destroy: (() => Promise<void>) | undefined;
     (async () => {
+      // Typing changes the items on every key: wait for a pause before making the result.
+      await new Promise((resolve) => setTimeout(resolve, SETTLE_MS));
+      if (ctl.signal.aborted) return;
       const bytes = await make.current(ctl.signal);
       if (ctl.signal.aborted) return;
       const { openDocument } = await import('../../lib/thumbnails.ts');
@@ -78,7 +84,11 @@ export function useResult(
     });
     return () => {
       cancelled = true;
-      if (url) URL.revokeObjectURL(url);
+      if (!url) return;
+      URL.revokeObjectURL(url);
+      // Never show a drawing whose URL is gone (going back to a page before its new one lands).
+      const gone = url;
+      setDrawn((d) => (d?.url === gone ? null : d));
     };
   }, [doc, page, width]);
 

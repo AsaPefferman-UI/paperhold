@@ -89,6 +89,10 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
   const [announcement, setAnnouncement] = useState('');
   const [imageError, setImageError] = useState('');
   const [zoom, setZoom] = useState(1);
+  /** The edits as last saved: nothing to lose until they change again. */
+  const [savedItems, setSavedItems] = useState<Item[] | null>(null);
+  /** Put focus in the editor once it is shown again (after it was replaced or reloaded). */
+  const refocus = useRef(false);
   const drawWidth = Math.min(MAX_DRAW, Math.round(800 * zoom));
   const view = usePage(file?.file ?? null, page, drawWidth);
   const { state, runLocal, cancel, reset } = useOperation('edit');
@@ -187,7 +191,7 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
   }, [pageCount]);
 
   // Unsaved edits: ask before the tab closes or reloads, or the app moves to another page.
-  const unsaved = items.length > 0 && state.status !== 'done';
+  const unsaved = items.length > 0 && state.status !== 'done' && items !== savedItems;
   useEffect(() => {
     if (!unsaved) return;
     const onBeforeUnload = (e: BeforeUnloadEvent) => {
@@ -231,21 +235,30 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
     return () => document.removeEventListener('keydown', onKey);
   }, [armed]);
 
-  // Ctrl (or Cmd) with the wheel zooms the page, as in other viewers.
+  // Ctrl (or Cmd) with the wheel zooms the page, as in other viewers. At either end of the range
+  // the browser's own zoom is left alone.
   useEffect(() => {
     const el = viewport.current;
     if (!el) return;
     const onWheel = (e: WheelEvent) => {
       if (!e.ctrlKey && !e.metaKey) return;
+      const i = ZOOMS.indexOf(zoom);
+      const next = ZOOMS[clamp(i + (e.deltaY < 0 ? 1 : -1), 0, ZOOMS.length - 1)]!;
+      if (next === zoom) return;
       e.preventDefault();
-      setZoom((z) => {
-        const i = ZOOMS.indexOf(z);
-        return ZOOMS[clamp(i + (e.deltaY < 0 ? 1 : -1), 0, ZOOMS.length - 1)]!;
-      });
+      setZoom(next);
     };
     el.addEventListener('wheel', onWheel, { passive: false });
     return () => el.removeEventListener('wheel', onWheel);
-  }, [pageCount]);
+  }, [pageCount, zoom]);
+
+  // After "Keep editing" or "Edit the saved file" the controls that had focus are gone: put it
+  // on the page view instead of leaving it on the document.
+  useEffect(() => {
+    if (!refocus.current || pageCount === 0 || state.status !== 'idle') return;
+    refocus.current = false;
+    viewport.current?.focus();
+  }, [pageCount, state.status]);
 
   // Release image URLs when they are replaced or the tool closes.
   const forgetImages = () => {
@@ -705,11 +718,17 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
       return { ...out, data };
     });
 
+  const badText = items.find(
+    (it) => it.kind === 'text' && unsupportedCharacters(it.text).length > 0,
+  );
+  const emptyText = items.find((it) => it.kind === 'text' && it.text.trim() === '');
   const showResult =
     items.length > 0 && (mode ?? (state.status === 'done' ? 'result' : 'edit')) === 'result';
   const savedFile = state.status === 'done' ? state.files[0] : undefined;
+  /** The edits can't be made yet (text the fonts can't show, or an empty text box). */
+  const blockedText = badText ?? emptyText;
   const result = useResult(
-    showResult && !!file,
+    showResult && !!file && !blockedText,
     // Made again when the edits change, and taken from the saved file once there is one.
     savedFile?.url ?? items,
     async (signal) => {
@@ -730,6 +749,7 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
     setSelectedRun(null);
     setInline(null);
     setMode('edit');
+    setSavedItems(null);
     disarm();
     dispatch({ type: 'clear' });
     setImages([]);
@@ -747,6 +767,7 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
     ).picked[0];
     if (!next) return;
     const at = page;
+    refocus.current = true;
     open(next);
     setPage(at);
     say(`Now editing ${savedFile.name}. Your earlier edits are part of it and can’t be undone.`);
@@ -760,9 +781,6 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
   const saved = state.status === 'done' ? (state.data as SavedResult | undefined) : undefined;
   const removedAfterSave = (saved?.removed ?? []).reduce((n, r) => n + r.runs, 0);
   const copiesAfterSave = saved?.check?.remaining ?? [];
-  const badText = items.find(
-    (it) => it.kind === 'text' && unsupportedCharacters(it.text).length > 0,
-  );
   const covering = (item: DrawnItem) =>
     item.kind === 'cover' && item.page === page && view.annotations.some((a) => overlaps(a, item));
   const coveredAfterSave =
@@ -975,13 +993,15 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
                   className={result.status === 'error' ? 'stamp stamp-error' : 'hint'}
                   role={result.status === 'error' ? 'alert' : 'status'}
                 >
-                  {result.status === 'error'
-                    ? `The result could not be made: ${result.error!.message}`
-                    : result.status === 'ready'
-                      ? state.status === 'done'
-                        ? `Page ${page + 1} of the saved file. Choose Edit or Keep editing to change it.`
-                        : `Page ${page + 1} as it will be saved. Removed text is gone, not covered. Choose Edit to change it.`
-                      : 'Making the result…'}
+                  {blockedText
+                    ? `Fix the text box on page ${blockedText.page + 1} to see the result.`
+                    : result.status === 'error'
+                      ? `The result could not be made: ${result.error!.message}`
+                      : result.status === 'ready'
+                        ? state.status === 'done'
+                          ? `Page ${page + 1} of the saved file. Choose Edit or Keep editing to change it.`
+                          : `Page ${page + 1} as it will be saved. Removed text is gone, not covered. Choose Edit to change it.`
+                        : 'Making the result…'}
                 </p>
               )}
               <details className="edit-help">
@@ -1327,6 +1347,8 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
             busyLabel="Saving"
             onCancel={cancel}
             onReset={() => {
+              setSavedItems(items);
+              refocus.current = true;
               reset();
               setMode('edit');
             }}
@@ -1344,7 +1366,7 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
             <button
               type="button"
               className="button button-primary button-wide"
-              disabled={items.length === 0 || badText !== undefined}
+              disabled={items.length === 0 || badText !== undefined || emptyText !== undefined}
               onClick={() => {
                 setMode(null);
                 void go();
@@ -1357,6 +1379,11 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
               <p className="hint">
                 Change the text on page {badText.page + 1} first: it has characters the standard PDF
                 fonts cannot show.
+              </p>
+            )}
+            {emptyText && !badText && (
+              <p className="hint">
+                Type some text in the empty text box on page {emptyText.page + 1}, or delete it.
               </p>
             )}
           </RunPanel>

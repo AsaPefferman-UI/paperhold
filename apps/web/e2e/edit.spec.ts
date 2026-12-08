@@ -796,3 +796,66 @@ test('no axe violations on edit zoomed in, with the result shown', async ({
     .analyze();
   expect(results.violations).toEqual([]);
 });
+
+// ---------- Review fixes (v1.4) ----------
+
+test('edit: a very tall page zoomed in is drawn within the canvas limits', async ({ page }) => {
+  // 612 × 14,400 pt, the largest page PDF allows: at 300% it would need a huge canvas.
+  const doc = await PDFDocument.create();
+  doc.addPage([612, 14400]).drawText('Top of a long strip', { x: 40, y: 14340, size: 24 });
+  const bytes = Buffer.from(await doc.save());
+  await page.goto('/edit');
+  await page
+    .getByLabel(PICK)
+    .setInputFiles({ name: 'strip.pdf', mimeType: 'application/pdf', buffer: bytes });
+  const img = page.getByRole('img', { name: 'Page 1 of 1' });
+  await expect(img).toBeVisible();
+  await page.getByLabel('Zoom').selectOption('3');
+  const size = () =>
+    img.evaluate((el) => {
+      const i = el as HTMLImageElement;
+      return { w: i.naturalWidth, h: i.naturalHeight, done: i.complete };
+    });
+  await expect.poll(async () => (await size()).w).toBeGreaterThan(0);
+  await page.waitForTimeout(500);
+  const s = await size();
+  expect(s.h).toBeLessThanOrEqual(16000);
+  expect(s.w * s.h).toBeLessThanOrEqual(16_000_000);
+  await expect(page.getByText('This page could not be shown.')).toHaveCount(0);
+});
+
+test('edit: an empty text box stops Save and Result, and says why', async ({ page }) => {
+  await page.goto('/edit');
+  await page.getByLabel(PICK).setInputFiles(fixture('simple.pdf'));
+  await expect(page.getByRole('img', { name: 'Page 1 of 3' })).toBeVisible();
+  await place(page, 'Text', { x: 0.3, y: 0.3 });
+  await expect(page.locator('#edit-text-inline')).toBeFocused();
+  await page.keyboard.press('Backspace');
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('button', { name: 'Save edited PDF' })).toBeDisabled();
+  await expect(page.getByText('Type some text in the empty text box on page 1')).toBeVisible();
+  await page.getByRole('button', { name: 'Result', exact: true }).click();
+  await expect(page.getByText('Fix the text box on page 1 to see the result.')).toBeVisible();
+});
+
+test('edit: Keep editing puts focus on the page and does not ask before leaving', async ({
+  page,
+}) => {
+  const dialogs: string[] = [];
+  page.on('dialog', (d) => {
+    dialogs.push(d.type());
+    void d.dismiss();
+  });
+  await page.goto('/edit');
+  await page.getByLabel(PICK).setInputFiles(fixture('simple.pdf'));
+  await expect(page.getByRole('img', { name: 'Page 1 of 3' })).toBeVisible();
+  await place(page, 'Rectangle');
+  await page.getByRole('button', { name: 'Save edited PDF' }).click();
+  await expect(page.getByText(DONE)).toBeVisible();
+  await page.getByRole('button', { name: 'Keep editing' }).click();
+  await expect(page.getByRole('region', { name: 'Page view' })).toBeFocused();
+  // Nothing changed since the save: leaving does not ask.
+  await page.locator('header a.wordmark').click();
+  expect(new URL(page.url()).pathname).toBe('/');
+  expect(dialogs).toEqual([]);
+});

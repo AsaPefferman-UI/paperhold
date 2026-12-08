@@ -103,7 +103,8 @@ export function usePage(file: File | null, page: number, width = 800): PageView 
   const map = pages.doc === doc ? pages.map : null;
   const hit = map?.get(page);
 
-  const stale = !hit || (!hit.error && (hit.width ?? 0) < width);
+  // A failed drawing is tried again at another width (the failure may have been its size).
+  const stale = !hit || (hit.error ? hit.width !== width : (hit.width ?? 0) < width);
   useEffect(() => {
     if (!doc || !stale) return;
     let cancelled = false;
@@ -129,7 +130,7 @@ export function usePage(file: File | null, page: number, width = 800): PageView 
     };
     doc.render(page, width, hit).then(
       (r) => store({ ...r, width }),
-      () => store({ error: { code: 'damaged', message: 'This page could not be shown.' } }),
+      () => store({ width, error: { code: 'damaged', message: 'This page could not be shown.' } }),
     );
     return () => {
       cancelled = true;

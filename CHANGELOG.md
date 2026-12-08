@@ -26,6 +26,8 @@ All notable changes to this project are documented here. The format is based on
   "Keyboard and screen reader help" section that opens on request.
 - Edit PDF: "Start over" after saving is now "Keep editing" (it always kept the edits).
 - Edit PDF: small existing text has a pointer target at least 24 px tall.
+- Pages are drawn at most 16 million pixels (and 16,000 px a side), so zooming in on a phone or
+  tablet, or opening a very tall page, no longer fails to draw; past that the page is scaled up.
 - `/edit.md` describes the editor's own steps and what removal does and does not do.
 
 ## [1.3.1] - 2026-12-07

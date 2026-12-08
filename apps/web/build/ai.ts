@@ -172,9 +172,16 @@ export function toolMarkdown(site: SiteConfig, t: ToolMeta): string {
     '',
     `1. Open ${url}.`,
     '2. Choose the file (or drop it on the page).',
-    params.length ? '3. Check the settings.' : '3. Follow the prompts on the page.',
-    '4. Run it, then download the result.',
+    ...(t.steps
+      ? t.steps.map((s, i) => `${i + 3}. ${s}`)
+      : [
+          params.length ? '3. Check the settings.' : '3. Follow the prompts on the page.',
+          '4. Run it, then download the result.',
+        ]),
     '',
+    ...(t.notes
+      ? ['## What it does and does not do', '', ...t.notes.map((n) => `- ${n}`), '']
+      : []),
     ...(params.length
       ? [
           '## Pre-filled links',

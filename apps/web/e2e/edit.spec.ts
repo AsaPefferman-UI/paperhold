@@ -648,3 +648,64 @@ test('no axe violations on edit while typing on the page', async ({ page, browse
     .analyze();
   expect(results.violations).toEqual([]);
 });
+
+// ---------- The result (v1.4) ----------
+
+test('edit: Result shows the page as it will be saved', async ({ page }) => {
+  await page.goto('/edit');
+  await page.getByLabel(PICK).setInputFiles(fixture('simple.pdf'));
+  await expect(page.getByRole('img', { name: 'Page 1 of 3' })).toBeVisible();
+  const result = page.getByRole('button', { name: 'Result', exact: true });
+  await expect(result).toBeDisabled();
+
+  await existingText(page).click();
+  await textList(page).getByRole('button', { name: 'Hello from page 1' }).click();
+  await page.locator('#edit-properties').getByRole('button', { name: 'Replace' }).click();
+  await page.locator('#edit-text').fill(TYPED);
+  await result.click();
+  await expect(result).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByRole('img', { name: 'Page 1 of 3, as it will be saved' })).toBeVisible();
+  await expect(page.getByText('Removed text is gone, not covered.')).toBeVisible();
+  // Nothing drawn over it: no items, no struck-through runs.
+  await expect(items(page)).toHaveCount(0);
+  await expect(page.locator('.edit-removed')).toHaveCount(0);
+
+  // Adding something goes back to editing.
+  await place(page, 'Rectangle');
+  await expect(page.getByRole('button', { name: 'Edit', exact: true }).last()).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  );
+  await expect(items(page)).toHaveCount(2);
+});
+
+test('edit: after saving, keep editing or edit the saved file', async ({ page }) => {
+  await page.goto('/edit');
+  await page.getByLabel(PICK).setInputFiles(fixture('simple.pdf'));
+  await expect(page.getByRole('img', { name: 'Page 1 of 3' })).toBeVisible();
+  await existingText(page).click();
+  await textList(page).getByRole('button', { name: 'Hello from page 1' }).click();
+  await page.locator('#edit-properties').getByRole('button', { name: 'Replace' }).click();
+  await page.locator('#edit-text').fill(TYPED);
+  await page.getByRole('button', { name: 'Save edited PDF' }).click();
+  await expect(page.getByText(DONE)).toBeVisible();
+  // The saved file is shown.
+  await expect(page.getByRole('img', { name: 'Page 1 of 3, as it will be saved' })).toBeVisible();
+  await expect(page.getByText('Page 1 of the saved file.')).toBeVisible();
+
+  // Keep editing: back to the edits, still there.
+  await page.getByRole('button', { name: 'Keep editing' }).click();
+  await expect(page.getByRole('img', { name: 'Page 1 of 3' })).toBeVisible();
+  await expect(items(page)).toHaveCount(1);
+  await page.getByRole('button', { name: 'Save edited PDF' }).click();
+  await expect(page.getByText(DONE)).toBeVisible();
+
+  // Edit the saved file: it becomes the file being edited, with no edits yet.
+  await page.getByRole('button', { name: 'Edit the saved file' }).click();
+  await expect(page.getByText('simple-edited.pdf')).toBeVisible();
+  await expect(items(page)).toHaveCount(0);
+  // Existing text stays on, now showing the saved file's text.
+  await expect(existingText(page)).toHaveAttribute('aria-pressed', 'true');
+  await expect(textList(page).getByRole('button', { name: TYPED })).toBeVisible();
+  await expect(textList(page).getByRole('button', { name: 'Hello from page 1' })).toHaveCount(0);
+});

@@ -29,7 +29,7 @@ import {
   type LabeledRun,
   type RemovalCheck,
 } from '../lib/existingText.ts';
-import { isPdf, type PickedFile } from '../lib/files.ts';
+import { isPdf, pickFiles, type PickedFile } from '../lib/files.ts';
 import { urlParam } from '../lib/params.ts';
 import { setLeaveGuard } from '../router.tsx';
 import { useOperation } from '../lib/useOperation.ts';
@@ -58,6 +58,7 @@ import {
 import { Properties } from './edit/Properties.tsx';
 import { RunSettings } from './edit/RunSettings.tsx';
 import { usePage } from './edit/usePage.ts';
+import { useResult } from './edit/useResult.ts';
 import './Edit.css';
 
 /** What a save returns: core's result, and pdf.js's check when text was removed. */
@@ -119,6 +120,11 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
   const [ghost, setGhost] = useState<{ a: Point; b: Point } | null>(null);
   /** The text item being typed on the page. */
   const [inline, setInline] = useState<number | null>(null);
+  /**
+   * Showing the page as edited (Edit) or as it will be saved (Result). Unset: Result once the
+   * file is saved, Edit otherwise.
+   */
+  const [mode, setMode] = useState<'edit' | 'result' | null>(null);
   const firstPage = useRef(urlParam(tool, 'page'));
 
   const items = history.present;
@@ -278,6 +284,7 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
         break;
     }
     item = { ...item, ...over } as DrawnItem;
+    setMode('edit');
     dispatch({ type: 'add', items: [...before, item] });
     setSelected(id);
     setSelectedRun(null);
@@ -541,6 +548,7 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
     if (message) say(message);
   };
   const arm = (kind: Kind, label: string) => {
+    setMode('edit');
     setArmed(kind);
     setSelected(null);
     setSelectedRun(null);
@@ -587,15 +595,24 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
     add(kind, undefined, placement(kind, pl.start, end, pl.moved, ptHeight), [], kind === 'text');
   };
 
+  /** The edit op's input for the current items. */
+  const prepare = async () => {
+    const bytes = await file!.file.arrayBuffer();
+    // Send only the images still in use, renumbered.
+    const used = [...new Set(items.flatMap((it) => (it.kind === 'image' ? [it.image] : [])))];
+    const buffers = await Promise.all(used.map((i) => images[i]!.blob.arrayBuffer()));
+    const edits: EditItem[] = items
+      .map(withoutId)
+      .map((it) => (it.kind === 'image' ? { ...it, image: used.indexOf(it.image) } : it));
+    return {
+      args: { file: { name: file!.file.name, bytes }, images: buffers, edits },
+      transfer: [bytes, ...buffers],
+    };
+  };
+
   const go = () =>
     runLocal(async (signal, onProgress) => {
-      const bytes = await file!.file.arrayBuffer();
-      // Send only the images still in use, renumbered.
-      const used = [...new Set(items.flatMap((it) => (it.kind === 'image' ? [it.image] : [])))];
-      const buffers = await Promise.all(used.map((i) => images[i]!.blob.arrayBuffer()));
-      const edits: EditItem[] = items
-        .map(withoutId)
-        .map((it) => (it.kind === 'image' ? { ...it, image: used.indexOf(it.image) } : it));
+      const { args, transfer } = await prepare();
       const removed = new Map<number, { removed: TextRun[]; all: TextRun[] }>();
       for (const it of items) {
         if (it.kind !== 'removeText') continue;
@@ -607,11 +624,7 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
       }
       // Kept on this side for the check below (the worker gets its own copy).
       const original = removed.size > 0 ? await file!.file.arrayBuffer() : null;
-      const out = await pool().run(
-        'edit',
-        { file: { name: file!.file.name, bytes }, images: buffers, edits },
-        { transfer: [bytes, ...buffers], signal, onProgress },
-      );
+      const out = await pool().run('edit', args, { transfer, signal, onProgress });
       // Core checked its own result; pdf.js, a second reader, must agree the runs' words are gone,
       // and looks through the whole file for other copies of them.
       if (!original) return out;
@@ -619,6 +632,53 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
       const data: SavedResult = { ...(out.data as EditResult), check };
       return { ...out, data };
     });
+
+  const showResult =
+    items.length > 0 && (mode ?? (state.status === 'done' ? 'result' : 'edit')) === 'result';
+  const savedFile = state.status === 'done' ? state.files[0] : undefined;
+  const result = useResult(
+    showResult && !!file,
+    // Made again when the edits change, and taken from the saved file once there is one.
+    savedFile?.url ?? items,
+    async (signal) => {
+      if (savedFile) return savedFile.blob.arrayBuffer();
+      const { args, transfer } = await prepare();
+      const out = await pool().run('edit', args, { transfer, signal });
+      return out.files[0]!.bytes.slice().buffer;
+    },
+    page,
+    800,
+  );
+
+  /** Start editing a (new) file from scratch. */
+  const open = (f: PickedFile | null) => {
+    setFile(f);
+    setPage(0);
+    setSelected(null);
+    setSelectedRun(null);
+    setInline(null);
+    setMode('edit');
+    disarm();
+    dispatch({ type: 'clear' });
+    setImages([]);
+    nextImage.current = 0;
+    imageSlots.current = 0;
+    forgetImages();
+    reset();
+  };
+  /** Carry on from the saved file: removals change the page, so later edits start from it. */
+  const editSaved = async () => {
+    if (!savedFile) return;
+    const next = pickFiles(
+      [new File([savedFile.blob], savedFile.name, { type: 'application/pdf' })],
+      isPdf,
+    ).picked[0];
+    if (!next) return;
+    const at = page;
+    open(next);
+    setPage(at);
+    say(`Now editing ${savedFile.name}. Your earlier edits are part of it and can’t be undone.`);
+  };
 
   const inlineItem =
     onPage.find(
@@ -661,18 +721,7 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
           label="Choose a PDF or drop it here"
           hint="Then add text, images and shapes, or remove or replace text already on the pages."
           file={file}
-          onChange={(f) => {
-            setFile(f);
-            setPage(0);
-            setSelected(null);
-            setSelectedRun(null);
-            dispatch({ type: 'clear' });
-            setImages([]);
-            nextImage.current = 0;
-            imageSlots.current = 0;
-            forgetImages();
-            reset();
-          }}
+          onChange={open}
         />
         {view.error && (
           <p className="stamp stamp-error" role="alert">
@@ -724,6 +773,7 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
                 aria-pressed={textMode}
                 onClick={() => {
                   disarm();
+                  setMode('edit');
                   setTextMode(!textMode);
                   setSelectedRun(null);
                   say(
@@ -776,6 +826,29 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
           <div className="edit-layout">
             <div className="edit-canvas">
               <div className="toolbar cluster">
+                <div role="group" aria-label="View" className="edit-view cluster">
+                  <button
+                    type="button"
+                    className="button button-quiet"
+                    aria-pressed={!showResult}
+                    onClick={() => setMode('edit')}
+                  >
+                    Edit
+                  </button>
+                  <button
+                    type="button"
+                    className="button button-quiet"
+                    aria-pressed={showResult}
+                    disabled={items.length === 0}
+                    onClick={() => {
+                      disarm();
+                      setInline(null);
+                      setMode('result');
+                    }}
+                  >
+                    Result
+                  </button>
+                </div>
                 <label className="field inline-field">
                   <span>Page</span>
                   <select
@@ -794,6 +867,20 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
                   </select>
                 </label>
               </div>
+              {showResult && (
+                <p
+                  className={result.status === 'error' ? 'stamp stamp-error' : 'hint'}
+                  role={result.status === 'error' ? 'alert' : 'status'}
+                >
+                  {result.status === 'error'
+                    ? `The result could not be made: ${result.error!.message}`
+                    : result.status === 'ready'
+                      ? state.status === 'done'
+                        ? `Page ${page + 1} of the saved file. Choose Edit or Keep editing to change it.`
+                        : `Page ${page + 1} as it will be saved. Removed text is gone, not covered. Choose Edit to change it.`
+                      : 'Making the result…'}
+                </p>
+              )}
               <p className="hint" id="edit-keys">
                 Select an item, then use the arrow keys to move it (hold Shift for bigger steps),
                 Alt with the arrow keys to resize it, Enter to edit its settings (Escape comes back)
@@ -819,112 +906,131 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
                   </button>
                 </p>
               )}
-              <div
-                className="edit-stage"
-                ref={stage}
-                tabIndex={-1}
-                style={{
-                  aspectRatio: String(view.info?.aspect ?? 1 / Math.SQRT2),
-                  ['--pt' as string]: `calc(100cqw / ${ptWidth})`,
-                }}
-                data-armed={armed ?? undefined}
-                onPointerDown={onStageDown}
-                onPointerMove={onStageMove}
-                onPointerUp={onStageUp}
-                onPointerCancel={() => disarm()}
-              >
-                {view.url ? (
-                  <img
-                    src={view.url}
-                    alt={`Page ${page + 1} of ${pageCount}`}
-                    className="edit-page"
-                    draggable={false}
-                  />
-                ) : (
-                  <span className="page-placeholder" />
-                )}
-                {removedOnPage.flatMap((it) =>
-                  it.removed.map((r) => (
-                    <span
-                      key={`${it.id}-${r.id}`}
-                      className="edit-removed"
-                      aria-hidden="true"
-                      style={boxStyle(r.box)}
+              {showResult ? (
+                <div
+                  className="edit-stage edit-result"
+                  style={{ aspectRatio: String(view.info?.aspect ?? 1 / Math.SQRT2) }}
+                  aria-busy={result.status === 'running'}
+                >
+                  {result.status === 'ready' ? (
+                    <img
+                      src={result.url}
+                      alt={`Page ${page + 1} of ${pageCount}, as it will be saved`}
+                      className="edit-page"
+                      draggable={false}
                     />
-                  )),
-                )}
-                {onPage.filter(isDrawn).map((item) => (
-                  <ItemView
-                    key={item.id}
-                    item={item}
-                    image={item.kind === 'image' ? images[item.image]?.url : undefined}
-                    pagePt={{ width: ptWidth, height: ptHeight }}
-                    selected={item.id === selected}
-                    editing={item.id === inline}
-                    onFocus={() => setSelected(item.id)}
-                    onKeyDown={(e) => onItemKeyDown(e, item)}
-                    onDoubleClick={() => {
-                      if (item.kind === 'text') setInline(item.id);
-                    }}
-                    onPointerDown={(e, mode) => onPointerDown(e, item, mode)}
-                    onPointerMove={onPointerMove}
-                    onPointerUp={endDrag}
-                  />
-                ))}
-                {ghost &&
-                  (armed === 'line' ? (
-                    <svg
-                      className="edit-ghost-line"
-                      viewBox="0 0 100 100"
-                      preserveAspectRatio="none"
-                      aria-hidden="true"
-                    >
-                      <line
-                        x1={ghost.a.x * 100}
-                        y1={ghost.a.y * 100}
-                        x2={ghost.b.x * 100}
-                        y2={ghost.b.y * 100}
-                        vectorEffect="non-scaling-stroke"
-                      />
-                    </svg>
                   ) : (
-                    <span
-                      className="edit-ghost"
-                      aria-hidden="true"
-                      style={boxStyle(boxFrom(ghost.a, ghost.b))}
+                    <span className="page-placeholder" />
+                  )}
+                </div>
+              ) : (
+                <div
+                  className="edit-stage"
+                  ref={stage}
+                  tabIndex={-1}
+                  style={{
+                    aspectRatio: String(view.info?.aspect ?? 1 / Math.SQRT2),
+                    ['--pt' as string]: `calc(100cqw / ${ptWidth})`,
+                  }}
+                  data-armed={armed ?? undefined}
+                  onPointerDown={onStageDown}
+                  onPointerMove={onStageMove}
+                  onPointerUp={onStageUp}
+                  onPointerCancel={() => disarm()}
+                >
+                  {view.url ? (
+                    <img
+                      src={view.url}
+                      alt={`Page ${page + 1} of ${pageCount}`}
+                      className="edit-page"
+                      draggable={false}
+                    />
+                  ) : (
+                    <span className="page-placeholder" />
+                  )}
+                  {removedOnPage.flatMap((it) =>
+                    it.removed.map((r) => (
+                      <span
+                        key={`${it.id}-${r.id}`}
+                        className="edit-removed"
+                        aria-hidden="true"
+                        style={boxStyle(r.box)}
+                      />
+                    )),
+                  )}
+                  {onPage.filter(isDrawn).map((item) => (
+                    <ItemView
+                      key={item.id}
+                      item={item}
+                      image={item.kind === 'image' ? images[item.image]?.url : undefined}
+                      pagePt={{ width: ptWidth, height: ptHeight }}
+                      selected={item.id === selected}
+                      editing={item.id === inline}
+                      onFocus={() => setSelected(item.id)}
+                      onKeyDown={(e) => onItemKeyDown(e, item)}
+                      onDoubleClick={() => {
+                        if (item.kind === 'text') setInline(item.id);
+                      }}
+                      onPointerDown={(e, mode) => onPointerDown(e, item, mode)}
+                      onPointerMove={onPointerMove}
+                      onPointerUp={endDrag}
                     />
                   ))}
-                {inlineItem && (
-                  <InlineText
-                    key={inlineItem.id}
-                    item={inlineItem}
-                    onStart={() => dispatch({ type: 'checkpoint' })}
-                    onChange={(value) => update(inlineItem.id, { text: value }, false)}
-                    onDone={(restore) => {
-                      setInline(null);
-                      if (restore) focusItem(inlineItem.id);
-                    }}
-                  />
-                )}
-                {textMode &&
-                  labeled.map((l) => (
-                    <button
-                      key={l.run.id}
-                      type="button"
-                      className="edit-run"
-                      data-state={runState(l.run)}
-                      data-selected={l.run.id === selectedRun || undefined}
-                      aria-pressed={l.run.id === selectedRun}
-                      aria-label={`Existing text “${short(l.label)}”${runStateLabel(l.run)}`}
-                      style={boxStyle(l.run.box)}
-                      onPointerDown={(e) => e.stopPropagation()}
-                      onClick={() => {
-                        setSelectedRun(l.run.id);
-                        setSelected(null);
+                  {ghost &&
+                    (armed === 'line' ? (
+                      <svg
+                        className="edit-ghost-line"
+                        viewBox="0 0 100 100"
+                        preserveAspectRatio="none"
+                        aria-hidden="true"
+                      >
+                        <line
+                          x1={ghost.a.x * 100}
+                          y1={ghost.a.y * 100}
+                          x2={ghost.b.x * 100}
+                          y2={ghost.b.y * 100}
+                          vectorEffect="non-scaling-stroke"
+                        />
+                      </svg>
+                    ) : (
+                      <span
+                        className="edit-ghost"
+                        aria-hidden="true"
+                        style={boxStyle(boxFrom(ghost.a, ghost.b))}
+                      />
+                    ))}
+                  {inlineItem && (
+                    <InlineText
+                      key={inlineItem.id}
+                      item={inlineItem}
+                      onStart={() => dispatch({ type: 'checkpoint' })}
+                      onChange={(value) => update(inlineItem.id, { text: value }, false)}
+                      onDone={(restore) => {
+                        setInline(null);
+                        if (restore) focusItem(inlineItem.id);
                       }}
                     />
-                  ))}
-              </div>
+                  )}
+                  {textMode &&
+                    labeled.map((l) => (
+                      <button
+                        key={l.run.id}
+                        type="button"
+                        className="edit-run"
+                        data-state={runState(l.run)}
+                        data-selected={l.run.id === selectedRun || undefined}
+                        aria-pressed={l.run.id === selectedRun}
+                        aria-label={`Existing text “${short(l.label)}”${runStateLabel(l.run)}`}
+                        style={boxStyle(l.run.box)}
+                        onPointerDown={(e) => e.stopPropagation()}
+                        onClick={() => {
+                          setSelectedRun(l.run.id);
+                          setSelected(null);
+                        }}
+                      />
+                    ))}
+                </div>
+              )}
             </div>
 
             <div className="edit-side">
@@ -1098,12 +1204,33 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
       {pageCount > 0 && (
         <section className="sheet edit-wide" aria-labelledby="step-save">
           <h2 id="step-save">3. Save</h2>
-          <RunPanel state={state} busyLabel="Saving" onCancel={cancel} onReset={reset}>
+          <RunPanel
+            state={state}
+            busyLabel="Saving"
+            onCancel={cancel}
+            onReset={() => {
+              reset();
+              setMode('edit');
+            }}
+            resetLabel="Keep editing"
+            doneActions={
+              <button
+                type="button"
+                className="button button-quiet"
+                onClick={() => void editSaved()}
+              >
+                Edit the saved file
+              </button>
+            }
+          >
             <button
               type="button"
               className="button button-primary button-wide"
               disabled={items.length === 0 || badText !== undefined}
-              onClick={go}
+              onClick={() => {
+                setMode(null);
+                void go();
+              }}
             >
               Save edited PDF
             </button>

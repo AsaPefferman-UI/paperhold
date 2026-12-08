@@ -11,12 +11,24 @@ interface Props {
   busyLabel: string;
   onCancel: () => void;
   onReset: () => void;
+  /** Label of the button that clears the result (default “Start over”). */
+  resetLabel?: string;
+  /** More actions shown with the result. */
+  doneActions?: ReactNode;
   /** The primary action, shown when idle or after an error. */
   children: ReactNode;
 }
 
 /** The step after options: run, watch progress, cancel, then download or recover. */
-export function RunPanel({ state, busyLabel, onCancel, onReset, children }: Props) {
+export function RunPanel({
+  state,
+  busyLabel,
+  onCancel,
+  onReset,
+  resetLabel = 'Start over',
+  doneActions,
+  children,
+}: Props) {
   if (state.status === 'running') {
     const pct = state.progress === null ? null : Math.round(state.progress * 100);
     return (
@@ -56,9 +68,12 @@ export function RunPanel({ state, busyLabel, onCancel, onReset, children }: Prop
             </li>
           ))}
         </ul>
-        <button type="button" className="button button-quiet" onClick={onReset}>
-          Start over
-        </button>
+        <div className="cluster">
+          <button type="button" className="button button-quiet" onClick={onReset}>
+            {resetLabel}
+          </button>
+          {doneActions}
+        </div>
         <Feedback />
       </div>
     );

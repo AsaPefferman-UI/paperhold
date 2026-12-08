@@ -6,6 +6,14 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Fixed
+
+- Edit PDF: long tagged documents (a long Word export, say) no longer have all their tagged text
+  locked against removal. Checking which text the accessibility tags describe gave up on large
+  trees well before reading them; each pass over the tree now has its own, larger limit, and an
+  element is looked at once per pass instead of once per piece of text it owns. In a doubly
+  malformed tree, an element the page index shows is described now has all its text locked.
+
 ## [1.3.0] - 2026-12-07
 
 ### Added

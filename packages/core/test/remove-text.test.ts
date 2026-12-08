@@ -82,6 +82,43 @@ async function build(
   return doc.save({ useObjectStreams: false });
 }
 
+/**
+ * A one-page PDF drawing `content`, with a structure tree of `n` paragraph elements under one
+ * Document element, paragraph i owning MCID i (paragraph 0 has /Alt), all listed in the
+ * /ParentTree.
+ */
+function largeTaggedPdf(content: string, n: number): Uint8Array {
+  const P = 9; // first paragraph object number
+  const paras = Array.from({ length: n }, (_, i) => `${P + i} 0 R`).join(' ');
+  const objects = [
+    '<< /Type /Catalog /Pages 2 0 R /StructTreeRoot 6 0 R >>',
+    '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 5 0 R ' +
+      '/Resources << /Font << /F1 4 0 R >> >> /StructParents 0 >>',
+    '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>',
+    `<< /Length ${content.length} >>\nstream\n${content}\nendstream`,
+    '<< /Type /StructTreeRoot /K 7 0 R /ParentTree 8 0 R >>',
+    `<< /Type /StructElem /S /Document /P 6 0 R /K [${paras}] >>`,
+    `<< /Nums [0 [${paras}]] >>`,
+    ...Array.from(
+      { length: n },
+      (_, i) =>
+        `<< /Type /StructElem /S /P /P 7 0 R /Pg 3 0 R /K ${i}${i === 0 ? ' /Alt (described)' : ''} >>`,
+    ),
+  ];
+  let out = '%PDF-1.7\n';
+  const offsets: number[] = [];
+  objects.forEach((body, i) => {
+    offsets.push(out.length);
+    out += `${i + 1} 0 obj\n${body}\nendobj\n`;
+  });
+  const xref = out.length;
+  out += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
+  for (const o of offsets) out += `${String(o).padStart(10, '0')} 00000 n \n`;
+  out += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
+  return enc.encode(out);
+}
+
 async function inspect(bytes: Uint8Array): Promise<PageTextInfo[]> {
   const out = await runOp('inspectText', { file: { name: 'in.pdf', bytes: buf(bytes) } }, noopCtx);
   return (out.data as InspectTextResult).pages;
@@ -508,6 +545,47 @@ describe('removeText and malformed structure trees', () => {
     });
     const [page] = await inspect(input);
     expect(page!.runs.map((r) => r.editable)).toEqual(['tagged-alt-text', true]);
+  });
+});
+
+describe('removeText and large structure trees', () => {
+  const content =
+    '/P <</MCID 0>> BDC BT /F1 12 Tf 72 700 Td (described) Tj ET EMC\n' +
+    '/P <</MCID 1>> BDC BT /F1 12 Tf 72 680 Td (plain) Tj ET EMC';
+
+  it('reads a large, well-formed tree in full instead of locking every tagged run', async () => {
+    // Shaped like a long Word export: a Document element over many paragraphs, each owning one
+    // MCID, listed again in the /ParentTree. The passes used to share one budget, so a tree
+    // this size counted as too big and every tagged run was refused. Written as raw bytes:
+    // pdf-lib takes far longer to save this many objects.
+    const [page] = await inspect(largeTaggedPdf(content, 40_000));
+    expect(page!.runs.map((r) => r.editable)).toEqual(['tagged-alt-text', true]);
+  }, 60_000);
+
+  it('re-walks an element the /ParentTree shows is described after /K found it undescribed', async () => {
+    // Doubly malformed: /K reaches the child directly (its describing parent is not under /K),
+    // and the /ParentTree array lists the child only at MCID 1, while the child's own /K
+    // also owns MCID 0.
+    const input = await build([{ contents: [content] }], {
+      tree(doc) {
+        const ctx = doc.context;
+        const page = doc.getPages()[0]!;
+        page.node.set(PDFName.of('StructParents'), PDFNumber.of(0));
+        const root = ctx.obj({ Type: 'StructTreeRoot' }) as PDFDict;
+        const rootRef = ctx.register(root);
+        const parent = ctx.obj({ Type: 'StructElem', S: 'Figure', P: rootRef }) as PDFDict;
+        parent.set(PDFName.of('ActualText'), PDFString.of('STRUCTSECRET'));
+        const child = ctx.register(
+          ctx.obj({ Type: 'StructElem', S: 'Span', P: ctx.register(parent), Pg: page.ref, K: 0 }),
+        );
+        const other = ctx.register(ctx.obj({ Type: 'StructElem', S: 'P', P: rootRef }));
+        root.set(PDFName.of('K'), child);
+        root.set(PDFName.of('ParentTree'), ctx.register(ctx.obj({ Nums: [0, [other, child]] })));
+        doc.catalog.set(PDFName.of('StructTreeRoot'), rootRef);
+      },
+    });
+    const [page] = await inspect(input);
+    expect(page!.runs.map((r) => r.editable)).toEqual(['tagged-alt-text', 'tagged-alt-text']);
   });
 });
 

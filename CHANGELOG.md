@@ -29,6 +29,10 @@ All notable changes to this project are documented here. The format is based on
 - Pages are drawn at most 16 million pixels (and 16,000 px a side), so zooming in on a phone or
   tablet, or opening a very tall page, no longer fails to draw; past that the page is scaled up.
 - `/edit.md` describes the editor's own steps and what removal does and does not do.
+- Home page index: each tool is marked with an icon from the Lucide set instead of its first
+  letter.
+- Light mode is the default for everyone, whatever the system setting; dark mode is chosen with
+  the header toggle (a choice already saved is kept).
 
 ## [1.3.1] - 2026-12-07
 

@@ -3,8 +3,8 @@ import { Icon } from './Icon.tsx';
 
 type Theme = 'light' | 'dark';
 
-// public/theme.js sets <html data-theme> before first paint and follows the system until the
-// visitor chooses; this button flips it and saves the choice in this browser.
+// public/theme.js sets <html data-theme> before first paint (light unless the visitor chose
+// dark); this button flips it and saves the choice in this browser.
 const root = () => document.documentElement;
 const current = (): Theme => (root().dataset.theme === 'dark' ? 'dark' : 'light');
 const subscribe = (onChange: () => void) => {

@@ -52,8 +52,8 @@
     --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
   }
 
-  /* Dark theme, chosen by public/theme.js before first paint (the system setting, or the
-     visitor's choice from the header toggle). Derived tokens (--primary-hover) follow
+  /* Dark theme, chosen by public/theme.js before first paint (only when the visitor
+     chose it with the header toggle; light is the default). Derived tokens (--primary-hover) follow
      automatically; don't override them. */
   :root[data-theme='dark'] {
     color-scheme: dark;

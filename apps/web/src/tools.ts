@@ -2,7 +2,7 @@
 export interface ToolMeta {
   path: `/${string}`;
   name: string;
-  /** Short label: its first letter marks the tool on the home index. */
+  /** Short label for the tool (its home index icon is in components/ToolIcon.tsx). */
   tab: string;
   /** One sentence, used on the page and as the meta description. */
   description: string;

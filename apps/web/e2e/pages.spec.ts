@@ -98,6 +98,8 @@ test('every tool has Markdown details, linked from its page and from llms-full.t
     const text = await md.text();
     expect(text, tool.path).toContain(`# ${tool.name}`);
     for (const p of tool.params ?? []) expect(text, tool.path).toContain(`| \`${p.name}\` |`);
+    for (const step of tool.steps ?? []) expect(text, tool.path).toContain(step);
+    for (const note of tool.notes ?? []) expect(text, tool.path).toContain(`- ${note}`);
     expect(full).toContain(`# ${tool.name}`);
     const html = await (await request.get(tool.path)).text();
     expect(html).toContain(`<link rel="alternate" type="text/markdown" href="${tool.path}.md" />`);

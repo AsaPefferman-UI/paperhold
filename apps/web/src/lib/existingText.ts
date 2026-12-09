@@ -59,7 +59,7 @@ export const contains = (b: FractionBox, x: number, y: number, slack = TOLERANCE
  * that holds it with a little slack (a copy drawn just below must not be taken by the line
  * above).
  */
-function owners(runs: TextRun[], items: SeenText[]): number[] {
+export function owners(runs: TextRun[], items: SeenText[]): number[] {
   const order = runs
     .map((r, i) => [i, r.box.width * r.box.height] as const)
     .sort((p, q) => p[1] - q[1])
@@ -406,20 +406,28 @@ export function remainingCopies(
   after: SeenText[],
   phrases: string[][],
 ): number {
-  if (phrases.length === 0) return 0;
+  return copiesOf(before, after, phrases).length;
+}
+
+/** The removed phrases that can still be read on a page (see remainingCopies). */
+export function copiesOf(before: SeenText[], after: SeenText[], phrases: string[][]): string[][] {
+  if (phrases.length === 0) return [];
   const old = new Set(before.map((it) => it.key));
   const words = new Set(
     after.filter((it) => old.has(it.key)).flatMap((it) => significantWords(it.str)),
   );
-  return phrases.filter((p) => p.every((w) => words.has(w))).length;
+  return phrases.filter((p) => p.every((w) => words.has(w)));
 }
 
 /** Pages searched for other copies of removed words, at most. */
 export const SEARCH_PAGES = 2000;
 
 export interface RemovalCheck {
-  /** Pages (1-based) where removed phrases can still be read, with how many of them. */
-  remaining: { page: number; count: number }[];
+  /**
+   * Pages (1-based) where removed phrases can still be read, with how many of them and which
+   * (their significant words).
+   */
+  remaining: { page: number; count: number; phrases: string[][] }[];
   /** Whether the document had more pages than were searched. */
   truncated: boolean;
 }
@@ -477,8 +485,8 @@ export async function checkRemoved(
       const [before, after] = await both(n - 1);
       // Pages not edited were read for this search only.
       if (!removed.has(n - 1)) read.delete(n - 1);
-      const count = remainingCopies(before, after, [...phrases.values()]);
-      if (count > 0) remaining.push({ page: n, count });
+      const found = copiesOf(before, after, [...phrases.values()]);
+      if (found.length > 0) remaining.push({ page: n, count: found.length, phrases: found });
       step();
     }
     return { remaining, truncated: b.doc.numPages > SEARCH_PAGES };
@@ -486,4 +494,84 @@ export async function checkRemoved(
     await a.destroy();
     await b.destroy();
   }
+}
+
+/** Text compared for Find: lower case, runs of white space as one space. */
+export const normalize = (s: string) => s.toLowerCase().replace(/\s+/g, ' ').trim();
+
+/**
+ * The items of a page that hold `query` (normalised): an item that contains it, or the shortest
+ * run of consecutive items whose words, joined with spaces, contain it (a hidden OCR layer often
+ * has one item per word). Returns item indexes, each once, in order.
+ */
+export function matchItems(items: SeenText[], query: string): number[] {
+  const q = normalize(query);
+  if (!q) return [];
+  const words = q.split(' ').length;
+  const hits = new Set<number>();
+  const norm = items.map((it) => normalize(it.str));
+  for (let i = 0; i < norm.length; i++) {
+    if (norm[i]!.includes(q)) {
+      hits.add(i);
+      continue;
+    }
+    let joined = norm[i]!;
+    for (let j = i + 1; j < norm.length && j <= i + words + 1; j++) {
+      joined += ` ${norm[j]!}`;
+      if (joined.includes(q)) {
+        // Shortest only: if it still matches without item i, a later start finds it.
+        const rest = norm.slice(i + 1, j + 1).join(' ');
+        if (!rest.includes(q)) for (let k = i; k <= j; k++) hits.add(k);
+        break;
+      }
+    }
+  }
+  return [...hits].sort((a, b) => a - b);
+}
+
+/** A page where Find matched: its pdf.js items and which of them hold the words. */
+export interface PageMatches {
+  /** 0-based. */
+  page: number;
+  seen: SeenText[];
+  hits: number[];
+}
+
+/** Search the whole file's text with pdf.js, page by page, up to SEARCH_PAGES pages. */
+export async function findText(
+  data: ArrayBuffer,
+  query: string,
+  options: { signal?: AbortSignal; onProgress?: (done: number, total: number) => void } = {},
+): Promise<{ pages: PageMatches[]; truncated: boolean }> {
+  const { openDocument } = await import('./thumbnails.ts');
+  const d = await openDocument(data);
+  try {
+    const total = Math.min(d.doc.numPages, SEARCH_PAGES);
+    const pages: PageMatches[] = [];
+    for (let n = 1; n <= total; n++) {
+      if (options.signal?.aborted) throw new PdfToolsError('cancelled');
+      const seen = await seenText(d.doc, n);
+      const hits = matchItems(seen, query);
+      if (hits.length > 0) pages.push({ page: n - 1, seen, hits });
+      options.onProgress?.(n, total);
+    }
+    return { pages, truncated: d.doc.numPages > SEARCH_PAGES };
+  } finally {
+    await d.destroy();
+  }
+}
+
+/** The runs holding the matched items (by owner, each once), in reading order. */
+export function matchedRuns(runs: TextRun[], m: PageMatches): TextRun[] {
+  const own = owners(runs, m.seen);
+  const ids = new Set(m.hits.map((i) => own[i]!).filter((o) => o >= 0));
+  return readingOrder([...ids].map((i) => runs[i]!));
+}
+
+/** The labelled runs that hold any of the phrases (all of a phrase's significant words). */
+export function phraseRuns(labeled: LabeledRun[], phrases: string[][]): LabeledRun[] {
+  return labeled.filter((l) => {
+    const words = new Set(significantWords(l.label));
+    return phrases.some((p) => p.length > 0 && p.every((w) => words.has(w)));
+  });
 }

@@ -523,6 +523,11 @@ test('edit: warns when the removed words can still be read elsewhere', async ({ 
   await expect(page.getByRole('alert')).toContainText(
     'The same words can still be read elsewhere in the saved file: page 1, page 2.',
   );
+  // A page in the notice goes back to editing there, with the copy picked.
+  await page.getByRole('alert').getByRole('button', { name: 'page 2' }).click();
+  await expect(page.getByLabel('Page', { exact: true })).toHaveValue('2');
+  await expect(page.locator('#edit-properties h3')).toHaveText('Existing text “VISIBLESECRET”');
+  await expect(page.getByRole('button', { name: 'Save edited PDF' })).toBeVisible();
 });
 
 test('edit: says when removed text may stay on a page sharing the content', async ({ page }) => {
@@ -895,9 +900,7 @@ test('edit: Whole line picks the pieces of a line, and Remove all takes them out
   expect(text).toContain('Next line');
 });
 
-test('edit: a box dragged over existing text picks it; Shift-click adds more', async ({
-  page,
-}) => {
+test('edit: a box dragged over existing text picks it; Shift-click adds more', async ({ page }) => {
   await openRaw(page, 'line.pdf', await rawPdf([LINE_PIECES]));
   const b = await stageBox(page);
   // Around the first line's three pieces, not the second column (x 400 pt) or the next line.
@@ -907,7 +910,9 @@ test('edit: a box dragged over existing text picks it; Shift-click adds more', a
   await expect(page.locator('.edit-ghost')).toBeVisible();
   await page.mouse.up();
   await expect(page.locator('#edit-properties h3')).toHaveText('3 pieces of existing text');
-  await textList(page).getByRole('button', { name: 'Next line' }).click({ modifiers: ['Shift'] });
+  await textList(page)
+    .getByRole('button', { name: 'Next line' })
+    .click({ modifiers: ['Shift'] });
   await expect(page.locator('#edit-properties h3')).toHaveText('4 pieces of existing text');
   await page.locator('#edit-properties').getByRole('button', { name: 'Clear' }).click();
   await expect(page.locator('.edit-run[data-selected]')).toHaveCount(0);
@@ -919,8 +924,12 @@ test('edit: several pieces replaced with one text box, joined in reading order',
   await openRaw(page, 'line.pdf', await rawPdf([LINE_PIECES]));
   // Picked out of order; the replacement still reads left to right.
   await textList(page).getByRole('button', { name: '12345' }).click();
-  await textList(page).getByRole('button', { name: 'Account' }).click({ modifiers: ['Shift'] });
-  await textList(page).getByRole('button', { name: 'number:' }).click({ modifiers: ['Shift'] });
+  await textList(page)
+    .getByRole('button', { name: 'Account' })
+    .click({ modifiers: ['Shift'] });
+  await textList(page)
+    .getByRole('button', { name: 'number:' })
+    .click({ modifiers: ['Shift'] });
   await page
     .locator('#edit-properties')
     .getByRole('button', { name: 'Replace with one text box' })
@@ -953,4 +962,77 @@ test('edit: says when replacement text is wider than what it replaces, and shrin
   expect(size).toBeGreaterThanOrEqual(4);
   // "Hi there" at that size fits where "Hi" was, or is at the smallest size.
   await expect(shrink).toHaveCount(0);
+});
+
+test('edit: Find lists every copy, hidden ones included, and removes them all', async ({
+  page,
+}) => {
+  const bytes = await rawPdf([
+    'BT /F1 18 Tf 72 700 Td (Card 4111 2222) Tj ET\nBT 3 Tr /F1 18 Tf 72 690 Td (Card 4111 2222) Tj ET',
+    'BT /F1 12 Tf 72 300 Td (Card 4111 2222) Tj ET\nBT /F1 12 Tf 72 200 Td (Keep me) Tj ET',
+    'BT /F1 12 Tf 72 500 Td (Nothing here) Tj ET',
+  ]);
+  await openRaw(page, 'find.pdf', bytes, 3);
+  const find = page.getByRole('search');
+  await find.getByLabel('Words to find').fill('card 4111   2222');
+  await find.getByRole('button', { name: 'Find' }).click();
+  await expect(page.getByText('Found in 3 pieces of text on 2 pages.')).toBeVisible();
+  const results = page.getByRole('list', { name: 'Find in this PDF' });
+  await expect(results.getByRole('button')).toHaveText([
+    '“Card 4111 2222”, page 1',
+    '“Card 4111 2222”, page 1, hidden text layer',
+    '“Card 4111 2222”, page 2',
+  ]);
+  // A result opens its page with the text picked.
+  await results.getByRole('button', { name: /page 2/ }).click();
+  await expect(page.getByLabel('Page', { exact: true })).toHaveValue('2');
+  await expect(page.locator('#edit-properties h3')).toHaveText('Existing text “Card 4111 2222”');
+
+  await page.getByRole('button', { name: 'Remove all 3' }).click();
+  await expect(page.getByRole('button', { name: 'Nothing left to remove' })).toBeDisabled();
+  await expect(results.getByText('Removing')).toHaveCount(3);
+  await page.getByRole('button', { name: 'Save edited PDF' }).click();
+  await expect(page.getByText(DONE)).toBeVisible();
+  await expect(page.getByText('3 pieces of text were removed.')).toBeVisible();
+  await expect(page.getByText('The same words can still be read elsewhere')).toHaveCount(0);
+  const out = await download(page, /Download find-edited\.pdf/);
+  expect(await pageText(out, 1)).not.toContain('4111');
+  expect(await pageText(out, 2)).not.toContain('4111');
+  expect(await pageText(out, 2)).toContain('Keep me');
+});
+
+test('edit: Find says what it can’t remove, and when nothing matches', async ({ page }) => {
+  // Text used as a clipping shape (7 Tr) can't be removed.
+  const bytes = await rawPdf([
+    'BT /F1 12 Tf 72 700 Td (Locked words) Tj ET',
+    'BT 7 Tr /F1 12 Tf 72 500 Td (Locked words) Tj ET',
+  ]);
+  await openRaw(page, 'locked.pdf', bytes, 2);
+  const find = page.getByRole('search');
+  await find.getByLabel('Words to find').fill('nowhere at all');
+  await find.getByRole('button', { name: 'Find' }).click();
+  await expect(
+    page.getByText('“nowhere at all” was not found in the text of this PDF.'),
+  ).toBeVisible();
+  await find.getByLabel('Words to find').fill('locked words');
+  await find.getByRole('button', { name: 'Find' }).click();
+  await expect(page.getByText('Found in 2 pieces of text on 2 pages.')).toBeVisible();
+  const results = page.getByRole('list', { name: 'Find in this PDF' });
+  await expect(results.getByText('Can’t remove')).toHaveCount(1);
+  await expect(page.getByRole('button', { name: 'Remove all 1' })).toBeVisible();
+});
+
+test('no axe violations on edit with Find results shown', async ({ page, browserName }) => {
+  test.skip(browserName === 'firefox', 'axe is skipped in Firefox, see a11y.spec.ts');
+  await openRaw(page, 'line.pdf', await rawPdf([LINE_PIECES]));
+  await page.getByRole('search').getByLabel('Words to find').fill('number');
+  await page.getByRole('search').getByRole('button', { name: 'Find' }).click();
+  await expect(page.getByText('Found in 1 piece of text on 1 page.')).toBeVisible();
+  await textList(page).getByRole('button', { name: 'Account' }).click();
+  await page.locator('#edit-properties').getByRole('button', { name: 'Whole line' }).click();
+  const results = await new AxeBuilder({ page })
+    .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
+    .options({ resultTypes: ['violations'] })
+    .analyze();
+  expect(results.violations).toEqual([]);
 });

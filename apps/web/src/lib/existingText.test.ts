@@ -1,8 +1,12 @@
 import type { TextRun } from '@pdf-tools/core';
 import { describe, expect, it } from 'vitest';
 import {
+  copiesOf,
   isDuplicate,
   labelRuns,
+  matchedRuns,
+  matchItems,
+  phraseRuns,
   lineOf,
   readingOrder,
   overlapShare,
@@ -300,5 +304,59 @@ describe('readingOrder', () => {
   it('sorts by line, then left to right', () => {
     const r = [run(1, 0.5, 0.2), run(2, 0.1, 0.205), run(3, 0.1, 0.4)];
     expect(readingOrder(r).map((x) => x.id)).toEqual([2, 1, 3]);
+  });
+});
+
+describe('matchItems', () => {
+  const items = ['Account number: 1234567890', 'Name', 'Jane', 'Q.', 'Public', 'other'].map(
+    (str, i) => seen(str, 0.1, 0.1 * (i + 1)),
+  );
+
+  it('finds words inside an item, ignoring case and spacing', () => {
+    expect(matchItems(items, 'number:   1234567890')).toEqual([0]);
+    expect(matchItems(items, 'ACCOUNT')).toEqual([0]);
+  });
+
+  it('finds words split over consecutive items (one per word, as OCR layers are)', () => {
+    expect(matchItems(items, 'jane q. public')).toEqual([2, 3, 4]);
+  });
+
+  it('finds nothing for an empty or absent query', () => {
+    expect(matchItems(items, '  ')).toEqual([]);
+    expect(matchItems(items, 'nowhere')).toEqual([]);
+  });
+});
+
+describe('matchedRuns', () => {
+  it('returns each run holding a match once, in reading order', () => {
+    const runs = [run(1, 0.1, 0.3), run(2, 0.1, 0.1)];
+    const s = [seen('Jane', 0.15, 0.31), seen('Public', 0.2, 0.31), seen('Head', 0.15, 0.11)];
+    expect(matchedRuns(runs, { page: 0, seen: s, hits: [0, 1, 2] }).map((r) => r.id)).toEqual([
+      2, 1,
+    ]);
+    // An item outside every run matches no run.
+    expect(matchedRuns(runs, { page: 0, seen: [seen('x', 0.9, 0.9)], hits: [0] })).toEqual([]);
+  });
+});
+
+describe('copiesOf', () => {
+  it('names the phrases still readable in text that was there before', () => {
+    const before = [seen('Secret plan', 0.1, 0.1), seen('Other words', 0.1, 0.2)];
+    expect(copiesOf(before, before, [['secret', 'plan'], ['missing']])).toEqual([
+      ['secret', 'plan'],
+    ]);
+    // New text with the same words (a replacement) does not count.
+    expect(copiesOf(before, [seen('Secret plan', 0.5, 0.5, 'new')], [['secret', 'plan']])).toEqual(
+      [],
+    );
+  });
+});
+
+describe('phraseRuns', () => {
+  it('picks the runs holding every word of a phrase', () => {
+    const l = (id: number, label: string) => ({ run: run(id, 0, 0), label });
+    const labeled = [l(1, 'Secret plan here'), l(2, 'plan'), l(3, 'The SECRET, PLAN!')];
+    expect(phraseRuns(labeled, [['secret', 'plan']]).map((x) => x.run.id)).toEqual([1, 3]);
+    expect(phraseRuns(labeled, [[]])).toEqual([]);
   });
 });

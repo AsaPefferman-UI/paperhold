@@ -484,4 +484,42 @@
     max-height: 24rem;
     overflow-y: auto;
   }
+
+  /* A button that reads as a link inside a sentence (a page in the "copies remain" notice). */
+  .edit-link {
+    display: inline;
+    min-height: 24px;
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--primary);
+    font: inherit;
+    text-decoration: underline;
+    text-underline-offset: 0.2em;
+    cursor: pointer;
+
+    &:hover {
+      color: var(--primary-hover);
+    }
+  }
+
+  .edit-find-form {
+    align-items: end;
+  }
+
+  .edit-find-list {
+    max-height: 18rem;
+    overflow-y: auto;
+
+    li {
+      display: flex;
+      gap: var(--space-2);
+      align-items: baseline;
+      justify-content: space-between;
+    }
+  }
+
+  .edit-fit .button {
+    margin-top: var(--space-1);
+  }
 }

@@ -3,6 +3,7 @@ import {
   unsupportedCharacters,
   type EditItem,
   type EditResult,
+  type PageTextInfo,
   type TextRun,
 } from '@pdf-tools/core';
 import {
@@ -22,9 +23,11 @@ import {
   contains,
   labelRuns,
   lineOf,
+  phraseRuns,
   readingOrder,
   removalSet,
   SEARCH_PAGES,
+  seenText,
   type LabeledRun,
   type RemovalCheck,
 } from '../lib/existingText.ts';
@@ -36,6 +39,7 @@ import type { ToolMeta } from '../tools.ts';
 import { pool } from '../worker/pool.ts';
 import { EMPTY_HISTORY, reducer } from './edit/history.ts';
 import { boxFrom, dragPatch, placement, type DragMode, type Point } from './edit/geometry.ts';
+import { FindPanel, type Match } from './edit/FindPanel.tsx';
 import { InlineText, ItemView } from './edit/ItemView.tsx';
 import {
   boxStyle,
@@ -173,7 +177,18 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
   );
   const labeledById = useMemo(() => new Map(labeled.map((l) => [l.run.id, l])), [labeled]);
   const removedOnPage = onPage.filter((it): it is RemovalItem => it.kind === 'removeText');
-  const removedIds = new Set(removedOnPage.flatMap((it) => it.runs));
+  /** Run ids marked for removal, by page. */
+  const removedByPage = useMemo(() => {
+    const m = new Map<number, Set<number>>();
+    for (const it of items) {
+      if (it.kind !== 'removeText') continue;
+      const set = m.get(it.page) ?? new Set<number>();
+      for (const id of it.runs) set.add(id);
+      m.set(it.page, set);
+    }
+    return m;
+  }, [items]);
+  const removedIds = removedByPage.get(page) ?? new Set<number>();
   const runChoices = selectedRuns.flatMap((id) => labeledById.get(id) ?? []);
   const runChoice = runChoices.length === 1 ? runChoices[0]! : null;
   /** Pick a piece of existing text; `add` adds it to (or takes it out of) what is picked. */
@@ -408,6 +423,62 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
     !removedIds.has(run.id);
 
   /**
+   * One removal item for runs of a page: with their replacement-text groups and any copies drawn
+   * over them, unless those are already being removed.
+   */
+  const removalOf = (
+    info: PageTextInfo,
+    picked: TextRun[],
+    labelOf: (id: number) => string | undefined,
+    already: Set<number>,
+  ) => {
+    const taken = new Map<number, TextRun>();
+    for (const run of picked) {
+      for (const r of removalSet(info.runs, run).runs) {
+        if (r === run || !already.has(r.id)) taken.set(r.id, r);
+      }
+    }
+    const runs = readingOrder([...taken.values()]);
+    const label = [...new Set(runs.map((r) => labelOf(r.id) ?? '').filter(Boolean))].join(' ');
+    const removal: RemovalItem = {
+      id: nextId.current++,
+      kind: 'removeText',
+      page: info.index,
+      hash: info.hash,
+      runs: runs.map((r) => r.id),
+      label,
+      removed: runs,
+    };
+    return { removal, runs };
+  };
+
+  /** Mark every match Find listed (all removable), one removal item per page, as one step. */
+  const removeMatches = (matches: Match[]) => {
+    const byPage = new Map<number, Match[]>();
+    for (const m of matches) byPage.set(m.page, [...(byPage.get(m.page) ?? []), m]);
+    const added: RemovalItem[] = [];
+    for (const [p, list] of byPage) {
+      const labels = new Map(list.map((m) => [m.run.id, m.label]));
+      added.push(
+        removalOf(
+          list[0]!.info,
+          readingOrder(list.map((m) => m.run)),
+          (id) => labels.get(id),
+          removedByPage.get(p) ?? new Set(),
+        ).removal,
+      );
+    }
+    if (added.length === 0) return;
+    setMode('edit');
+    dispatch({ type: 'add', items: added });
+    setSelectedRuns([]);
+    changed();
+    say(
+      `${matches.length} ${matches.length === 1 ? 'piece' : 'pieces'} of text on ${added.length} ${added.length === 1 ? 'page' : 'pages'} will be removed when you save.`,
+    );
+  };
+
+  /**
    * Mark runs (with the rest of their groups and copies) for removal, as one item; with
    * `replace`, add one text box in their place with their words joined. Runs that can't be
    * removed are left out.
@@ -416,26 +487,12 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
     if (!pageText) return;
     const picked = readingOrder(choices.map((c) => c.run).filter(canRemove));
     if (picked.length === 0) return;
-    // Their replacement-text groups and any copies drawn over them go too, unless already removed.
-    const taken = new Map<number, TextRun>();
-    for (const run of picked) {
-      for (const r of removalSet(pageText.runs, run).runs) {
-        if (r === run || !removedIds.has(r.id)) taken.set(r.id, r);
-      }
-    }
-    const runs = readingOrder([...taken.values()]);
-    const label = [
-      ...new Set(runs.map((r) => labeledById.get(r.id)?.label ?? '').filter(Boolean)),
-    ].join(' ');
-    const removal: RemovalItem = {
-      id: nextId.current++,
-      kind: 'removeText',
-      page,
-      hash: pageText.hash,
-      runs: runs.map((r) => r.id),
-      label,
-      removed: runs,
-    };
+    const { removal, runs } = removalOf(
+      pageText,
+      picked,
+      (id) => labeledById.get(id)?.label,
+      removedIds,
+    );
     setSelectedRuns([]);
     if (replace) {
       const first = picked[0]!;
@@ -449,7 +506,7 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
         {
           x: round(clamp(first.box.x, 0, 0.99)),
           y: round(clamp(Math.min(...picked.map((r) => r.box.y)), 0, 0.99)),
-          text: label,
+          text: removal.label,
           font: main.family,
           bold: main.bold,
           italic: main.italic,
@@ -853,6 +910,40 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
     forgetImages();
     reset();
   };
+  /** Back to editing after a save; the edits stay, and there is nothing new to lose yet. */
+  const keepEditing = () => {
+    setSavedItems(items);
+    refocus.current = true;
+    reset();
+    setMode('edit');
+  };
+
+  /**
+   * After a save that left copies of removed words: keep editing, on that page, with the text
+   * holding them picked.
+   */
+  const showCopies = async (index: number, phrases: string[][]) => {
+    keepEditing();
+    refocus.current = false;
+    setTextMode(true);
+    goTo(index);
+    const info = (await text.load([index])).get(index);
+    if (!info || !bytes) return;
+    const { openDocument } = await import('../lib/thumbnails.ts');
+    const d = await openDocument((await bytes).slice(0));
+    try {
+      const found = phraseRuns(labelRuns(info.runs, await seenText(d.doc, index + 1)), phrases);
+      setSelectedRuns(found.map((l) => l.run.id));
+      say(
+        found.length === 0
+          ? `Page ${index + 1}. The words could not be matched to text that can be picked here.`
+          : `Page ${index + 1}. ${found.length} ${found.length === 1 ? 'piece' : 'pieces'} of text with the same words ${found.length === 1 ? 'is' : 'are'} picked.`,
+      );
+    } finally {
+      await d.destroy();
+    }
+  };
+
   /** Carry on from the saved file: removals change the page, so later edits start from it. */
   const editSaved = async () => {
     if (!savedFile) return;
@@ -1385,6 +1476,19 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
                 )}
               </div>
               {textMode && (
+                <FindPanel
+                  bytes={bytes}
+                  loadText={text.load}
+                  removed={removedByPage}
+                  onShow={(m) => {
+                    goTo(m.page);
+                    setSelected(null);
+                    setSelectedRuns([m.run.id]);
+                  }}
+                  onRemove={removeMatches}
+                />
+              )}
+              {textMode && (
                 <div className="edit-panel">
                   <h3 id="edit-text-list">Text on this page</h3>
                   {pageText && pageText.sharedWith.length > 0 && removedOnPage.length > 0 && (
@@ -1449,12 +1553,7 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
             state={state}
             busyLabel="Saving"
             onCancel={cancel}
-            onReset={() => {
-              setSavedItems(items);
-              refocus.current = true;
-              reset();
-              setMode('edit');
-            }}
+            onReset={keepEditing}
             resetLabel="Keep editing"
             doneActions={
               <button
@@ -1502,9 +1601,21 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
           {copiesAfterSave.length > 0 && (
             <p className="notice" role="alert">
               The same words can still be read elsewhere in the saved file:{' '}
-              {copiesAfterSave.map((c) => `page ${c.page}`).join(', ')}. They may be a hidden text
-              layer (often added by OCR) or another copy. Remove them there too, or check those
-              pages before you share the file.
+              {copiesAfterSave.map((c, i) => (
+                <span key={c.page}>
+                  {i > 0 && ', '}
+                  <button
+                    type="button"
+                    className="edit-link"
+                    onClick={() => void showCopies(c.page - 1, c.phrases)}
+                  >
+                    page {c.page}
+                  </button>
+                </span>
+              ))}
+              . They may be a hidden text layer (often added by OCR) or another copy. Choose a page
+              to keep editing there with that text picked, or check those pages before you share the
+              file.
             </p>
           )}
           {saved?.check?.truncated && (

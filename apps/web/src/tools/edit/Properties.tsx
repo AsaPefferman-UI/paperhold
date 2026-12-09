@@ -220,7 +220,7 @@ export function Properties({
             {geometry}
           </>
         );
-      } else if (item.kind === 'image') {
+      } else if (item.kind === 'image' || item.kind === 'redact') {
         fields = geometry;
       } else if ('color' in item) {
         fields = (

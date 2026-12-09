@@ -1,5 +1,6 @@
 import {
   EDIT_LIMITS,
+  PdfToolsError,
   unsupportedCharacters,
   type EditItem,
   type EditResult,
@@ -71,6 +72,8 @@ import {
   type RemovalItem,
 } from './edit/model.ts';
 import { Properties } from './edit/Properties.tsx';
+import { RedactSettings } from './edit/RedactSettings.tsx';
+import { underBox, type Under } from './edit/redact.ts';
 import { RunSettings, RunsSettings } from './edit/RunSettings.tsx';
 import { SignatureDialog } from './edit/SignatureDialog.tsx';
 import { SelectionActions } from './edit/SelectionActions.tsx';
@@ -202,6 +205,30 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
   useEffect(() => {
     if (textMode && pageCount > 0) void loadText([page]);
   }, [textMode, page, pageCount, loadText]);
+  // A redaction box needs to know what is under it, whether or not existing text is shown.
+  const redactPages = useMemo(
+    () => [...new Set(items.flatMap((it) => (it.kind === 'redact' ? [it.page] : [])))],
+    [items],
+  );
+  useEffect(() => {
+    const missing = redactPages.filter((p) => !text.pages.has(p));
+    if (missing.length > 0) void loadText(missing);
+  }, [redactPages, text.pages, loadText]);
+  /** Pages saved as pictures: any redaction box on them asks for it. */
+  const picturePages = useMemo(
+    () => new Set(items.flatMap((it) => (it.kind === 'redact' && it.picture ? [it.page] : []))),
+    [items],
+  );
+  const underOf = (it: DrawnItem): Under | null => {
+    const info = text.pages.get(it.page);
+    return it.kind === 'redact' && info ? underBox(it, info) : null;
+  };
+  /** A redaction that can't be saved yet: still being checked, or needing its page pictured. */
+  const blockedRedact = items.find((it): it is DrawnItem => {
+    if (it.kind !== 'redact' || picturePages.has(it.page)) return false;
+    const u = underOf(it);
+    return !u || u.blockers.length > 0;
+  });
   const pageText = text.pages.get(page);
   const seen = view.seen;
   const labeled: LabeledRun[] = useMemo(
@@ -418,6 +445,9 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
         break;
       case 'cover':
         item = { ...base, kind, x: 0.3, y: 0.45, width: 0.4, height: 0.1, color: '#ffffff' };
+        break;
+      case 'redact':
+        item = { ...base, kind, x: 0.3, y: 0.48, width: 0.4, height: 0.04, hash: '' };
         break;
       case 'tick':
       case 'cross': {
@@ -1073,14 +1103,51 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
   };
 
   /** The edit op's input for the current items. */
-  const prepare = async () => {
-    const copy = (await bytes!).slice(0);
+  const prepare = async (signal?: AbortSignal) => {
+    const original = await bytes!;
     // Send only the images still in use, renumbered.
     const used = [...new Set(items.flatMap((it) => (it.kind === 'image' ? [it.image] : [])))];
     const buffers = await Promise.all(used.map((i) => images[i]!.blob.arrayBuffer()));
+    const onPicture = (it: Item) =>
+      picturePages.has(it.page) && (it.kind === 'removeText' || it.kind === 'redact');
     const edits: EditItem[] = items
+      .filter((it) => !onPicture(it))
+      .map((it) =>
+        it.kind === 'redact' ? { ...it, hash: text.pages.get(it.page)?.hash ?? '' } : it,
+      )
       .map(withoutId)
       .map((it) => (it.kind === 'image' ? { ...it, image: used.indexOf(it.image) } : it));
+    const { renderPicture } = picturePages.size > 0 ? await import('../lib/thumbnails.ts') : {};
+    for (const p of [...picturePages].sort((a, b) => a - b)) {
+      // Drawn from the page with its text removals already made, so removed text can't come
+      // back as pixels.
+      const removals = items.filter((it) => it.kind === 'removeText' && it.page === p);
+      let source = original;
+      if (removals.length > 0) {
+        const copy = original.slice(0);
+        const out = await pool().run(
+          'edit',
+          { file: { name: 'page.pdf', bytes: copy }, images: [], edits: removals.map(withoutId) },
+          { transfer: [copy], ...(signal ? { signal } : {}) },
+        );
+        source = out.files[0]!.bytes.slice().buffer;
+      }
+      const boxes = items.flatMap((it) =>
+        it.kind === 'redact' && it.page === p
+          ? [{ x: it.x, y: it.y, width: it.width, height: it.height }]
+          : [],
+      );
+      const png = await renderPicture!(source, p, boxes);
+      buffers.push(await png.arrayBuffer());
+      edits.push({
+        kind: 'redactPage',
+        page: p,
+        hash: text.pages.get(p)!.hash,
+        image: buffers.length - 1,
+        boxes,
+      });
+    }
+    const copy = original.slice(0);
     return {
       args: { file: { name: file!.file.name, bytes: copy }, images: buffers, edits },
       transfer: [copy, ...buffers],
@@ -1089,15 +1156,19 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
 
   const go = () =>
     runLocal(async (signal, onProgress) => {
-      const { args, transfer } = await prepare();
+      const { args, transfer } = await prepare(signal);
       const removed = new Map<number, { removed: TextRun[]; all: TextRun[] }>();
-      for (const it of items) {
-        if (it.kind !== 'removeText') continue;
-        const prior = removed.get(it.page);
-        removed.set(it.page, {
-          removed: [...(prior?.removed ?? []), ...it.removed],
-          all: text.pages.get(it.page)?.runs ?? it.removed,
+      const mark = (page: number, runs: TextRun[]) => {
+        const prior = removed.get(page);
+        removed.set(page, {
+          removed: [...(prior?.removed ?? []), ...runs],
+          all: text.pages.get(page)?.runs ?? runs,
         });
+      };
+      for (const it of items) {
+        if (it.kind === 'removeText') mark(it.page, it.removed);
+        // A redaction's text goes too, and is looked for elsewhere in the file.
+        if (it.kind === 'redact') mark(it.page, underOf(it)?.runs ?? []);
       }
       // Saving is most of the work when nothing is removed; otherwise reading the result back is.
       const share = removed.size > 0 ? 0.4 : 1;
@@ -1108,6 +1179,26 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
       });
       // Core checked its own result; pdf.js, a second reader, must agree the runs' words are gone,
       // and looks through the whole file for other copies of them.
+      if (picturePages.size > 0) {
+        // A second reader: a page saved as a picture has no text left at all.
+        const { openDocument } = await import('../lib/thumbnails.ts');
+        const o = await openDocument(out.files[0]!.bytes.slice().buffer);
+        try {
+          for (const p of picturePages) {
+            const c = await (await o.doc.getPage(p + 1)).getTextContent();
+            const left = c.items.filter((t) => 'str' in t && t.str.trim() !== '');
+            const drawnHere = items.some((it) => it.kind === 'text' && it.page === p);
+            if (left.length > 0 && !drawnHere) {
+              throw new PdfToolsError(
+                'internal',
+                `Page ${p + 1} still has text after being turned into a picture, so no file was made.`,
+              );
+            }
+          }
+        } finally {
+          await o.destroy();
+        }
+      }
       if (removed.size === 0) return out;
       const check = await checkRemoved((await bytes!).slice(0), out.files[0]!.bytes, removed, {
         signal,
@@ -1125,7 +1216,7 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
     items.length > 0 && (mode ?? (state.status === 'done' ? 'result' : 'edit')) === 'result';
   const savedFile = state.status === 'done' ? state.files[0] : undefined;
   /** The edits can't be made yet (text the fonts can't show, or an empty text box). */
-  const blockedText = badText ?? emptyText;
+  const blockedText = badText ?? emptyText ?? blockedRedact;
   const result = useResult(
     showResult && !!file && !blockedText,
     // Made again when the edits change, and taken from the saved file once there is one.
@@ -1457,7 +1548,9 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
                   role={result.status === 'error' ? 'alert' : 'status'}
                 >
                   {blockedText
-                    ? `Fix the text box on page ${blockedText.page + 1} to see the result.`
+                    ? blockedText.kind === 'redact'
+                      ? `Finish the redaction on page ${blockedText.page + 1} to see the result.`
+                      : `Fix the text box on page ${blockedText.page + 1} to see the result.`
                     : result.status === 'error'
                       ? `The result could not be made: ${result.error!.message}`
                       : result.status === 'ready'
@@ -1743,6 +1836,27 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
                         say(to === 'front' ? 'Moved to front.' : 'Moved to back.');
                       }}
                     />
+                    {current.kind === 'redact' && (
+                      <RedactSettings
+                        page={current.page}
+                        under={underOf(current)}
+                        picture={picturePages.has(current.page)}
+                        onPicture={(on) => {
+                          const patches = items.flatMap((it) =>
+                            it.kind === 'redact' && it.page === current.page
+                              ? [{ id: it.id, patch: { picture: on } }]
+                              : [],
+                          );
+                          dispatch({ type: 'patchMany', patches, record: true });
+                          changed();
+                          say(
+                            on
+                              ? `Page ${current.page + 1} will be saved as a picture.`
+                              : `Page ${current.page + 1} will not be saved as a picture.`,
+                          );
+                        }}
+                      />
+                    )}
                     {isDrawn(current) && (
                       <SelectionActions
                         count={1}
@@ -1905,7 +2019,12 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
             <button
               type="button"
               className="button button-primary button-wide"
-              disabled={items.length === 0 || badText !== undefined || emptyText !== undefined}
+              disabled={
+                items.length === 0 ||
+                badText !== undefined ||
+                emptyText !== undefined ||
+                blockedRedact !== undefined
+              }
               onClick={() => {
                 setMode(null);
                 void go();
@@ -1918,6 +2037,13 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
               <p className="hint">
                 Change the text on page {badText.page + 1} first: it has characters the standard PDF
                 fonts cannot show.
+              </p>
+            )}
+            {blockedRedact && !badText && !emptyText && (
+              <p className="hint">
+                {underOf(blockedRedact)
+                  ? `Something under a redaction box on page ${blockedRedact.page + 1} can’t be taken out on its own: turn the page into a picture, or move the box.`
+                  : 'Checking what is under the redaction boxes…'}
               </p>
             )}
             {emptyText && !badText && (

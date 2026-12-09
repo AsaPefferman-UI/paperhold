@@ -2,6 +2,7 @@
 // bitmaps happens on the main thread. Loaded lazily by the tools that show pages.
 import { PdfToolsError, type PageRenderer } from '@pdf-tools/core';
 import {
+  AnnotationMode,
   getDocument,
   GlobalWorkerOptions,
   PasswordException,
@@ -82,6 +83,66 @@ export async function renderThumbnail(
       height: base.height,
     },
   };
+}
+
+/** Density of a redacted page's picture, unless the page is too large for a canvas. */
+export const PICTURE_DPI = 200;
+
+/**
+ * Redaction: draw page `index` (0-based) on white at up to PICTURE_DPI, form fields and comments
+ * included, paint `boxes` black (rounded outwards to whole pixels), and return it as a PNG.
+ * Core checks every pixel inside the boxes is black before it uses the picture.
+ */
+export async function renderPicture(
+  bytes: ArrayBuffer,
+  index: number,
+  boxes: PageBox[],
+): Promise<Blob> {
+  const { doc, destroy } = await openDocument(bytes);
+  try {
+    const page = await doc.getPage(index + 1);
+    const base = page.getViewport({ scale: 1 });
+    const scale = Math.min(
+      PICTURE_DPI / 72,
+      Math.sqrt(MAX_CANVAS_PIXELS / (base.width * base.height)),
+      MAX_CANVAS_SIDE / Math.max(base.width, base.height),
+    );
+    if (scale < 1)
+      throw new PdfToolsError('too_large', 'This page is too large to turn into a picture.');
+    const viewport = page.getViewport({ scale });
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.ceil(viewport.width);
+    canvas.height = Math.ceil(viewport.height);
+    const g = canvas.getContext('2d', { alpha: false });
+    if (!g) throw new PdfToolsError('internal');
+    g.fillStyle = '#ffffff';
+    g.fillRect(0, 0, canvas.width, canvas.height);
+    await page.render({
+      canvas,
+      viewport,
+      background: '#ffffff',
+      annotationMode: AnnotationMode.ENABLE,
+    }).promise;
+    g.fillStyle = '#000000';
+    for (const b of boxes) {
+      const x = Math.floor(b.x * canvas.width);
+      const y = Math.floor(b.y * canvas.height);
+      g.fillRect(
+        x,
+        y,
+        Math.ceil((b.x + b.width) * canvas.width) - x,
+        Math.ceil((b.y + b.height) * canvas.height) - y,
+      );
+    }
+    page.cleanup();
+    const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/png'));
+    // Free the canvas memory at once (large pages).
+    canvas.width = 0;
+    if (!blob) throw new PdfToolsError('internal');
+    return blob;
+  } finally {
+    await destroy();
+  }
 }
 
 /** A box as fractions of the page as displayed, measured from the top-left. */

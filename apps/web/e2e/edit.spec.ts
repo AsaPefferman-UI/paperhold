@@ -1262,3 +1262,75 @@ test('edit: a signature is made in a dialog and added as an image', async ({ pag
   const doc = await PDFDocument.load(bytes);
   expect(doc.getPageCount()).toBe(3);
 });
+
+/** Choose Redact area and drag a box from `a` to `b` (fractions of the page). */
+async function drawRedaction(page: Page, a: { x: number; y: number }, b: { x: number; y: number }) {
+  await page
+    .getByRole('group', { name: 'Add to this page' })
+    .getByRole('button', { name: 'Redact area', exact: true })
+    .click();
+  const s = await stageBox(page);
+  await page.mouse.move(s.x + s.width * a.x, s.y + s.height * a.y);
+  await page.mouse.down();
+  await page.mouse.move(s.x + s.width * b.x, s.y + s.height * b.y, { steps: 5 });
+  await page.mouse.up();
+}
+
+const SECRET_LINE =
+  'BT /F1 14 Tf 72 700 Td (SECRET 4711) Tj ET BT /F1 14 Tf 72 500 Td (Keep this) Tj ET';
+
+test('edit: redacting an area with only text under it removes the text', async ({ page }) => {
+  const bytes = await rawPdf([SECRET_LINE]);
+  await page.goto('/edit');
+  await page
+    .getByLabel(PICK)
+    .setInputFiles({ name: 'r.pdf', mimeType: 'application/pdf', buffer: bytes });
+  await expect(page.getByRole('img', { name: 'Page 1 of 1' })).toBeVisible();
+  await drawRedaction(page, { x: 0.1, y: 0.085 }, { x: 0.32, y: 0.13 });
+  await expect(page.locator('.edit-redact')).toHaveCount(1);
+  await expect(page.getByText('One piece of text is under the box.')).toBeVisible();
+  await page.getByRole('button', { name: 'Save edited PDF' }).click();
+  await expect(page.getByText(DONE)).toBeVisible();
+  const out = await download(page, /Download r-edited\.pdf/);
+  const text = await pageText(out, 1);
+  expect(text).not.toContain('SECRET');
+  expect(text).toContain('Keep this');
+});
+
+test('edit: a redaction over a drawing needs the page turned into a picture', async ({ page }) => {
+  const bytes = await rawPdf([`${SECRET_LINE} 0 g 70 695 40 20 re f`]);
+  await page.goto('/edit');
+  await page
+    .getByLabel(PICK)
+    .setInputFiles({ name: 'r.pdf', mimeType: 'application/pdf', buffer: bytes });
+  await expect(page.getByRole('img', { name: 'Page 1 of 1' })).toBeVisible();
+  await drawRedaction(page, { x: 0.1, y: 0.085 }, { x: 0.32, y: 0.13 });
+  await expect(page.getByText(/Under the box: a picture or drawing/)).toBeVisible();
+  const save = page.getByRole('button', { name: 'Save edited PDF' });
+  await expect(save).toBeDisabled();
+  await page.getByRole('checkbox', { name: 'Turn page 1 into a picture when saving' }).check();
+  await expect(page.getByText(/will be saved as a picture of itself/)).toBeVisible();
+  await expect(save).toBeEnabled();
+  await save.click();
+  await expect(page.getByText(DONE)).toBeVisible({ timeout: 30_000 });
+  const out = await download(page, /Download r-edited\.pdf/);
+  expect((await pageText(out, 1)).trim()).toBe('');
+  expect((await PDFDocument.load(out)).getPageCount()).toBe(1);
+});
+
+test('no axe violations on edit with a redaction box selected', async ({ page, browserName }) => {
+  test.skip(browserName === 'firefox', 'axe is skipped in Firefox, see a11y.spec.ts');
+  const bytes = await rawPdf([`${SECRET_LINE} 0 g 70 695 40 20 re f`]);
+  await page.goto('/edit');
+  await page
+    .getByLabel(PICK)
+    .setInputFiles({ name: 'r.pdf', mimeType: 'application/pdf', buffer: bytes });
+  await expect(page.getByRole('img', { name: 'Page 1 of 1' })).toBeVisible();
+  await drawRedaction(page, { x: 0.1, y: 0.085 }, { x: 0.32, y: 0.13 });
+  await expect(page.getByText(/Under the box/)).toBeVisible();
+  const results = await new AxeBuilder({ page })
+    .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
+    .options({ resultTypes: ['violations'] })
+    .analyze();
+  expect(results.violations).toEqual([]);
+});

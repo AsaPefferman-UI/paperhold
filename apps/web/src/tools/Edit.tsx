@@ -38,7 +38,19 @@ import { useOperation } from '../lib/useOperation.ts';
 import type { ToolMeta } from '../tools.ts';
 import { pool } from '../worker/pool.ts';
 import { EMPTY_HISTORY, reducer } from './edit/history.ts';
-import { boxFrom, dragPatch, placement, type DragMode, type Point } from './edit/geometry.ts';
+import {
+  boxFrom,
+  dragPatch,
+  guides,
+  itemBox,
+  moveLimits,
+  placement,
+  snapMove,
+  union,
+  type Box,
+  type DragMode,
+  type Point,
+} from './edit/geometry.ts';
 import { FindPanel, type Match } from './edit/FindPanel.tsx';
 import { InlineText, ItemView } from './edit/ItemView.tsx';
 import {
@@ -60,6 +72,7 @@ import {
 } from './edit/model.ts';
 import { Properties } from './edit/Properties.tsx';
 import { RunSettings, RunsSettings } from './edit/RunSettings.tsx';
+import { SelectionActions } from './edit/SelectionActions.tsx';
 import { usePage } from './edit/usePage.ts';
 import { useResult } from './edit/useResult.ts';
 import { useTextPages } from './edit/useTextPages.ts';
@@ -88,7 +101,16 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
   const [file, setFile] = useState<PickedFile | null>(null);
   const [page, setPage] = useState(0);
   const [history, dispatch] = useReducer(reducer, EMPTY_HISTORY);
-  const [selected, setSelected] = useState<number | null>(null);
+  /** Selected items (ids); the last one is the one whose settings are shown. */
+  const [selection, setSelection] = useState<number[]>([]);
+  const selected = selection.length > 0 ? selection[selection.length - 1]! : null;
+  const setSelected = (id: number | null) => setSelection(id === null ? [] : [id]);
+  /** Items copied with Ctrl+C, to paste on any page. */
+  const clipboard = useRef<DrawnItem[]>([]);
+  /** Set by a Shift-click on an item, so the focus that follows keeps the selection. */
+  const toggling = useRef(false);
+  /** Where a moved item snapped, shown as guide lines while dragging. */
+  const [guide, setGuide] = useState<{ x: number | null; y: number | null } | null>(null);
   const [images, setImages] = useState<ImageSource[]>([]);
   const [announcement, setAnnouncement] = useState('');
   const [imageError, setImageError] = useState('');
@@ -129,6 +151,11 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
     /** The item's height as a fraction of the page, for resizing text. */
     height: number;
     moved: boolean;
+    /** Moving: every item that moves (as they were), their box together, and how far they can go. */
+    group: DrawnItem[];
+    box: Box;
+    limits: ReturnType<typeof moveLimits>;
+    snap: { xs: number[]; ys: number[] };
   } | null>(null);
   /** The tool chosen with a pointer, waiting for a click or drag on the page. */
   const [armed, setArmed] = useState<Kind | null>(null);
@@ -139,6 +166,8 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
   const [ghost, setGhost] = useState<{ a: Point; b: Point } | null>(null);
   /** A box being dragged over existing text to pick it; `add` keeps what was picked. */
   const boxing = useRef<{
+    /** Picking existing text, or selecting drawn items. */
+    target: 'runs' | 'items';
     start: Point;
     startX: number;
     startY: number;
@@ -161,6 +190,8 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
   const items = history.present;
   const onPage = items.filter((it) => it.page === page);
   const current = items.find((it) => it.id === selected) ?? null;
+  /** The selected drawn items on this page, in drawing order. */
+  const chosen = onPage.filter((it): it is DrawnItem => isDrawn(it) && selection.includes(it.id));
   const pageCount = view.pageCount;
 
   // Core reads where the existing text is and what can be removed, page by page, once the
@@ -640,13 +671,16 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
       ArrowDown: [0, step],
     };
     const d = arrows[e.key];
+    const group = selection.length > 1 && selection.includes(item.id) ? chosen : null;
     if (d) {
       e.preventDefault();
       e.stopPropagation();
-      nudge(item, d[0], d[1], e.altKey);
+      if (group && !e.altKey) moveGroup(group, d[0], d[1]);
+      else nudge(item, d[0], d[1], e.altKey);
     } else if (e.key === 'Delete' || e.key === 'Backspace') {
       e.preventDefault();
-      remove(item);
+      if (group) removeGroup(group);
+      else remove(item);
     } else if (e.key === 'Enter' || e.key === ' ') {
       e.preventDefault();
       document.querySelector<HTMLElement>('#edit-properties :is(input, textarea, select)')?.focus();
@@ -666,6 +700,21 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
       return;
     }
     if (target.matches('input, textarea, select')) return; // keep native undo in fields
+    const key = e.key.toLowerCase();
+    if ((e.ctrlKey || e.metaKey) && !e.altKey && ['d', 'c', 'v'].includes(key)) {
+      if (key === 'v' ? clipboard.current.length === 0 : chosen.length === 0) return;
+      e.preventDefault();
+      if (key === 'd') duplicate(chosen);
+      else if (key === 'c') {
+        clipboard.current = chosen.map((it) => ({ ...it }));
+        say(
+          chosen.length === 1
+            ? `${describe(chosen[0]!)} copied.`
+            : `${chosen.length} items copied.`,
+        );
+      } else paste();
+      return;
+    }
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
       e.preventDefault();
       undoRedo(e.shiftKey ? 'redo' : 'undo');
@@ -679,10 +728,25 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
   const onPointerDown = (e: PointerEvent<HTMLElement>, item: DrawnItem, mode: DragMode) => {
     if (e.button !== 0) return;
     e.stopPropagation();
+    // Shift (or Ctrl, Cmd) and click adds an item to the selection, or takes it out.
+    if (mode === 'move' && (e.shiftKey || e.ctrlKey || e.metaKey)) {
+      toggling.current = true;
+      toggleSelected(item.id);
+      return;
+    }
     e.currentTarget.setPointerCapture(e.pointerId);
-    setSelected(item.id);
+    const inGroup = mode === 'move' && selection.length > 1 && selection.includes(item.id);
+    if (!inGroup) setSelected(item.id);
+    const group = inGroup ? chosen : [item];
     const r = stage.current?.getBoundingClientRect();
     const el = (e.currentTarget.closest('[data-item]') ?? e.currentTarget).getBoundingClientRect();
+    const ids = new Set(group.map((g) => g.id));
+    // Snap to the page's middle, other items, and the existing text on the page.
+    const others = [
+      ...onPage.filter(isDrawn).flatMap((it) => (ids.has(it.id) ? [] : (shownBox(it.id) ?? []))),
+      ...labeled.map((l) => l.run.box),
+    ];
+    const boxes = group.flatMap((g) => shownBox(g.id) ?? []);
     drag.current = {
       id: item.id,
       mode,
@@ -691,6 +755,10 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
       origin: item,
       height: r ? el.height / r.height : 0,
       moved: false,
+      group,
+      box: boxes.length > 0 ? union(boxes) : itemBox(item),
+      limits: moveLimits(group),
+      snap: guides(others),
     };
   };
   const onPointerMove = (e: PointerEvent<HTMLElement>) => {
@@ -703,17 +771,140 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
       dispatch({ type: 'checkpoint' });
       changed();
     }
-    const dx = (e.clientX - d.startX) / r.width;
-    const dy = (e.clientY - d.startY) / r.height;
+    let dx = (e.clientX - d.startX) / r.width;
+    let dy = (e.clientY - d.startY) / r.height;
+    if (d.mode !== 'move') {
+      dispatch({
+        type: 'update',
+        id: d.id,
+        patch: dragPatch(d.origin, d.mode, dx, dy, d.height),
+        record: false,
+      });
+      return;
+    }
+    const { minX, maxX, minY, maxY } = d.limits;
+    // Alt turns snapping off.
+    if (!e.altKey) {
+      const s = snapMove(d.box, dx, dy, d.snap.xs, d.snap.ys);
+      dx = s.dx;
+      dy = s.dy;
+      setGuide(s.gx === null && s.gy === null ? null : { x: s.gx, y: s.gy });
+    } else setGuide(null);
+    dx = clamp(dx, minX, maxX);
+    dy = clamp(dy, minY, maxY);
     dispatch({
-      type: 'update',
-      id: d.id,
-      patch: dragPatch(d.origin, d.mode, dx, dy, d.height),
+      type: 'patchMany',
+      patches: d.group.map((o) => ({ id: o.id, patch: dragPatch(o, 'move', dx, dy) })),
       record: false,
     });
   };
   const endDrag = () => {
     drag.current = null;
+    setGuide(null);
+  };
+
+  /** An item's box as drawn on screen, in page fractions (text has no stored size). */
+  const shownBox = (id: number): Box | null => {
+    const r = stage.current?.getBoundingClientRect();
+    const el = stage.current?.querySelector(`[data-item="${id}"]`)?.getBoundingClientRect();
+    if (!r || !el || r.width === 0 || r.height === 0) return null;
+    return {
+      x: (el.left - r.left) / r.width,
+      y: (el.top - r.top) / r.height,
+      width: el.width / r.width,
+      height: el.height / r.height,
+    };
+  };
+
+  const toggleSelected = (id: number) => {
+    setSelectedRuns([]);
+    setSelection((list) => (list.includes(id) ? list.filter((x) => x !== id) : [...list, id]));
+  };
+
+  /** Move several items by a step together, as one undo step, all staying on the page. */
+  const moveGroup = (group: DrawnItem[], dx: number, dy: number) => {
+    const { minX, maxX, minY, maxY } = moveLimits(group);
+    const mx = clamp(dx, minX, maxX);
+    const my = clamp(dy, minY, maxY);
+    dispatch({
+      type: 'patchMany',
+      patches: group.map((o) => ({ id: o.id, patch: dragPatch(o, 'move', mx, my) })),
+      record: true,
+    });
+    changed();
+  };
+
+  const removeGroup = (group: DrawnItem[]) => {
+    dispatch({ type: 'removeMany', ids: group.map((g) => g.id) });
+    setSelected(null);
+    changed();
+    say(`${group.length} items deleted.`);
+    stage.current?.focus();
+  };
+
+  /** Add copies of items (new ids) as one step and select them. */
+  const addCopies = (copies: DrawnItem[], message: string) => {
+    if (copies.length === 0) return;
+    if (items.length + copies.length > EDIT_LIMITS.edits) {
+      say(`An edit can have up to ${EDIT_LIMITS.edits} items.`);
+      return;
+    }
+    setMode('edit');
+    dispatch({ type: 'add', items: copies });
+    changed();
+    say(message);
+  };
+
+  /** Copies of items a little down and to the right, on their page. */
+  const duplicate = (group: DrawnItem[]) => {
+    const { maxX, maxY } = moveLimits(group);
+    const dx = Math.min(0.02, Math.max(0, maxX));
+    const dy = Math.min(0.02, Math.max(0, maxY));
+    const copies = group.map(
+      (o) => ({ ...o, ...dragPatch(o, 'move', dx, dy), id: nextId.current++ }) as DrawnItem,
+    );
+    addCopies(
+      copies,
+      copies.length === 1
+        ? `${describe(copies[0]!)} duplicated.`
+        : `${copies.length} items duplicated.`,
+    );
+    setSelection(copies.map((c) => c.id));
+    if (copies.length === 1) focusItem(copies[0]!.id);
+  };
+
+  /** Paste what was copied onto this page: in the same place, or a little lower on its own page. */
+  const paste = () => {
+    const from = clipboard.current;
+    const same = from.every((o) => o.page === page);
+    const { maxX, maxY } = moveLimits(from);
+    const d = same
+      ? [Math.min(0.02, Math.max(0, maxX)), Math.min(0.02, Math.max(0, maxY))]
+      : [0, 0];
+    const copies = from.map(
+      (o) =>
+        ({ ...o, ...dragPatch(o, 'move', d[0]!, d[1]!), page, id: nextId.current++ }) as DrawnItem,
+    );
+    // Pasting again goes a little further.
+    if (same) clipboard.current = copies.map((c) => ({ ...c }));
+    addCopies(
+      copies,
+      copies.length === 1
+        ? `${describe(copies[0]!)} pasted on page ${page + 1}.`
+        : `${copies.length} items pasted on page ${page + 1}.`,
+    );
+    setSelection(copies.map((c) => c.id));
+  };
+
+  /** Copies of the items in the same place on each of the given pages. */
+  const repeatOn = (group: DrawnItem[], pages: number[]) => {
+    const copies = pages.flatMap((p) =>
+      group.map((o) => ({ ...o, page: p, id: nextId.current++ }) as DrawnItem),
+    );
+    addCopies(
+      copies,
+      `${group.length === 1 ? describe(group[0]!) : `${group.length} items`} repeated on ${pages.length} ${pages.length === 1 ? 'page' : 'pages'}.`,
+    );
   };
 
   const disarm = (message?: string) => {
@@ -757,13 +948,21 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
   };
   const onStageDown = (e: PointerEvent<HTMLDivElement>) => {
     if (!armed || e.button !== 0) {
-      setSelected(null);
-      const p = e.button === 0 && textMode ? pointAt(e) : null;
+      const add = e.shiftKey || e.ctrlKey || e.metaKey;
+      if (!add) setSelected(null);
+      // A drag on the page picks existing text (when shown) or selects items.
+      const p = e.button === 0 ? pointAt(e) : null;
       if (p) {
         e.preventDefault();
         e.currentTarget.setPointerCapture(e.pointerId);
-        const add = e.shiftKey || e.ctrlKey || e.metaKey;
-        boxing.current = { start: p, startX: e.clientX, startY: e.clientY, moved: false, add };
+        boxing.current = {
+          target: textMode ? 'runs' : 'items',
+          start: p,
+          startX: e.clientX,
+          startY: e.clientY,
+          moved: false,
+          add,
+        };
       }
       return;
     }
@@ -798,14 +997,33 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
       boxing.current = null;
       setGhost(null);
       if (!bx.moved) {
-        if (!bx.add) setSelectedRuns([]);
+        if (!bx.add && bx.target === 'runs') setSelectedRuns([]);
+        return;
+      }
+      const area = boxFrom(bx.start, pointAt(e) ?? bx.start);
+      const middleIn = (b: Box) => contains(area, b.x + b.width / 2, b.y + b.height / 2, 0);
+      if (bx.target === 'items') {
+        // Items whose middle is inside the box are selected.
+        const inside = onPage
+          .filter(isDrawn)
+          .filter((it) => {
+            const b = shownBox(it.id);
+            return b !== null && middleIn(b);
+          })
+          .map((it) => it.id);
+        const next = bx.add ? [...new Set([...selection, ...inside])] : inside;
+        setSelection(next);
+        say(
+          next.length === 0
+            ? 'No items selected.'
+            : next.length === 1
+              ? 'One item selected.'
+              : `${next.length} items selected.`,
+        );
         return;
       }
       // Text whose middle is inside the box is picked.
-      const area = boxFrom(bx.start, pointAt(e) ?? bx.start);
-      const inside = labeled
-        .filter(({ run: { box: b } }) => contains(area, b.x + b.width / 2, b.y + b.height / 2, 0))
-        .map((l) => l.run.id);
+      const inside = labeled.filter(({ run: { box: b } }) => middleIn(b)).map((l) => l.run.id);
       const next = bx.add ? [...new Set([...selectedRuns, ...inside])] : inside;
       setSelectedRuns(next);
       say(
@@ -1196,7 +1414,11 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
                   Select an item, then use the arrow keys to move it (hold Shift for bigger steps),
                   Alt with the arrow keys to resize it, Enter to edit its settings (Escape comes
                   back) and Delete to remove it. Choosing a tool with Enter or Space puts it in the
-                  middle of the page. Page Up and Page Down change the page. If your screen reader
+                  middle of the page. Page Up and Page Down change the page. To work on several
+                  items, tick them in “Items on this page” (or Shift-click them); the arrow keys and
+                  Delete then act on all of them. Control+D duplicates, Control+C and Control+V copy
+                  and paste onto the page shown (Command on a Mac). In existing text, Shift with
+                  Enter or a click adds a piece of text to what is picked. If your screen reader
                   uses the arrow keys, pick the item in “Items on this page” and type its position
                   and size in the settings instead.
                 </p>
@@ -1287,9 +1509,13 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
                         item={item}
                         image={item.kind === 'image' ? images[item.image]?.url : undefined}
                         pagePt={{ width: ptWidth, height: ptHeight }}
-                        selected={item.id === selected}
+                        selected={selection.includes(item.id)}
                         editing={item.id === inline}
-                        onFocus={() => setSelected(item.id)}
+                        onFocus={() => {
+                          // Focus that comes with a Shift-click must not undo it.
+                          if (toggling.current) toggling.current = false;
+                          else setSelection((l) => (l.includes(item.id) ? l : [item.id]));
+                        }}
                         onKeyDown={(e) => onItemKeyDown(e, item)}
                         onDoubleClick={() => {
                           if (item.kind === 'text') setInline(item.id);
@@ -1299,6 +1525,20 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
                         onPointerUp={endDrag}
                       />
                     ))}
+                    {guide?.x != null && (
+                      <span
+                        className="edit-guide edit-guide-x"
+                        aria-hidden="true"
+                        style={{ left: `${guide.x * 100}%` }}
+                      />
+                    )}
+                    {guide?.y != null && (
+                      <span
+                        className="edit-guide edit-guide-y"
+                        aria-hidden="true"
+                        style={{ top: `${guide.y * 100}%` }}
+                      />
+                    )}
                     {ghost &&
                       (armed === 'line' ? (
                         <svg
@@ -1370,9 +1610,11 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
                     ? `${runChoices.length} pieces of existing text`
                     : textMode && runChoice
                       ? `Existing text “${short(runChoice.label)}”`
-                      : current
-                        ? describe(current)
-                        : 'Settings'}
+                      : chosen.length > 1
+                        ? `${chosen.length} items selected`
+                        : current
+                          ? describe(current)
+                          : 'Settings'}
                 </h3>
                 {textMode && runChoices.length > 1 ? (
                   <RunsSettings
@@ -1411,21 +1653,48 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
                       </button>
                     </div>
                   </div>
+                ) : chosen.length > 1 ? (
+                  <>
+                    <p className="hint">
+                      Drag one of them, or use the arrow keys on one, to move them together.
+                    </p>
+                    <SelectionActions
+                      count={chosen.length}
+                      page={page}
+                      pageCount={pageCount}
+                      total={items.length}
+                      onDuplicate={() => duplicate(chosen)}
+                      onRepeat={(pages) => repeatOn(chosen, pages)}
+                      onDelete={() => removeGroup(chosen)}
+                    />
+                  </>
                 ) : current ? (
-                  <Properties
-                    key={current.id}
-                    item={current}
-                    covering={covering(current)}
-                    pageWidth={ptWidth}
-                    onChange={(patch, record) => update(current.id, patch, record)}
-                    onCheckpoint={() => dispatch({ type: 'checkpoint' })}
-                    onDelete={() => remove(current)}
-                    onOrder={(to) => {
-                      dispatch({ type: 'order', id: current.id, to });
-                      changed();
-                      say(to === 'front' ? 'Moved to front.' : 'Moved to back.');
-                    }}
-                  />
+                  <>
+                    <Properties
+                      key={current.id}
+                      item={current}
+                      covering={covering(current)}
+                      pageWidth={ptWidth}
+                      onChange={(patch, record) => update(current.id, patch, record)}
+                      onCheckpoint={() => dispatch({ type: 'checkpoint' })}
+                      onDelete={() => remove(current)}
+                      onOrder={(to) => {
+                        dispatch({ type: 'order', id: current.id, to });
+                        changed();
+                        say(to === 'front' ? 'Moved to front.' : 'Moved to back.');
+                      }}
+                    />
+                    {isDrawn(current) && (
+                      <SelectionActions
+                        count={1}
+                        page={page}
+                        pageCount={pageCount}
+                        total={items.length}
+                        onDuplicate={() => duplicate([current])}
+                        onRepeat={(pages) => repeatOn([current], pages)}
+                      />
+                    )}
+                  </>
                 ) : (
                   <p className="hint">
                     Add something with the buttons above, or select an item to change it. To remove
@@ -1441,6 +1710,15 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
                   <ul className="edit-items" aria-labelledby="edit-items">
                     {onPage.map((item) => (
                       <li key={item.id} className="cluster">
+                        {isDrawn(item) && (
+                          <input
+                            type="checkbox"
+                            className="edit-item-check"
+                            checked={selection.includes(item.id)}
+                            aria-label={`Select ${describe(item)}`}
+                            onChange={() => toggleSelected(item.id)}
+                          />
+                        )}
                         <button
                           type="button"
                           className="edit-item-name"

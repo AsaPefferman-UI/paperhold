@@ -28,7 +28,10 @@ const items = (page: Page) => page.locator('.edit-item');
 
 /** Choose a tool, then click the page where it goes (fractions of the page). */
 async function place(page: Page, name: string, at = { x: 0.5, y: 0.5 }) {
-  await page.getByRole('button', { name, exact: true }).click();
+  await page
+    .getByRole('group', { name: 'Add to this page' })
+    .getByRole('button', { name, exact: true })
+    .click();
   const stage = page.locator('.edit-stage');
   const b = (await stage.boundingBox())!;
   await stage.click({ position: { x: b.width * at.x, y: b.height * at.y } });
@@ -39,7 +42,11 @@ async function stageBox(page: Page) {
   const stage = page.locator('.edit-stage');
   // Line its top up under the sticky bar (scroll-padding-top), so a raw mouse
   // press near the top lands on the page, not on the bar covering it.
-  await stage.evaluate((el) => el.scrollIntoView({ block: 'start' }));
+  // After any pending focus (a new item is focused on the next frame, which scrolls too).
+  await stage.evaluate(async (el) => {
+    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    el.scrollIntoView({ block: 'start' });
+  });
   return (await stage.boundingBox())!;
 }
 
@@ -1030,6 +1037,162 @@ test('no axe violations on edit with Find results shown', async ({ page, browser
   await expect(page.getByText('Found in 1 piece of text on 1 page.')).toBeVisible();
   await textList(page).getByRole('button', { name: 'Account' }).click();
   await page.locator('#edit-properties').getByRole('button', { name: 'Whole line' }).click();
+  const results = await new AxeBuilder({ page })
+    .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
+    .options({ resultTypes: ['violations'] })
+    .analyze();
+  expect(results.violations).toEqual([]);
+});
+
+// ---------- Several items at once (v1.5) ----------
+
+const coverOf = (page: Page, i: number) => items(page).nth(i);
+const fieldNum = async (page: Page, label: string) =>
+  Number(await page.getByLabel(label, { exact: true }).inputValue());
+
+test('edit: Shift-click selects two items; dragging one moves both, as one undo step', async ({
+  page,
+}) => {
+  await page.goto('/edit');
+  await page.getByLabel(PICK).setInputFiles(fixture('simple.pdf'));
+  await expect(page.getByRole('img', { name: 'Page 1 of 3' })).toBeVisible();
+  await place(page, 'Cover', { x: 0.3, y: 0.3 });
+  await place(page, 'Cover', { x: 0.6, y: 0.7 });
+  await coverOf(page, 0).click({ modifiers: ['Shift'] });
+  await expect(page.locator('#edit-properties h3')).toHaveText('2 items selected');
+  const before = await Promise.all(
+    [0, 1].map(async (i) => (await coverOf(page, i).boundingBox())!),
+  );
+  const b = await stageBox(page);
+  const a = (await coverOf(page, 0).boundingBox())!;
+  await page.mouse.move(a.x + a.width / 2, a.y + a.height / 2);
+  await page.mouse.down();
+  // Alt: no snapping, so both move exactly by the drag.
+  await page.keyboard.down('Alt');
+  await page.mouse.move(a.x + a.width / 2 + b.width * 0.05, a.y + a.height / 2, { steps: 5 });
+  await page.mouse.up();
+  await page.keyboard.up('Alt');
+  const after = await Promise.all([0, 1].map(async (i) => (await coverOf(page, i).boundingBox())!));
+  for (const i of [0, 1]) expect(after[i]!.x - before[i]!.x).toBeCloseTo(b.width * 0.05, 0);
+
+  await page.locator('.edit-stage').focus();
+  await page.keyboard.press('Control+z');
+  const undone = await Promise.all(
+    [0, 1].map(async (i) => (await coverOf(page, i).boundingBox())!),
+  );
+  for (const i of [0, 1]) expect(undone[i]!.x).toBeCloseTo(before[i]!.x, 0);
+});
+
+test('edit: ticked items move with the arrow keys and delete together', async ({ page }) => {
+  await page.goto('/edit');
+  await page.getByLabel(PICK).setInputFiles(fixture('simple.pdf'));
+  await expect(page.getByRole('img', { name: 'Page 1 of 3' })).toBeVisible();
+  await place(page, 'Rectangle', { x: 0.3, y: 0.3 });
+  await place(page, 'Ellipse', { x: 0.6, y: 0.7 });
+  await page.getByRole('checkbox', { name: 'Select Rectangle' }).check();
+  await page.getByRole('checkbox', { name: 'Select Ellipse' }).check();
+  await expect(page.locator('#edit-properties h3')).toHaveText('2 items selected');
+  const x0 = (await coverOf(page, 0).boundingBox())!.x;
+  const x1 = (await coverOf(page, 1).boundingBox())!.x;
+  await coverOf(page, 1).focus();
+  await expect(page.locator('#edit-properties h3')).toHaveText('2 items selected');
+  await page.keyboard.press('Shift+ArrowRight');
+  expect((await coverOf(page, 0).boundingBox())!.x).toBeGreaterThan(x0 + 5);
+  expect((await coverOf(page, 1).boundingBox())!.x).toBeGreaterThan(x1 + 5);
+  await page.keyboard.press('Delete');
+  await expect(items(page)).toHaveCount(0);
+  await page.locator('.edit-stage').focus();
+  await page.keyboard.press('Control+z');
+  await expect(items(page)).toHaveCount(2);
+});
+
+test('edit: a box dragged on the page selects the items inside it', async ({ page }) => {
+  await page.goto('/edit');
+  await page.getByLabel(PICK).setInputFiles(fixture('simple.pdf'));
+  await expect(page.getByRole('img', { name: 'Page 1 of 3' })).toBeVisible();
+  await place(page, 'Highlight', { x: 0.3, y: 0.3 });
+  await place(page, 'Highlight', { x: 0.3, y: 0.4 });
+  await place(page, 'Highlight', { x: 0.7, y: 0.85 });
+  const b = await stageBox(page);
+  await page.mouse.move(b.x + b.width * 0.02, b.y + b.height * 0.2);
+  await page.mouse.down();
+  await page.mouse.move(b.x + b.width * 0.6, b.y + b.height * 0.5, { steps: 5 });
+  await expect(page.locator('.edit-ghost')).toBeVisible();
+  await page.mouse.up();
+  await expect(page.locator('#edit-properties h3')).toHaveText('2 items selected');
+  await expect(page.getByRole('checkbox', { checked: true })).toHaveCount(2);
+});
+
+test('edit: duplicate, copy and paste onto another page, and repeat on pages', async ({ page }) => {
+  await page.goto('/edit');
+  await page.getByLabel(PICK).setInputFiles(fixture('simple.pdf'));
+  await expect(page.getByRole('img', { name: 'Page 1 of 3' })).toBeVisible();
+  await place(page, 'Rectangle', { x: 0.3, y: 0.3 });
+  await coverOf(page, 0).focus();
+  await page.keyboard.press('Control+d');
+  await expect(items(page)).toHaveCount(2);
+  // The copy is selected, a little lower and to the right.
+  expect(await fieldNum(page, 'From left (%)')).toBeCloseTo(17, 0);
+
+  await page.keyboard.press('Control+c');
+  await page.getByRole('button', { name: 'Next page' }).click();
+  await page.locator('.edit-stage').focus();
+  await page.keyboard.press('Control+v');
+  await expect(items(page)).toHaveCount(1);
+  // Pasted on another page: in the same place.
+  expect(await fieldNum(page, 'From left (%)')).toBeCloseTo(17, 0);
+  await expect(page.getByText('2 items on other pages.')).toBeVisible();
+});
+
+test('edit: Repeat on pages copies text to each page in the same place', async ({ page }) => {
+  await page.goto('/edit');
+  await page.getByLabel(PICK).setInputFiles(fixture('simple.pdf'));
+  await expect(page.getByRole('img', { name: 'Page 1 of 3' })).toBeVisible();
+  await page.getByRole('button', { name: 'Text', exact: true }).focus();
+  await page.keyboard.press('Enter');
+  await page.locator('#edit-text').fill(TYPED);
+  const repeat = page.getByLabel('Repeat on pages');
+  await repeat.fill('9');
+  await page.getByRole('button', { name: 'Repeat', exact: true }).click();
+  await expect(page.getByText('"9" goes past the last page.')).toBeVisible();
+  await repeat.fill('1-3');
+  await page.getByRole('button', { name: 'Repeat', exact: true }).click();
+  await expect(page.getByText('2 items on other pages.')).toBeVisible();
+  await page.getByRole('button', { name: 'Save edited PDF' }).click();
+  await expect(page.getByText(DONE)).toBeVisible();
+  const bytes = await download(page, /Download simple-edited\.pdf/);
+  for (const n of [1, 2, 3]) expect(await pageText(bytes, n)).toContain(TYPED);
+});
+
+test('edit: a moved item snaps to the middle of the page and shows a guide', async ({ page }) => {
+  await page.goto('/edit');
+  await page.getByLabel(PICK).setInputFiles(fixture('simple.pdf'));
+  await expect(page.getByRole('img', { name: 'Page 1 of 3' })).toBeVisible();
+  // 30% wide, its middle at 40%.
+  await place(page, 'Rectangle', { x: 0.4, y: 0.6 });
+  const b = await stageBox(page);
+  const a = (await coverOf(page, 0).boundingBox())!;
+  await page.mouse.move(a.x + a.width / 2, a.y + a.height / 2);
+  await page.mouse.down();
+  // Its middle to 49.6%: within the snap distance of the page's middle.
+  await page.mouse.move(a.x + a.width / 2 + b.width * 0.096, a.y + a.height / 2, { steps: 6 });
+  await expect(page.locator('.edit-guide-x')).toBeVisible();
+  await page.mouse.up();
+  await expect(page.locator('.edit-guide-x')).toHaveCount(0);
+  expect(await fieldNum(page, 'From left (%)')).toBeCloseTo(35, 1);
+});
+
+test('no axe violations on edit with several items selected', async ({ page, browserName }) => {
+  test.skip(browserName === 'firefox', 'axe is skipped in Firefox, see a11y.spec.ts');
+  await page.goto('/edit');
+  await page.getByLabel(PICK).setInputFiles(fixture('simple.pdf'));
+  await expect(page.getByRole('img', { name: 'Page 1 of 3' })).toBeVisible();
+  await place(page, 'Rectangle', { x: 0.3, y: 0.3 });
+  await place(page, 'Ellipse', { x: 0.6, y: 0.7 });
+  await page.getByRole('checkbox', { name: 'Select Rectangle' }).check();
+  await page.getByRole('checkbox', { name: 'Select Ellipse' }).check();
+  await page.getByLabel('Repeat on pages').fill('x');
+  await page.getByRole('button', { name: 'Repeat', exact: true }).click();
   const results = await new AxeBuilder({ page })
     .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
     .options({ resultTypes: ['violations'] })

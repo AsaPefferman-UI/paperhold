@@ -125,3 +125,94 @@ export function dragPatch(o: DrawnItem, mode: DragMode, dx: number, dy: number, 
   if (mode.includes('s')) height = clamp(o.height + dy, MIN, 1 - o.y);
   return { x: round(x), y: round(y), width: round(width), height: round(height) };
 }
+
+export interface Box {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+/** The box an item takes on the page. Text needs its drawn size, measured on screen. */
+export function itemBox(it: DrawnItem, textSize = { width: 0, height: 0 }): Box {
+  if (it.kind === 'line') {
+    const x = Math.min(it.x1, it.x2);
+    const y = Math.min(it.y1, it.y2);
+    return { x, y, width: Math.abs(it.x2 - it.x1), height: Math.abs(it.y2 - it.y1) };
+  }
+  if (it.kind === 'text') return { x: it.x, y: it.y, ...textSize };
+  return { x: it.x, y: it.y, width: it.width, height: it.height };
+}
+
+/** How far a group of items can move together and all stay on the page. */
+export function moveLimits(items: DrawnItem[]) {
+  let minX = -Infinity;
+  let maxX = Infinity;
+  let minY = -Infinity;
+  let maxY = Infinity;
+  for (const it of items) {
+    const b = itemBox(it);
+    // Text keeps its top-left on the page (as dragPatch does); everything else its whole box.
+    const right = it.kind === 'text' ? 0.99 : 1 - b.width;
+    const bottom = it.kind === 'text' ? 0.99 : 1 - b.height;
+    minX = Math.max(minX, -b.x);
+    maxX = Math.min(maxX, right - b.x);
+    minY = Math.max(minY, -b.y);
+    maxY = Math.min(maxY, bottom - b.y);
+  }
+  return { minX, maxX, minY, maxY };
+}
+
+/** How close (page fraction) an edge or middle must come to a guide to snap to it. */
+export const SNAP = 0.006;
+
+/**
+ * Snap a box being moved by (dx, dy) so its left, middle or right comes onto one of `xs`, and
+ * its top, middle or bottom onto one of `ys`, when within `tol`. Returns the snapped move and
+ * the guides it snapped to.
+ */
+export function snapMove(box: Box, dx: number, dy: number, xs: number[], ys: number[], tol = SNAP) {
+  const near = (edges: number[], lines: number[]) => {
+    let best: { d: number; line: number } | null = null;
+    for (const e of edges) {
+      for (const line of lines) {
+        const d = line - e;
+        if (Math.abs(d) <= tol && (!best || Math.abs(d) < Math.abs(best.d))) best = { d, line };
+      }
+    }
+    return best;
+  };
+  const x = box.x + dx;
+  const y = box.y + dy;
+  const sx = near([x, x + box.width / 2, x + box.width], xs);
+  const sy = near([y, y + box.height / 2, y + box.height], ys);
+  return {
+    dx: dx + (sx?.d ?? 0),
+    dy: dy + (sy?.d ?? 0),
+    gx: sx?.line ?? null,
+    gy: sy?.line ?? null,
+  };
+}
+
+/** Lines to snap to: the page's middle, and the edges and middles of other boxes. */
+export function guides(boxes: Box[]) {
+  const xs = [0.5];
+  const ys = [0.5];
+  for (const b of boxes) {
+    xs.push(b.x, b.x + b.width / 2, b.x + b.width);
+    ys.push(b.y, b.y + b.height / 2, b.y + b.height);
+  }
+  return { xs, ys };
+}
+
+/** The smallest box holding all of `boxes` (at least one). */
+export function union(boxes: Box[]): Box {
+  const x = Math.min(...boxes.map((b) => b.x));
+  const y = Math.min(...boxes.map((b) => b.y));
+  return {
+    x,
+    y,
+    width: Math.max(...boxes.map((b) => b.x + b.width)) - x,
+    height: Math.max(...boxes.map((b) => b.y + b.height)) - y,
+  };
+}

@@ -4,6 +4,10 @@ import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { StandardFontEmbedder, StandardFonts } from 'pdf-lib';
 
+/** pdf-lib types `for` with its own font-name type; StandardFonts holds the same names. */
+const embedder = (f: StandardFonts) =>
+  StandardFontEmbedder.for(f as unknown as Parameters<typeof StandardFontEmbedder.for>[0]);
+
 const EXTRA = '€‚ƒ„…†‡ˆ‰Š‹ŒŽ‘’“”•–—˜™š›œžŸ';
 const chars: string[] = [];
 for (let c = 0x20; c <= 0x7e; c++) chars.push(String.fromCodePoint(c));
@@ -28,7 +32,7 @@ const rows = Object.entries(fonts).map(
   ([family, list]) =>
     `  ${family}: [\n${list
       .map((f) => {
-        const e = StandardFontEmbedder.for(f);
+        const e = embedder(f);
         return `    '${chars.map((c) => Math.round(e.widthOfTextAtSize(c, 1000)).toString(36)).join(' ')}',`;
       })
       .join('\n')}\n  ],`,

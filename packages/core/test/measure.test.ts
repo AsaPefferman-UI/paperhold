@@ -1,4 +1,8 @@
 import { StandardFontEmbedder, StandardFonts } from 'pdf-lib';
+
+/** pdf-lib types `for` with its own font-name type; StandardFonts holds the same names. */
+const embedder = (f: StandardFonts) =>
+  StandardFontEmbedder.for(f as unknown as Parameters<typeof StandardFontEmbedder.for>[0]);
 import { describe, expect, it } from 'vitest';
 import { measureText } from '../src/measure.ts';
 import { CHARS } from '../src/metrics-data.ts';
@@ -20,7 +24,7 @@ const FONTS = [
 
 describe('measureText', () => {
   it.each(FONTS)('matches pdf-lib for every character in %s bold=%s italic=%s', (f, b, i, std) => {
-    const e = StandardFontEmbedder.for(std);
+    const e = embedder(std);
     for (const ch of CHARS) {
       expect(measureText(f, b, i, 12, ch), ch).toBeCloseTo(e.widthOfTextAtSize(ch, 12), 2);
     }

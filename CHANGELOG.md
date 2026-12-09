@@ -13,6 +13,11 @@ All notable changes to this project are documented here. The format is based on
 - Light mode is the default for everyone, whatever the system setting; dark mode is chosen with
   the header toggle (a choice already saved is kept).
 
+### Fixed
+
+- Edit PDF: in a text item's settings the font menu no longer runs into the size field. Font, size
+  and colour share a row, with the size field sized to three digits.
+
 ## [1.3.1] - 2026-12-07
 
 ### Fixed

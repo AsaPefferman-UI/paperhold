@@ -185,6 +185,22 @@
     grid-template-columns: repeat(auto-fill, minmax(8rem, 1fr));
   }
 
+  .edit-type-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-4);
+
+    & .edit-font {
+      flex: 1 1 10rem;
+      min-width: 0;
+    }
+
+    /* Up to 200 pt: three digits and the spin buttons. */
+    & .edit-size input {
+      width: 5.5rem;
+    }
+  }
+
   .edit-fields input[type='color'] {
     min-width: 3rem;
     min-height: 2.75rem;

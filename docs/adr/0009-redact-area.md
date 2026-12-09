@@ -28,7 +28,8 @@ checks its content hash, and refuses with a typed error when any of these touche
   inline image, or a shading (which counts as the whole page). The content reader now records
   these (`Interpretation.paints`, conservative boxes: control points bound curves, strokes are
   widened by half the line width times the miter limit, past 4,000 areas they merge into one);
-- a form XObject's box;
+- a form XObject's box (a form whose box can't be read, or any XObject that is not an image, counts
+  as the whole page: it could draw anywhere);
 - any annotation, hidden ones and pop-ups included (they hold their own text), or an unreadable
   `/Annots`;
 - text that can't be removed, or a page whose content can't be read.

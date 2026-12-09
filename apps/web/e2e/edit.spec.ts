@@ -26,12 +26,29 @@ async function pageText(bytes: Buffer, n: number): Promise<string> {
 
 const items = (page: Page) => page.locator('.edit-item');
 
+/** Choose a tool, then click the page where it goes (fractions of the page). */
+async function place(page: Page, name: string, at = { x: 0.5, y: 0.5 }) {
+  await page.getByRole('button', { name, exact: true }).click();
+  const stage = page.locator('.edit-stage');
+  const b = (await stage.boundingBox())!;
+  await stage.click({ position: { x: b.width * at.x, y: b.height * at.y } });
+}
+
+/** The page's box, scrolled into view first. */
+async function stageBox(page: Page) {
+  const stage = page.locator('.edit-stage');
+  // Line its top up under the sticky bar (scroll-padding-top), so a raw mouse
+  // press near the top lands on the page, not on the bar covering it.
+  await stage.evaluate((el) => el.scrollIntoView({ block: 'start' }));
+  return (await stage.boundingBox())!;
+}
+
 test('edit: add text, image, rectangle and highlight, then save', async ({ page }) => {
   await page.goto('/edit');
   await page.getByLabel(PICK).setInputFiles(fixture('simple.pdf'));
   await expect(page.getByRole('img', { name: 'Page 1 of 3' })).toBeVisible();
 
-  await page.getByRole('button', { name: 'Text', exact: true }).click();
+  await place(page, 'Text');
   const box = page.locator('#edit-text');
   await expect(box).toHaveValue('Your text');
   await box.fill(TYPED);
@@ -39,8 +56,8 @@ test('edit: add text, image, rectangle and highlight, then save', async ({ page 
   await page
     .locator('input[type=file][accept="image/png,image/jpeg"]')
     .setInputFiles(fixture('graphic.png'));
-  await page.getByRole('button', { name: 'Rectangle', exact: true }).click();
-  await page.getByRole('button', { name: 'Highlight', exact: true }).click();
+  await place(page, 'Rectangle');
+  await place(page, 'Highlight');
   await expect(items(page)).toHaveCount(4);
   await expect(page.locator('.edit-image img')).toBeVisible();
 
@@ -98,7 +115,7 @@ test('edit: keyboard only', async ({ page }) => {
 test('edit: text outside the Latin range is flagged as it is typed', async ({ page }) => {
   await page.goto('/edit');
   await page.getByLabel(PICK).setInputFiles(fixture('simple.pdf'));
-  await page.getByRole('button', { name: 'Text', exact: true }).click();
+  await place(page, 'Text');
   const box = page.locator('#edit-text');
   await box.fill('Hi 日本');
   await expect(box).toHaveAttribute('aria-invalid', 'true');
@@ -113,7 +130,7 @@ test('edit: Alt+arrow keys resize and never go Back or Forward', async ({ page }
   await page.goto('/');
   await page.goto('/edit');
   await page.getByLabel(PICK).setInputFiles(fixture('simple.pdf'));
-  await page.getByRole('button', { name: 'Rectangle', exact: true }).click();
+  await place(page, 'Rectangle');
   const rect = page.locator('.edit-rectangle');
   await expect(rect).toBeFocused();
   const width = await rect.evaluate((el) => (el as HTMLElement).style.width);
@@ -141,7 +158,7 @@ test('edit: asks before leaving with unsaved edits', async ({ page }) => {
   await page.getByRole('button', { name: 'Edit', exact: true }).click();
   await page.getByRole('link', { name: 'Edit PDF' }).first().click();
   await page.getByLabel(PICK).setInputFiles(fixture('simple.pdf'));
-  await page.getByRole('button', { name: 'Ellipse', exact: true }).click();
+  await place(page, 'Ellipse');
   const link = page.locator('header a.wordmark');
 
   const messages: string[] = [];
@@ -169,7 +186,7 @@ test('edit: asks before leaving with unsaved edits', async ({ page }) => {
 test('edit: warns when a cover overlaps a link or comment', async ({ page }) => {
   await page.goto('/edit');
   await page.getByLabel(PICK).setInputFiles(fixture('annotations.pdf'));
-  await page.getByRole('button', { name: 'Cover', exact: true }).click();
+  await place(page, 'Cover');
   const warning = page.getByText('This cover overlaps a form field, comment or link');
   await expect(warning).toHaveCount(0);
   await page.getByLabel('From top (%)').fill('9');
@@ -191,7 +208,7 @@ test('edit: a password-protected PDF is explained', async ({ page }) => {
 test('edit: ?page= opens that page', async ({ page }) => {
   await page.goto('/edit?page=2');
   await page.getByLabel(PICK).setInputFiles(fixture('simple.pdf'));
-  await expect(page.locator('.toolbar select')).toHaveValue('1');
+  await expect(page.getByLabel('Page', { exact: true })).toHaveValue('2');
   await expect(page.getByRole('img', { name: 'Page 2 of 3' })).toBeVisible();
 });
 
@@ -201,7 +218,7 @@ test('no axe violations on edit with items placed', async ({ page, browserName }
   await page.getByLabel(PICK).setInputFiles(fixture('simple.pdf'));
   await expect(page.getByRole('img', { name: 'Page 1 of 3' })).toBeVisible();
   for (const name of ['Text', 'Rectangle', 'Ellipse', 'Line', 'Highlight', 'Cover']) {
-    await page.getByRole('button', { name, exact: true }).click();
+    await place(page, name);
   }
   await page
     .locator('input[type=file][accept="image/png,image/jpeg"]')
@@ -221,7 +238,7 @@ test('edit: the preview puts text where the saved PDF does', async ({ page }) =>
   await page.goto('/edit');
   await page.getByLabel(PICK).setInputFiles(fixture('simple.pdf'));
   await expect(page.getByRole('img', { name: 'Page 1 of 3' })).toBeVisible();
-  await page.getByRole('button', { name: 'Text', exact: true }).click();
+  await place(page, 'Text');
   await page.locator('#edit-text').fill('Baseline check');
   await page.getByLabel('Size (pt)').fill('48');
   const text = page.locator('.edit-text');
@@ -299,7 +316,7 @@ test('edit: no prompt with nothing to lose', async ({ page }) => {
   // Edits that were saved.
   await page.goto('/edit');
   await page.getByLabel(PICK).setInputFiles(fixture('simple.pdf'));
-  await page.getByRole('button', { name: 'Rectangle', exact: true }).click();
+  await place(page, 'Rectangle');
   await page.getByRole('button', { name: 'Save edited PDF' }).click();
   await download(page, /Download simple-edited\.pdf/);
   await home.click();
@@ -310,7 +327,7 @@ test('edit: no prompt with nothing to lose', async ({ page }) => {
 test('edit: closing the tab with unsaved edits asks first', async ({ page }) => {
   await page.goto('/edit');
   await page.getByLabel(PICK).setInputFiles(fixture('simple.pdf'));
-  await page.getByRole('button', { name: 'Rectangle', exact: true }).click();
+  await place(page, 'Rectangle');
   await expect(items(page)).toHaveCount(1);
   const dialog = page.waitForEvent('dialog');
   await page.close({ runBeforeUnload: true });
@@ -417,7 +434,7 @@ test('no axe violations on edit with existing text shown', async ({ page, browse
   await existingText(page).click();
   await page.locator('.edit-run').first().click();
   await page.locator('#edit-properties').getByRole('button', { name: 'Remove' }).click();
-  await page.getByRole('button', { name: 'Rectangle', exact: true }).click();
+  await place(page, 'Rectangle');
   await page.evaluate(() =>
     Promise.all(document.getAnimations().map((a) => a.finished.catch(() => undefined))),
   );
@@ -523,6 +540,324 @@ test('edit: says when removed text may stay on a page sharing the content', asyn
   await expect(note).toBeVisible();
 
   // A page whose only text is inside an embedded graphic says so.
-  await page.locator('.edit-canvas select').selectOption('2');
+  await page.getByLabel('Page', { exact: true }).fill('3');
   await expect(page.getByText('Its text may be inside embedded graphics')).toBeVisible();
+});
+
+// ---------- Placing with a pointer (v1.4) ----------
+
+const field = (page: Page, label: string) => page.getByLabel(label, { exact: true });
+
+test('edit: a click places a shape where it lands, a drag sets its size', async ({ page }) => {
+  await page.goto('/edit');
+  await page.getByLabel(PICK).setInputFiles(fixture('simple.pdf'));
+  await expect(page.getByRole('img', { name: 'Page 1 of 3' })).toBeVisible();
+
+  // A click centres the default 30% × 16% rectangle on the point.
+  await place(page, 'Rectangle', { x: 0.4, y: 0.6 });
+  await expect(items(page)).toHaveCount(1);
+  expect(Number(await field(page, 'From left (%)').inputValue())).toBeCloseTo(25, 0);
+  expect(Number(await field(page, 'From top (%)').inputValue())).toBeCloseTo(52, 0);
+
+  // A drag draws the box from corner to corner.
+  await page.getByRole('button', { name: 'Cover', exact: true }).click();
+  const b = await stageBox(page);
+  await page.mouse.move(b.x + b.width * 0.1, b.y + b.height * 0.1);
+  await page.mouse.down();
+  await page.mouse.move(b.x + b.width * 0.3, b.y + b.height * 0.2, { steps: 4 });
+  await expect(page.locator('.edit-ghost')).toBeVisible();
+  await page.mouse.move(b.x + b.width * 0.5, b.y + b.height * 0.3, { steps: 4 });
+  await page.mouse.up();
+  await expect(items(page)).toHaveCount(2);
+  expect(Number(await field(page, 'From left (%)').inputValue())).toBeCloseTo(10, 0);
+  expect(Number(await field(page, 'Width (%)').inputValue())).toBeCloseTo(40, 0);
+  expect(Number(await field(page, 'Height (%)').inputValue())).toBeCloseTo(20, 0);
+});
+
+test('edit: Escape cancels a chosen tool', async ({ page }) => {
+  await page.goto('/edit');
+  await page.getByLabel(PICK).setInputFiles(fixture('simple.pdf'));
+  await expect(page.getByRole('img', { name: 'Page 1 of 3' })).toBeVisible();
+  const rect = page.getByRole('button', { name: 'Rectangle', exact: true });
+  await rect.click();
+  await expect(rect).toHaveAttribute('aria-pressed', 'true');
+  await page.keyboard.press('Escape');
+  await expect(rect).toHaveAttribute('aria-pressed', 'false');
+  const b = await stageBox(page);
+  await page.mouse.click(b.x + b.width / 2, b.y + b.height / 2);
+  await expect(items(page)).toHaveCount(0);
+});
+
+test('edit: type text on the page, then save it', async ({ page }) => {
+  await page.goto('/edit');
+  await page.getByLabel(PICK).setInputFiles(fixture('simple.pdf'));
+  await expect(page.getByRole('img', { name: 'Page 1 of 3' })).toBeVisible();
+  await place(page, 'Text', { x: 0.2, y: 0.4 });
+  const inline = page.locator('#edit-text-inline');
+  await expect(inline).toBeFocused();
+  await page.keyboard.type(TYPED);
+  // The settings field shows the same text.
+  await expect(page.locator('#edit-text')).toHaveValue(TYPED);
+  await page.keyboard.press('Escape');
+  await expect(inline).toHaveCount(0);
+  await expect(page.locator('.edit-text')).toBeFocused();
+
+  // Double-click types in place again.
+  await page.locator('.edit-text').dblclick();
+  await expect(inline).toBeFocused();
+  await page.keyboard.press('End');
+  await page.keyboard.type('!');
+  await page.keyboard.press('Escape');
+
+  await page.getByRole('button', { name: 'Save edited PDF' }).click();
+  await expect(page.getByText(DONE)).toBeVisible();
+  const bytes = await download(page, /Download simple-edited\.pdf/);
+  expect(await pageText(bytes, 1)).toContain(`${TYPED}!`);
+});
+
+test('edit: drag a side handle to resize from that side', async ({ page }) => {
+  await page.goto('/edit');
+  await page.getByLabel(PICK).setInputFiles(fixture('simple.pdf'));
+  await expect(page.getByRole('img', { name: 'Page 1 of 3' })).toBeVisible();
+  await place(page, 'Rectangle');
+  const handle = page.locator('.edit-handle[data-handle="w"]');
+  const b = await stageBox(page);
+  const h = (await handle.boundingBox())!;
+  await page.mouse.move(h.x + h.width / 2, h.y + h.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(h.x + h.width / 2 - b.width * 0.1, h.y + h.height / 2, { steps: 5 });
+  await page.mouse.up();
+  // Left edge moved 10% left, right edge stayed: 30% wide becomes 40%.
+  expect(Number(await field(page, 'From left (%)').inputValue())).toBeCloseTo(25, 0);
+  expect(Number(await field(page, 'Width (%)').inputValue())).toBeCloseTo(40, 0);
+  // One undo step for the whole drag.
+  await page.locator('.edit-stage').focus();
+  await page.keyboard.press('Control+z');
+  expect(Number(await field(page, 'Width (%)').inputValue())).toBeCloseTo(30, 0);
+});
+
+test('no axe violations on edit while typing on the page', async ({ page, browserName }) => {
+  test.skip(browserName === 'firefox', 'axe is skipped in Firefox, see a11y.spec.ts');
+  await page.goto('/edit');
+  await page.getByLabel(PICK).setInputFiles(fixture('simple.pdf'));
+  await expect(page.getByRole('img', { name: 'Page 1 of 3' })).toBeVisible();
+  await place(page, 'Rectangle', { x: 0.5, y: 0.7 });
+  await place(page, 'Text', { x: 0.2, y: 0.3 });
+  await expect(page.locator('#edit-text-inline')).toBeFocused();
+  const results = await new AxeBuilder({ page })
+    .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
+    .options({ resultTypes: ['violations'] })
+    .analyze();
+  expect(results.violations).toEqual([]);
+});
+
+// ---------- The result (v1.4) ----------
+
+test('edit: Result shows the page as it will be saved', async ({ page }) => {
+  await page.goto('/edit');
+  await page.getByLabel(PICK).setInputFiles(fixture('simple.pdf'));
+  await expect(page.getByRole('img', { name: 'Page 1 of 3' })).toBeVisible();
+  const result = page.getByRole('button', { name: 'Result', exact: true });
+  await expect(result).toBeDisabled();
+
+  await existingText(page).click();
+  await textList(page).getByRole('button', { name: 'Hello from page 1' }).click();
+  await page.locator('#edit-properties').getByRole('button', { name: 'Replace' }).click();
+  await page.locator('#edit-text').fill(TYPED);
+  await result.click();
+  await expect(result).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByRole('img', { name: 'Page 1 of 3, as it will be saved' })).toBeVisible();
+  await expect(page.getByText('Removed text is gone, not covered.')).toBeVisible();
+  // Nothing drawn over it: no items, no struck-through runs.
+  await expect(items(page)).toHaveCount(0);
+  await expect(page.locator('.edit-removed')).toHaveCount(0);
+
+  // Adding something goes back to editing.
+  await place(page, 'Rectangle');
+  await expect(page.getByRole('button', { name: 'Edit', exact: true }).last()).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  );
+  await expect(items(page)).toHaveCount(2);
+});
+
+test('edit: after saving, keep editing or edit the saved file', async ({ page }) => {
+  await page.goto('/edit');
+  await page.getByLabel(PICK).setInputFiles(fixture('simple.pdf'));
+  await expect(page.getByRole('img', { name: 'Page 1 of 3' })).toBeVisible();
+  await existingText(page).click();
+  await textList(page).getByRole('button', { name: 'Hello from page 1' }).click();
+  await page.locator('#edit-properties').getByRole('button', { name: 'Replace' }).click();
+  await page.locator('#edit-text').fill(TYPED);
+  await page.getByRole('button', { name: 'Save edited PDF' }).click();
+  await expect(page.getByText(DONE)).toBeVisible();
+  // The saved file is shown.
+  await expect(page.getByRole('img', { name: 'Page 1 of 3, as it will be saved' })).toBeVisible();
+  await expect(page.getByText('Page 1 of the saved file.')).toBeVisible();
+
+  // Keep editing: back to the edits, still there.
+  await page.getByRole('button', { name: 'Keep editing' }).click();
+  await expect(page.getByRole('img', { name: 'Page 1 of 3' })).toBeVisible();
+  await expect(items(page)).toHaveCount(1);
+  await page.getByRole('button', { name: 'Save edited PDF' }).click();
+  await expect(page.getByText(DONE)).toBeVisible();
+
+  // Edit the saved file: it becomes the file being edited, with no edits yet.
+  await page.getByRole('button', { name: 'Edit the saved file' }).click();
+  await expect(page.getByText('simple-edited.pdf')).toBeVisible();
+  await expect(items(page)).toHaveCount(0);
+  // Existing text stays on, now showing the saved file's text.
+  await expect(existingText(page)).toHaveAttribute('aria-pressed', 'true');
+  await expect(textList(page).getByRole('button', { name: TYPED })).toBeVisible();
+  await expect(textList(page).getByRole('button', { name: 'Hello from page 1' })).toHaveCount(0);
+});
+
+// ---------- The workspace (v1.4) ----------
+
+test('edit: move between pages with the buttons, the number and Page Down', async ({ page }) => {
+  await page.goto('/edit');
+  await page.getByLabel(PICK).setInputFiles(fixture('simple.pdf'));
+  await expect(page.getByRole('img', { name: 'Page 1 of 3' })).toBeVisible();
+  const previous = page.getByRole('button', { name: 'Previous page' });
+  const next = page.getByRole('button', { name: 'Next page' });
+  const number = page.getByLabel('Page', { exact: true });
+  await expect(previous).toBeDisabled();
+  await next.click();
+  await expect(page.getByRole('img', { name: 'Page 2 of 3' })).toBeVisible();
+  await expect(number).toHaveValue('2');
+  await number.fill('3');
+  await expect(page.getByRole('img', { name: 'Page 3 of 3' })).toBeVisible();
+  await expect(next).toBeDisabled();
+  // A number that is not a page is left as typed and changes nothing.
+  await number.fill('9');
+  await expect(page.getByRole('img', { name: 'Page 3 of 3' })).toBeVisible();
+  await number.blur();
+  await expect(number).toHaveValue('3');
+  await page.locator('.edit-stage').focus();
+  await page.keyboard.press('PageUp');
+  await expect(page.getByRole('img', { name: 'Page 2 of 3' })).toBeVisible();
+});
+
+test('edit: zoom draws the page larger and keeps items in place', async ({ page }) => {
+  await page.goto('/edit');
+  await page.getByLabel(PICK).setInputFiles(fixture('simple.pdf'));
+  const img = page.getByRole('img', { name: 'Page 1 of 3' });
+  await expect(img).toBeVisible();
+  await place(page, 'Rectangle', { x: 0.4, y: 0.6 });
+  const stage = page.locator('.edit-stage');
+  const before = (await stage.boundingBox())!.width;
+  const natural = await img.evaluate((el) => (el as HTMLImageElement).naturalWidth);
+  await page.getByLabel('Zoom').selectOption('2');
+  await expect.poll(async () => (await stage.boundingBox())!.width).toBeCloseTo(before * 2, 0);
+  await expect
+    .poll(() => img.evaluate((el) => (el as HTMLImageElement).naturalWidth))
+    .toBeGreaterThan(natural);
+  // The rectangle keeps its place on the page.
+  expect(Number(await page.getByLabel('From left (%)', { exact: true }).inputValue())).toBeCloseTo(
+    25,
+    0,
+  );
+  const rect = (await page.locator('.edit-rectangle').boundingBox())!;
+  const s = (await stage.boundingBox())!;
+  expect((rect.x - s.x) / s.width).toBeCloseTo(0.25, 2);
+});
+
+test('edit: small existing text has a target at least 24 px tall', async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 812 });
+  await page.goto('/edit');
+  await page.getByLabel(PICK).setInputFiles(fixture('simple.pdf'));
+  await expect(page.getByRole('img', { name: 'Page 1 of 3' })).toBeVisible();
+  await existingText(page).click();
+  const run = page.locator('.edit-run').first();
+  const box = (await run.boundingBox())!;
+  expect(box.height).toBeLessThan(24);
+  const target = await run.evaluate((el) => {
+    const b = getComputedStyle(el, '::before');
+    return el.getBoundingClientRect().height - parseFloat(b.top) - parseFloat(b.bottom);
+  });
+  expect(target).toBeGreaterThanOrEqual(24);
+  // No sideways scrolling at phone width.
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375);
+});
+
+test('no axe violations on edit zoomed in, with the result shown', async ({
+  page,
+  browserName,
+}) => {
+  test.skip(browserName === 'firefox', 'axe is skipped in Firefox, see a11y.spec.ts');
+  await page.goto('/edit');
+  await page.getByLabel(PICK).setInputFiles(fixture('simple.pdf'));
+  await expect(page.getByRole('img', { name: 'Page 1 of 3' })).toBeVisible();
+  await place(page, 'Rectangle');
+  await page.getByLabel('Zoom').selectOption('1.5');
+  await page.getByRole('button', { name: 'Result', exact: true }).click();
+  await expect(page.getByRole('img', { name: 'Page 1 of 3, as it will be saved' })).toBeVisible();
+  const results = await new AxeBuilder({ page })
+    .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
+    .options({ resultTypes: ['violations'] })
+    .analyze();
+  expect(results.violations).toEqual([]);
+});
+
+// ---------- Review fixes (v1.4) ----------
+
+test('edit: a very tall page zoomed in is drawn within the canvas limits', async ({ page }) => {
+  // 612 × 14,400 pt, the largest page PDF allows: at 300% it would need a huge canvas.
+  const doc = await PDFDocument.create();
+  doc.addPage([612, 14400]).drawText('Top of a long strip', { x: 40, y: 14340, size: 24 });
+  const bytes = Buffer.from(await doc.save());
+  await page.goto('/edit');
+  await page
+    .getByLabel(PICK)
+    .setInputFiles({ name: 'strip.pdf', mimeType: 'application/pdf', buffer: bytes });
+  const img = page.getByRole('img', { name: 'Page 1 of 1' });
+  await expect(img).toBeVisible();
+  await page.getByLabel('Zoom').selectOption('3');
+  const size = () =>
+    img.evaluate((el) => {
+      const i = el as HTMLImageElement;
+      return { w: i.naturalWidth, h: i.naturalHeight, done: i.complete };
+    });
+  await expect.poll(async () => (await size()).w).toBeGreaterThan(0);
+  await page.waitForTimeout(500);
+  const s = await size();
+  expect(s.h).toBeLessThanOrEqual(16000);
+  expect(s.w * s.h).toBeLessThanOrEqual(16_000_000);
+  await expect(page.getByText('This page could not be shown.')).toHaveCount(0);
+});
+
+test('edit: an empty text box stops Save and Result, and says why', async ({ page }) => {
+  await page.goto('/edit');
+  await page.getByLabel(PICK).setInputFiles(fixture('simple.pdf'));
+  await expect(page.getByRole('img', { name: 'Page 1 of 3' })).toBeVisible();
+  await place(page, 'Text', { x: 0.3, y: 0.3 });
+  await expect(page.locator('#edit-text-inline')).toBeFocused();
+  await page.keyboard.press('Backspace');
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('button', { name: 'Save edited PDF' })).toBeDisabled();
+  await expect(page.getByText('Type some text in the empty text box on page 1')).toBeVisible();
+  await page.getByRole('button', { name: 'Result', exact: true }).click();
+  await expect(page.getByText('Fix the text box on page 1 to see the result.')).toBeVisible();
+});
+
+test('edit: Keep editing puts focus on the page and does not ask before leaving', async ({
+  page,
+}) => {
+  const dialogs: string[] = [];
+  page.on('dialog', (d) => {
+    dialogs.push(d.type());
+    void d.dismiss();
+  });
+  await page.goto('/edit');
+  await page.getByLabel(PICK).setInputFiles(fixture('simple.pdf'));
+  await expect(page.getByRole('img', { name: 'Page 1 of 3' })).toBeVisible();
+  await place(page, 'Rectangle');
+  await page.getByRole('button', { name: 'Save edited PDF' }).click();
+  await expect(page.getByText(DONE)).toBeVisible();
+  await page.getByRole('button', { name: 'Keep editing' }).click();
+  await expect(page.getByRole('region', { name: 'Page view' })).toBeFocused();
+  // Nothing changed since the save: leaving does not ask.
+  await page.locator('header a.wordmark').click();
+  expect(new URL(page.url()).pathname).toBe('/');
+  expect(dialogs).toEqual([]);
 });

@@ -9,20 +9,69 @@
     container-type: inline-size;
   }
 
+  /* Tools, view, pages and zoom stay in reach while the page scrolls, on screens with room. */
+  .edit-top {
+    display: grid;
+    gap: var(--space-3);
+    margin: 0 calc(-1 * var(--space-5)) var(--space-4);
+    padding: var(--space-3) var(--space-5);
+    background: var(--paper);
+    border-bottom: 1px solid var(--paper-edge);
+
+    @media (min-width: 40rem) and (min-height: 36rem) {
+      position: sticky;
+      top: 0;
+      z-index: 3;
+    }
+  }
+
+  /* Focused items scroll clear of the sticky bar (WCAG 2.4.11). */
+  @media (min-width: 40rem) and (min-height: 36rem) {
+    html:has(.edit-top) {
+      scroll-padding-top: calc(var(--edit-bar-height, 0px) + var(--space-3));
+    }
+  }
+
   /* Layout comes from .cluster. */
-  .edit-bar {
+  .edit-bar,
+  .edit-toolbar {
     --gap: var(--space-3);
     justify-content: space-between;
-    margin-bottom: var(--space-4);
+    margin: 0;
+  }
+
+  .edit-pages {
+    --gap: var(--space-2);
+    align-items: center;
+
+    & input {
+      box-sizing: border-box;
+      width: calc(6ch + 2.5rem);
+    }
+  }
+
+  .edit-help {
+    margin-bottom: var(--space-3);
+
+    & summary {
+      cursor: pointer;
+      min-height: 1.5rem;
+    }
+
+    & .hint {
+      margin-top: var(--space-2);
+    }
   }
 
   .edit-add,
-  .edit-history {
+  .edit-history,
+  .edit-view {
     --gap: var(--space-2);
   }
 
   /* "Existing text" is a toggle: show when it is on. */
-  .edit-add .button[aria-pressed='true'] {
+  .edit-add .button[aria-pressed='true'],
+  .edit-view .button[aria-pressed='true'] {
     background: color-mix(in oklab, var(--primary) 18%, var(--paper));
     box-shadow: inset 0 0 0 2px var(--primary);
 
@@ -42,15 +91,27 @@
     }
   }
 
-  .edit-canvas .hint {
+  .edit-canvas > .hint,
+  .edit-canvas > .stamp {
     margin-bottom: var(--space-3);
+  }
+
+  /* The page scrolls inside this when zoomed in past its width. */
+  .edit-viewport {
+    overflow: auto;
+    padding: var(--space-1);
+
+    &:focus-visible {
+      outline: 2px solid var(--focus);
+      outline-offset: 2px;
+    }
   }
 
   /* The page as displayed. Items are positioned in % of it; sizes in points use --pt. */
   .edit-stage {
     position: relative;
     container-type: inline-size;
-    max-width: 40rem;
+    width: calc(min(100%, 40rem) * var(--zoom, 1));
     margin: 0 auto;
     overflow: hidden;
     box-shadow: var(--shadow);
@@ -103,7 +164,8 @@
   }
 
   /* --shift moves the first baseline to where the saved PDF puts it (see baselineShift). */
-  .edit-text {
+  .edit-text,
+  .edit-inline {
     font-size: calc(var(--pt) * var(--size));
     line-height: var(--line);
     white-space: pre;
@@ -153,27 +215,145 @@
     }
   }
 
-  /* Corner handle for resizing with a pointer (keyboard: Alt + arrow keys). */
+  /* Handles for resizing with a pointer (keyboard: Alt + arrow keys). Each is centred on its
+     corner, side or line end; the visible dot is small, the target around it 24 px. */
   .edit-handle {
     position: absolute;
-    right: -12px;
-    bottom: -12px;
     width: 24px;
     height: 24px;
-    border: 2px solid var(--paper);
-    border-radius: 50%;
-    background: var(--focus);
+    translate: -50% -50%;
+    touch-action: none;
     cursor: nwse-resize;
+
+    &::after {
+      content: '';
+      position: absolute;
+      inset: 5px;
+      border: 2px solid var(--paper);
+      border-radius: 50%;
+      background: var(--focus);
+
+      @media (forced-colors: active) {
+        background: Highlight;
+      }
+    }
+
+    &[data-handle='ne'],
+    &[data-handle='sw'] {
+      cursor: nesw-resize;
+    }
+
+    &[data-handle='n'],
+    &[data-handle='s'] {
+      cursor: ns-resize;
+    }
+
+    &[data-handle='e'],
+    &[data-handle='w'] {
+      cursor: ew-resize;
+    }
+
+    &[data-handle='start'],
+    &[data-handle='end'] {
+      cursor: crosshair;
+    }
+  }
+
+  /* A tool is chosen: the next click or drag on the page places it. */
+  .edit-stage[data-armed] {
+    cursor: crosshair;
     touch-action: none;
 
-    @media (forced-colors: active) {
-      background: Highlight;
+    & .edit-item,
+    & .edit-run {
+      pointer-events: none;
+    }
+  }
+
+  .edit-armed {
+    --gap: var(--space-2);
+    align-items: center;
+    margin-bottom: var(--space-3);
+    padding: var(--space-2) var(--space-3);
+    border-radius: var(--radius);
+    background: color-mix(in oklab, var(--primary) 10%, var(--paper));
+  }
+
+  /* What a drag will draw. */
+  .edit-ghost {
+    position: absolute;
+    box-sizing: border-box;
+    border: 2px dashed var(--focus);
+    pointer-events: none;
+  }
+
+  .edit-ghost-line {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    pointer-events: none;
+    overflow: visible;
+
+    & line {
+      stroke: var(--focus);
+      stroke-width: 2px;
+      stroke-dasharray: 6 4;
+    }
+  }
+
+  /* Text being typed on the page: the item hides and the field takes its place, with the same
+     font, size and baseline. The field grows with its text (the hidden copy sizes the grid). */
+  .edit-item[data-editing] {
+    visibility: hidden;
+  }
+
+  .edit-inline {
+    position: absolute;
+    display: inline-grid;
+    outline: 2px solid var(--focus);
+    outline-offset: 2px;
+    box-shadow: 0 0 0 4px var(--paper);
+
+    &::after {
+      content: attr(data-value) ' ';
+      grid-area: 1 / 1;
+      white-space: pre;
+      visibility: hidden;
+    }
+
+    & textarea {
+      grid-area: 1 / 1;
+      min-width: 1ch;
+      margin: 0;
+      padding: 0;
+      border: 0;
+      background: transparent;
+      color: inherit;
+      font: inherit;
+      line-height: inherit;
+      letter-spacing: inherit;
+      white-space: pre;
+      overflow: hidden;
+      resize: none;
+      outline: none;
     }
   }
 
   .edit-side {
     display: grid;
     gap: var(--space-5);
+  }
+
+  /* Beside the page, the settings stay in view as a tall or zoomed page scrolls. */
+  @container (min-width: 46rem) {
+    .edit-side {
+      position: sticky;
+      top: calc(var(--edit-bar-height, 0px) + var(--space-3));
+      max-height: calc(100vh - var(--edit-bar-height, 0px) - var(--space-5));
+      overflow-y: auto;
+      overscroll-behavior: contain;
+    }
   }
 
   .edit-panel h3 {
@@ -245,9 +425,17 @@
     }
   }
 
-  /* Text already on the page, shown while "Existing text" is on. */
+  /* Text already on the page, shown while "Existing text" is on. Small text gets a target at
+     least 24 px tall around it (WCAG 2.5.8). */
   .edit-run {
     position: absolute;
+
+    &::before {
+      content: '';
+      position: absolute;
+      inset-inline: 0;
+      inset-block: min(0px, calc((100% - 24px) / 2));
+    }
     box-sizing: border-box;
     min-width: 0;
     min-height: 0;

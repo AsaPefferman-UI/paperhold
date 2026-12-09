@@ -16,6 +16,10 @@ export interface ToolMeta {
    * passwords, file names or anything personal.
    */
   params?: readonly ToolParam[];
+  /** The tool's own steps after the file is chosen, for /<tool>.md (default: a generic list). */
+  steps?: readonly string[];
+  /** What the tool does and does not do, for /<tool>.md. */
+  notes?: readonly string[];
 }
 
 export type ToolParam = { name: string; description: string } & (
@@ -43,6 +47,19 @@ export const TOOLS: readonly ToolMeta[] = [
     input:
       'One PDF file, then the text you type, images you choose and shapes you place on its pages',
     params: [{ name: 'page', kind: 'int', min: 1, max: 10000, description: 'Page shown first' }],
+    steps: [
+      'To add something, choose Text, Rectangle, Ellipse, Line, Highlight or Cover, then click the page where it goes, or drag to set its size. With the keyboard, press Enter on the button to put it in the middle of the page. Image asks for a PNG or JPG first.',
+      'Type text straight on the page, or in the Text field of the settings. Drag an item to move it, and drag its handles to resize it; with the keyboard, use the arrow keys (Alt with the arrow keys resizes).',
+      'To remove or replace text already in the PDF, choose Existing text, pick the text on the page or in the "Text on this page" list, then Remove or Replace.',
+      'Choose Result to see the page exactly as it will be saved, then Save edited PDF and download it. Keep editing goes back to your edits; Edit the saved file starts again from the saved copy.',
+    ],
+    notes: [
+      'Removing text takes it out of the page itself. The saved file is read back to check it is gone, and the other pages are searched for copies of the same words.',
+      'It does not reach words in pictures (such as scans), embedded graphics, form fields, comments, bookmarks, attachments, the document properties or hidden application data, and the fonts may still hold the letter shapes they used.',
+      'A cover box only hides what is under it: covered text can still be selected, copied or found by search. Neither removal nor a cover is certified redaction.',
+      'New text uses the standard PDF fonts (Helvetica, Times, Courier): Latin letters, digits and common punctuation only.',
+      'Any edit makes an existing digital signature invalid.',
+    ],
   },
   {
     path: '/merge',

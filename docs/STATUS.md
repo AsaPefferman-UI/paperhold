@@ -81,6 +81,11 @@ run in CI.
   PDF, pdfTeX (arXiv), Adobe Designer (IRS forms) and pdf-lib files: 96–100% of characters per
   file. LibreOffice, XeTeX/LuaTeX, design tools and OCR output are not yet measured (ADR 0008,
   "Coverage gate: partial").
+- Edit PDF (release 3, 1.4): items are placed where you click or drag, text is typed on the
+  page, and a Result view shows the page as it will be saved. Not done yet (see
+  `docs/plans/edit-next-evolution.md`): a bottom sheet for settings on phones, pinch to zoom,
+  selecting several items or runs, find across the document, and large-file work (text is still
+  read for the whole file when it is opened).
 
 ## Open questions for the owner
 

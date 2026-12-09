@@ -6,17 +6,41 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
-### Changed
-
-- Home page index: each tool is marked with an icon from the Lucide set instead of its first
-  letter.
-- Light mode is the default for everyone, whatever the system setting; dark mode is chosen with
-  the header toggle (a choice already saved is kept).
-
 ### Fixed
 
 - Edit PDF: in a text item's settings the font menu no longer runs into the size field. Font, size
   and colour share a row, with the size field sized to three digits.
+
+## [1.4.0] - 2026-12-09
+
+### Added
+
+- Edit PDF: choose a tool, then click the page where it goes, or drag to draw it. Choosing a
+  tool with the keyboard still puts it in the middle of the page.
+- Edit PDF: type text straight on the page, after placing it or by double-clicking it.
+- Edit PDF: resize boxes from any side or corner, move either end of a line, and change the size
+  of text by dragging its handle.
+- Edit PDF: a Result view shows the page exactly as it will be saved: the real output, so a
+  replaced piece of text reads cleanly instead of over the old one. After saving, the saved file
+  is shown, and "Edit the saved file" carries on from it.
+- Edit PDF: zoom up to 300% (also Ctrl or Cmd with the mouse wheel); Previous and Next page
+  buttons, a page number field and Page Up / Page Down.
+
+### Changed
+
+- Edit PDF: the tools, view, page and zoom controls stay at the top of the screen while the page
+  scrolls, on screens with room; the settings stay beside the page. The keyboard help is in a
+  "Keyboard and screen reader help" section that opens on request.
+- Edit PDF: "Start over" after saving is now "Keep editing" (it always kept the edits).
+- Edit PDF: small existing text has a pointer target at least 24 px tall.
+- Pages are drawn at most 16 million pixels (and 16,000 px a side), so zooming in on a phone or
+  tablet, or opening a very tall page, no longer fails to draw; past that the page is scaled up.
+- `/edit.md` describes the editor's own steps and what removal does and does not do.
+- Home page index: each tool is marked with an icon from the Lucide set instead of its first
+  letter.
+- Light mode is the default for everyone, whatever the system setting; dark mode is chosen with
+  the header toggle (a choice already saved is kept).
+- Home page subtitle: "Edit, merge, split, compress, sign and OCR, all on your own device."
 
 ## [1.3.1] - 2026-12-07
 
@@ -236,7 +260,8 @@ First public release.
 - Landing hero screenshot regenerated with the new header, now `merge-tool.webp` (67 KB; the
   grain made the PNG 323 KB).
 
-[Unreleased]: https://github.com/AsaPefferman-UI/paperhold/compare/v1.3.1...HEAD
+[Unreleased]: https://github.com/AsaPefferman-UI/paperhold/compare/v1.4.0...HEAD
+[1.4.0]: https://github.com/AsaPefferman-UI/paperhold/compare/v1.3.1...v1.4.0
 [1.3.1]: https://github.com/AsaPefferman-UI/paperhold/compare/v1.3.0...v1.3.1
 [1.3.0]: https://github.com/AsaPefferman-UI/paperhold/compare/v1.2.1...v1.3.0
 [1.2.1]: https://github.com/AsaPefferman-UI/paperhold/compare/v1.2.0...v1.2.1

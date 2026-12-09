@@ -20,6 +20,10 @@ All notable changes to this project are documented here. The format is based on
   onto another page (Ctrl+C, Ctrl+V), and Repeat on pages (for example 2-5, 8).
 - Edit PDF: a moved item snaps to the middle of the page, other items and existing text, with a
   guide line; hold Alt to place it freely.
+- Edit PDF: Tick and Cross marks, Today's date (in the browser's language when the standard
+  fonts can show it, otherwise as 2026-12-09), and Signature, which draws, types or uploads a
+  signature (or uses the one saved in Sign) and adds it as a picture. It is not a certified
+  digital signature.
 - Edit PDF: after a save, each page in "the same words can still be read elsewhere" goes back to
   editing on that page with the text holding those words picked.
 

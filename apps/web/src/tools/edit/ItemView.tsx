@@ -1,6 +1,6 @@
 // One drawn item on the page, as a focusable element that can be moved and resized, and the
 // field for typing text in place.
-import { EDIT_LIMITS, LINE_HEIGHT, shapeStroke } from '@pdf-tools/core';
+import { EDIT_LIMITS, LINE_HEIGHT, MARK_STROKES, shapeStroke } from '@pdf-tools/core';
 import {
   useEffect,
   useRef,
@@ -109,6 +109,25 @@ export function ItemView({
         });
       }
       if (item.kind === 'highlight' || item.kind === 'cover') style['--fill'] = item.color;
+      if (item.kind === 'tick' || item.kind === 'cross') {
+        content = (
+          <svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
+            {MARK_STROKES[item.kind].map(([x1, y1, x2, y2], i) => (
+              <line
+                key={i}
+                x1={x1 * 100}
+                y1={y1 * 100}
+                x2={x2 * 100}
+                y2={y2 * 100}
+                stroke={item.color}
+                strokeLinecap="round"
+                style={{ strokeWidth: `calc(var(--pt) * ${item.strokeWidth})` }}
+                vectorEffect="non-scaling-stroke"
+              />
+            ))}
+          </svg>
+        );
+      }
   }
   Object.assign(style, {
     left: `${box.left * 100}%`,

@@ -247,6 +247,19 @@ UI-safe so pdf-lib stays out of the page bundle).
   as the op draws it) against the width of the text it replaces. It only warns; Shrink to fit
   lowers the size, not below the minimum.
 
+### Release 5 (1.6): filling in forms without fields
+
+- **Tick and cross** are a new item kind each (`tick`, `cross`): two round-capped strokes inside
+  a box, at fixed fractions of it (`MARK_STROKES` in core's UI-safe limits, shared with the
+  editor's preview so both draw the same shape). Vector, so they print sharply and turn with
+  the page through the same mapping as every other item.
+- **Today's date** is a text item, not a new kind: the date in the browser's language, or
+  `yyyy-mm-dd` when that has characters the standard fonts can't show. It is fixed when added;
+  nothing in the file updates it.
+- **Signature** reuses Sign's maker in a dialog and adds the result as an image item. A
+  signature saved in Sign can be used; nothing is saved from Edit. It is a picture, stated as
+  not being a certified digital signature, as in Sign.
+
 ## Alternatives rejected
 
 - **White box over the old text, new text on top** (what some tools call editing): leaves the

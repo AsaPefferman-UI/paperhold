@@ -72,6 +72,7 @@ import {
 } from './edit/model.ts';
 import { Properties } from './edit/Properties.tsx';
 import { RunSettings, RunsSettings } from './edit/RunSettings.tsx';
+import { SignatureDialog } from './edit/SignatureDialog.tsx';
 import { SelectionActions } from './edit/SelectionActions.tsx';
 import { usePage } from './edit/usePage.ts';
 import { useResult } from './edit/useResult.ts';
@@ -159,6 +160,7 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
   } | null>(null);
   /** The tool chosen with a pointer, waiting for a click or drag on the page. */
   const [armed, setArmed] = useState<Kind | null>(null);
+  const [signing, setSigning] = useState(false);
   /** A new item being drawn on the page with a drag. */
   const placing = useRef<{ start: Point; startX: number; startY: number; moved: boolean } | null>(
     null,
@@ -417,6 +419,22 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
       case 'cover':
         item = { ...base, kind, x: 0.3, y: 0.45, width: 0.4, height: 0.1, color: '#ffffff' };
         break;
+      case 'tick':
+      case 'cross': {
+        // Square on the page.
+        const height = round(clamp(0.04 * pageAspect, MIN, 0.9));
+        item = {
+          ...base,
+          kind,
+          x: 0.48,
+          y: round(0.5 - height / 2),
+          width: 0.04,
+          height,
+          color: '#000000',
+          strokeWidth: 2,
+        };
+        break;
+      }
     }
     item = { ...item, ...over } as DrawnItem;
     setMode('edit');
@@ -564,7 +582,7 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
     );
   };
 
-  const pickImage = async (f: File | undefined) => {
+  const pickImage = async (f: Blob | undefined, width?: number) => {
     setImageError('');
     if (!f) return;
     if (!/^image\/(png|jpeg)$/.test(f.type)) {
@@ -596,7 +614,18 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
       next[index] = { blob: f, url, aspect };
       return next;
     });
-    add('image', { index, aspect });
+    add('image', { index, aspect }, width === undefined ? {} : { width });
+  };
+
+  /** Today's date as text, in the browser's language if the standard fonts can show it. */
+  const addDate = () => {
+    const now = new Date();
+    let text = new Intl.DateTimeFormat(undefined, { dateStyle: 'long' }).format(now);
+    if (!/^[ -~]+$/.test(text)) {
+      const pad = (n: number) => String(n).padStart(2, '0');
+      text = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+    }
+    add('text', undefined, { text });
   };
 
   const update = (id: number, patch: Patch, record = true) => {
@@ -1265,6 +1294,26 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
                 <button
                   type="button"
                   className="button"
+                  onClick={() => {
+                    disarm();
+                    addDate();
+                  }}
+                >
+                  Today’s date
+                </button>
+                <button
+                  type="button"
+                  className="button"
+                  onClick={() => {
+                    disarm();
+                    setSigning(true);
+                  }}
+                >
+                  Signature
+                </button>
+                <button
+                  type="button"
+                  className="button"
                   aria-pressed={textMode}
                   onClick={() => {
                     disarm();
@@ -1280,6 +1329,14 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
                 >
                   Existing text
                 </button>
+                <SignatureDialog
+                  open={signing}
+                  onClose={() => setSigning(false)}
+                  onAdd={(png) => {
+                    setSigning(false);
+                    void pickImage(png, 0.25);
+                  }}
+                />
                 <input
                   ref={imageInput}
                   type="file"
@@ -1293,48 +1350,50 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
                   }}
                 />
               </div>
-              <div className="edit-history cluster">
-                <button
-                  type="button"
-                  className="button button-quiet"
-                  disabled={history.past.length === 0}
-                  onClick={() => undoRedo('undo')}
-                >
-                  Undo
-                </button>
-                <button
-                  type="button"
-                  className="button button-quiet"
-                  disabled={history.future.length === 0}
-                  onClick={() => undoRedo('redo')}
-                >
-                  Redo
-                </button>
-              </div>
             </div>
             <div className="toolbar cluster edit-toolbar">
-              <div role="group" aria-label="View" className="edit-view cluster">
-                <button
-                  type="button"
-                  className="button button-quiet"
-                  aria-pressed={!showResult}
-                  onClick={() => setMode('edit')}
-                >
-                  Edit
-                </button>
-                <button
-                  type="button"
-                  className="button button-quiet"
-                  aria-pressed={showResult}
-                  disabled={items.length === 0}
-                  onClick={() => {
-                    disarm();
-                    setInline(null);
-                    setMode('result');
-                  }}
-                >
-                  Result
-                </button>
+              <div className="edit-left cluster">
+                <div role="group" aria-label="View" className="edit-view cluster">
+                  <button
+                    type="button"
+                    className="button button-quiet"
+                    aria-pressed={!showResult}
+                    onClick={() => setMode('edit')}
+                  >
+                    Edit
+                  </button>
+                  <button
+                    type="button"
+                    className="button button-quiet"
+                    aria-pressed={showResult}
+                    disabled={items.length === 0}
+                    onClick={() => {
+                      disarm();
+                      setInline(null);
+                      setMode('result');
+                    }}
+                  >
+                    Result
+                  </button>
+                </div>
+                <div className="edit-history cluster">
+                  <button
+                    type="button"
+                    className="button button-quiet"
+                    disabled={history.past.length === 0}
+                    onClick={() => undoRedo('undo')}
+                  >
+                    Undo
+                  </button>
+                  <button
+                    type="button"
+                    className="button button-quiet"
+                    disabled={history.future.length === 0}
+                    onClick={() => undoRedo('redo')}
+                  >
+                    Redo
+                  </button>
+                </div>
               </div>
               <div role="group" aria-label="Pages" className="edit-pages cluster">
                 <button

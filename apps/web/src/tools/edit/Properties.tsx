@@ -226,6 +226,7 @@ export function Properties({
         fields = (
           <>
             {colour('color', 'Colour', item.color)}
+            {(item.kind === 'tick' || item.kind === 'cross') && width(item.strokeWidth)}
             {item.kind === 'cover' && (
               <p className="hint field-wide">
                 A cover hides page content under it when viewed or printed, but not form fields,

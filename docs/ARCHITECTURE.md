@@ -162,7 +162,7 @@ lazy-loaded tool chunk arrives first. Unlayered CSS would beat every layer: don'
 
 | File | Layer | Holds |
 | --- | --- | --- |
-| `src/styles/tokens.css` | tokens | Colours, spacing, radius, fonts, motion. Light theme plus a `[data-theme='dark']` block, chosen before first paint by `public/theme.js` (saved toggle choice, else the system setting) Hover shades are derived with `color-mix()` and never overridden per theme |
+| `src/styles/tokens.css` | tokens | Colours, spacing, radius, fonts, motion. Light theme plus a `[data-theme='dark']` block, chosen before first paint by `public/theme.js` (saved toggle choice, else light) Hover shades are derived with `color-mix()` and never overridden per theme |
 | `src/styles/base.css` | base | Reset, typography, links, focus ring, `.visually-hidden` |
 | `src/styles/components.css` | components | Styles shared by many tools or by always-loaded pages (sheet, buttons, tabs, stamps, form fields, choices) |
 | `<Component>.css` beside its `.tsx` | components | Styles one component owns (Layout, ToolPage, FileDrop, FileList, RunPanel, PageGrid, SignatureMaker, UpdateBanner, and single-tool files under `src/tools/`). Imported by that component, so Vite ships them in its lazy chunk |

@@ -1,6 +1,7 @@
 import { useEffect, type MouseEvent } from 'react';
 import { contentSecurityPolicy } from '../../security-headers.ts';
 import { Icon } from '../components/Icon.tsx';
+import { ToolIcon } from '../components/ToolIcon.tsx';
 import { Link } from '../router.tsx';
 import { SITE } from '../site.ts';
 import { PAGES, TOOL_GROUPS, type ToolGroup } from '../tools.ts';
@@ -49,7 +50,9 @@ export default function Home() {
       <section className="hero" aria-labelledby="hero-title">
         <div className="hero-copy">
           <h1 id="hero-title">Your PDFs never leave this tab</h1>
-          <p className="hero-lede">Merge, split, compress, sign and OCR, all on your own device.</p>
+          <p className="hero-lede">
+            Edit, merge, split, compress, sign and OCR, all on your own device.
+          </p>
           <div className="hero-actions">
             <a className="button button-primary" href="#tools" onClick={toTools}>
               Choose a tool
@@ -77,7 +80,7 @@ export default function Home() {
                       <li key={t.path}>
                         <Link href={t.path} className="index-link">
                           <span className="tab" data-tone={i % 4} aria-hidden="true">
-                            {t.tab.slice(0, 1)}
+                            <ToolIcon path={t.path} />
                           </span>
                           <span className="index-name">{t.name}</span>
                           <span className="index-desc">{t.description}</span>

@@ -400,7 +400,8 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
         };
         break;
       case 'image': {
-        const width = 0.3;
+        // A caller may ask for another width (a signature); the height keeps the picture's shape.
+        const width = typeof over.width === 'number' ? over.width : 0.3;
         const aspect = image?.aspect ?? 1;
         const height = clamp((width / aspect) * pageAspect, MIN, 0.9);
         item = {

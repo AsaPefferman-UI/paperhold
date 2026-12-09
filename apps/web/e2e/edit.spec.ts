@@ -1255,6 +1255,12 @@ test('edit: a signature is made in a dialog and added as an image', async ({ pag
   await expect(dialog).toBeHidden();
   await expect(page.locator('.edit-image img')).toBeVisible();
   await expect(items(page)).toHaveCount(1);
+  // The signature keeps its own shape on the page.
+  const sig = (await page.locator('.edit-image').boundingBox())!;
+  const natural = await page
+    .locator('.edit-image img')
+    .evaluate((img: HTMLImageElement) => img.naturalWidth / img.naturalHeight);
+  expect(sig.width / sig.height / natural).toBeCloseTo(1, 1);
 
   await page.getByRole('button', { name: 'Save edited PDF' }).click();
   await expect(page.getByText(DONE)).toBeVisible();

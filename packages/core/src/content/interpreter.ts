@@ -67,6 +67,8 @@ export interface Resources {
   mcidAltText?(mcid: number): boolean;
   /** A form XObject's bounding box in its own space and its /Matrix; undefined for others. */
   form(name: string): { bbox: [number, number, number, number]; matrix: Matrix } | undefined;
+  /** Whether an XObject is an image (drawn inside the unit square). */
+  isImage?(name: string): boolean;
 }
 
 /** One show operator inside a chain: the bytes to cut, and what to leave in their place. */
@@ -835,7 +837,12 @@ export function interpret(content: Uint8Array, res: Resources): Interpretation {
       case 'Do': {
         const name = stack[stack.length - 1];
         const form = name instanceof Name ? res.form(name.value) : undefined;
-        if (!form) paintUnitSquare();
+        // An image fills the unit square; anything else not read as a form (a form whose box
+        // can't be read, a PostScript or unknown XObject) may draw anywhere.
+        if (!form) {
+          if (name instanceof Name && res.isImage?.(name.value)) paintUnitSquare();
+          else paint(EVERYWHERE);
+        }
         if (form) {
           const m = multiply(form.matrix, gs.ctm);
           const [x1, y1, x2, y2] = form.bbox;

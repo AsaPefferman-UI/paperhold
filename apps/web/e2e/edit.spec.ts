@@ -1340,3 +1340,27 @@ test('no axe violations on edit with a redaction box selected', async ({ page, b
     .analyze();
   expect(results.violations).toEqual([]);
 });
+
+test('edit: a redaction box repeated on another page does not turn that page into a picture', async ({
+  page,
+}) => {
+  const drawing = `${SECRET_LINE} 0 g 70 695 40 20 re f`;
+  const bytes = await rawPdf([drawing, drawing]);
+  await page.goto('/edit');
+  await page
+    .getByLabel(PICK)
+    .setInputFiles({ name: 'r.pdf', mimeType: 'application/pdf', buffer: bytes });
+  await expect(page.getByRole('img', { name: 'Page 1 of 2' })).toBeVisible();
+  await drawRedaction(page, { x: 0.1, y: 0.085 }, { x: 0.32, y: 0.13 });
+  await page.getByRole('checkbox', { name: 'Turn page 1 into a picture when saving' }).check();
+  await page.getByLabel('Repeat on pages').fill('2');
+  await page.getByRole('button', { name: 'Repeat', exact: true }).click();
+  await page.getByRole('button', { name: 'Next' }).click();
+  await expect(page.getByRole('img', { name: 'Page 2 of 2' })).toBeVisible();
+  await page.locator('.edit-redact').click();
+  await expect(
+    page.getByRole('checkbox', { name: 'Turn page 2 into a picture when saving' }),
+  ).not.toBeChecked();
+  // Page 2's box has a drawing under it and its page is not a picture: Save waits.
+  await expect(page.getByRole('button', { name: 'Save edited PDF' })).toBeDisabled();
+});

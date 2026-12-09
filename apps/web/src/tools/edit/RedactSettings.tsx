@@ -8,7 +8,10 @@ export function RedactSettings({
   under,
   picture,
   onPicture,
+  error,
 }: {
+  /** Why the page's content could not be read, if it could not. */
+  error?: string | undefined;
   /** 0-based. */
   page: number;
   /** Null while the page's content is being read. */
@@ -21,7 +24,11 @@ export function RedactSettings({
   const n = under?.runs.length ?? 0;
   return (
     <div className="edit-redact-settings stack">
-      {!under ? (
+      {!under && error ? (
+        <p className="hint hint-error" role="status">
+          What is under the box could not be read ({error}), so it can’t be redacted.
+        </p>
+      ) : !under ? (
         <p className="hint" role="status">
           Checking what is under the box…
         </p>

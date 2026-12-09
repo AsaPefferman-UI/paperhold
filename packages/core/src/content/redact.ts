@@ -116,9 +116,8 @@ export function underBox(
   if (annots === 'unreadable' || annots.some((a) => overlaps(a, area))) blockers.add('annotation');
   const hit = interp.runs.filter((r) => overlaps(quadRect(r.quad), area));
   const groups = new Set(hit.flatMap((r) => (r.group === null ? [] : [r.group])));
-  const runs = interp.runs.filter(
-    (r) => hit.includes(r) || (r.group !== null && groups.has(r.group)),
-  );
+  const hits = new Set(hit);
+  const runs = interp.runs.filter((r) => hits.has(r) || (r.group !== null && groups.has(r.group)));
   if (runs.some((r) => r.refuse !== null)) blockers.add('locked-text');
   return { runs, blockers: [...blockers] };
 }
@@ -254,8 +253,8 @@ export function checkBlackBoxes(pic: Picture, boxes: FractionBox[]): void {
   for (const b of boxes) {
     const x1 = Math.ceil(b.x * pic.width);
     const y1 = Math.ceil(b.y * pic.height);
-    const x2 = Math.floor((b.x + b.width) * pic.width);
-    const y2 = Math.floor((b.y + b.height) * pic.height);
+    const x2 = Math.min(pic.width, Math.floor((b.x + b.width) * pic.width));
+    const y2 = Math.min(pic.height, Math.floor((b.y + b.height) * pic.height));
     if (x2 <= x1 || y2 <= y1) {
       throw new PdfToolsError('invalid_input', 'A redaction box is too small.');
     }

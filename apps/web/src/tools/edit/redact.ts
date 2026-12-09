@@ -37,9 +37,8 @@ export function underBox(box: PageBox, info: PageTextInfo): Under {
   if (info.annotations.some((a) => overlaps(a, area))) blockers.add('annotation');
   const hit = info.runs.filter((r) => overlaps(r.box, area));
   const groups = new Set(hit.flatMap((r) => (r.group === null ? [] : [r.group])));
-  const runs = info.runs.filter(
-    (r) => hit.includes(r) || (r.group !== null && groups.has(r.group)),
-  );
+  const hits = new Set(hit);
+  const runs = info.runs.filter((r) => hits.has(r) || (r.group !== null && groups.has(r.group)));
   if (runs.some((r) => r.editable !== true)) blockers.add('locked-text');
   return { runs, blockers: [...blockers] };
 }

@@ -210,10 +210,13 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
     () => [...new Set(items.flatMap((it) => (it.kind === 'redact' ? [it.page] : [])))],
     [items],
   );
+  const textError = text.error;
   useEffect(() => {
+    // After a failure, don't ask again on every change (each failure makes a new pages map).
+    if (textError) return;
     const missing = redactPages.filter((p) => !text.pages.has(p));
     if (missing.length > 0) void loadText(missing);
-  }, [redactPages, text.pages, loadText]);
+  }, [redactPages, text.pages, loadText, textError]);
   /** Pages saved as pictures: any redaction box on them asks for it. */
   const picturePages = useMemo(
     () => new Set(items.flatMap((it) => (it.kind === 'redact' && it.picture ? [it.page] : []))),
@@ -903,8 +906,16 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
   };
 
   /** Add copies of items (new ids) as one step and select them. */
-  const addCopies = (copies: DrawnItem[], message: string) => {
-    if (copies.length === 0) return;
+  const addCopies = (made: DrawnItem[], message: string) => {
+    if (made.length === 0) return;
+    // A copied redaction box never turns its new page into a picture by itself: that is asked
+    // for on each page.
+    const copies = made.map((c) => {
+      if (c.kind !== 'redact' || !c.picture) return c;
+      const plain = { ...c };
+      delete plain.picture;
+      return plain;
+    });
     if (items.length + copies.length > EDIT_LIMITS.edits) {
       say(`An edit can have up to ${EDIT_LIMITS.edits} items.`);
       return;
@@ -1841,6 +1852,7 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
                       <RedactSettings
                         page={current.page}
                         under={underOf(current)}
+                        error={text.pages.has(current.page) ? undefined : text.error?.message}
                         picture={picturePages.has(current.page)}
                         onPicture={(on) => {
                           const patches = items.flatMap((it) =>
@@ -2042,9 +2054,11 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
             )}
             {blockedRedact && !badText && !emptyText && (
               <p className="hint">
-                {underOf(blockedRedact)
-                  ? `Something under a redaction box on page ${blockedRedact.page + 1} can’t be taken out on its own: turn the page into a picture, or move the box.`
-                  : 'Checking what is under the redaction boxes…'}
+                {text.error && !underOf(blockedRedact)
+                  ? `What is under the redaction box on page ${blockedRedact.page + 1} could not be read, so it can’t be redacted.`
+                  : underOf(blockedRedact)
+                    ? `Something under a redaction box on page ${blockedRedact.page + 1} can’t be taken out on its own: turn the page into a picture, or move the box.`
+                    : 'Checking what is under the redaction boxes…'}
               </p>
             )}
             {emptyText && !badText && (

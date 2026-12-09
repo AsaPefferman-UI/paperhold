@@ -566,6 +566,10 @@ export function pageResources(page: PDFPage): Resources {
         !!described.get(ANY_PAGE)?.has(mcid)
       );
     },
+    isImage(name) {
+      const x = lookup(ctx, get(xobjects, name));
+      return x instanceof PDFStream && nameOf(ctx, get(x.dict, 'Subtype')) === 'Image';
+    },
     form(name) {
       const x = lookup(ctx, get(xobjects, name));
       if (!(x instanceof PDFStream) || nameOf(ctx, get(x.dict, 'Subtype')) !== 'Form') {

@@ -197,6 +197,7 @@ describe('painted areas', () => {
     font: () => undefined,
     propertiesReplaceText: () => false,
     form: () => undefined,
+    isImage: (name) => name === 'Im1',
   };
   const paints = (c: string) => interpret(enc.encode(c), res).paints;
 
@@ -211,6 +212,8 @@ describe('painted areas', () => {
       [5, 5, 15, 15],
     ]);
     expect(paints('/Sh1 sh')).toEqual([EVERYWHERE]);
+    // An XObject that is not a readable image or form may draw anywhere.
+    expect(paints('/Unknown Do')).toEqual([EVERYWHERE]);
     // A curve is bounded by its control points.
     expect(paints('0 0 m 10 100 20 -50 30 0 c f')).toEqual([[0, -50, 30, 100]]);
   });
@@ -316,6 +319,29 @@ describe('redact, text only', () => {
       const [info] = await inspect(bytes);
       await refused(edit(bytes, [redact(info!.hash)]));
     }
+  });
+
+  it('refuses when a form whose box can’t be read draws anywhere on the page', async () => {
+    const doc = await PDFDocument.create();
+    const ctx = doc.context;
+    const font = await doc.embedFont(StandardFonts.Helvetica);
+    const page = doc.addPage([612, 792]);
+    // No /BBox: its text can be anywhere, so it can't be known to be away from the box.
+    const fm = ctx.register(
+      ctx.stream(enc.encode('BT /F1 14 Tf 72 700 Td (FORMSECRET) Tj ET'), {
+        Type: 'XObject',
+        Subtype: 'Form',
+        Resources: { Font: { F1: font.ref } },
+      }),
+    );
+    page.node.set(PDFName.of('Contents'), ctx.register(ctx.stream(enc.encode('/Fm1 Do'))));
+    page.node.set(
+      PDFName.of('Resources'),
+      ctx.obj({ Font: { F1: font.ref }, XObject: { Fm1: fm } }) as PDFDict,
+    );
+    const bytes = await doc.save({ useObjectStreams: false });
+    const [info] = await inspect(bytes);
+    await refused(edit(bytes, [redact(info!.hash)]));
   });
 
   it('refuses when a form field or comment is under the box, even a hidden one', async () => {

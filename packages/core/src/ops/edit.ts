@@ -24,6 +24,17 @@ import {
   type RGB,
   StandardFonts,
 } from 'pdf-lib';
+import { readPageText, sha256 } from '../content/page.ts';
+import {
+  type Blocker,
+  type PictureRemoval,
+  overlaps as rectsOverlap,
+  REDACT_LIMITS,
+  REDACT_PAD,
+  replaceWithPicture,
+  underBox,
+  verifyPicture,
+} from '../content/redact.ts';
 import { type Removal, removeRuns, sweepUnreachable, verifyRemovals } from '../content/remove.ts';
 import { versionsDisagree } from '../content/versions.ts';
 import { PdfToolsError } from '../errors.ts';
@@ -97,6 +108,26 @@ export type EditItem =
     })
   | (Box & { kind: 'highlight'; color: HexColor })
   | (Box & { kind: 'cover'; color: HexColor })
+  | (Box & {
+      /**
+       * Redact an area, text-only way: everything under the box must be text Edit PDF can
+       * remove (else the op refuses). Those runs are removed whole and the box is painted black.
+       */
+      kind: 'redact';
+      /** `PageTextInfo.hash` from inspectText. */
+      hash: string;
+    })
+  | {
+      /**
+       * Redact by turning the page into a picture: `image` (an index into `EditArgs.images`) is a
+       * PNG of the page as displayed, black under every box. Core checks those pixels.
+       */
+      kind: 'redactPage';
+      page: number;
+      hash: string;
+      image: number;
+      boxes: { x: number; y: number; width: number; height: number }[];
+    }
   | {
       kind: 'removeText';
       page: number;
@@ -112,6 +143,8 @@ export interface EditResult {
   coveredAnnotations: number;
   /** Text runs removed, per page that had any. */
   removed: { page: number; runs: number }[];
+  /** Pages turned into pictures (0-based). */
+  pictures: number[];
 }
 
 export interface EditArgs {
@@ -305,6 +338,38 @@ function annotationRects(page: PDFPage): Rect[] {
 
 const overlaps = (a: Rect, b: Rect) => a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3];
 
+const BLOCKER_TEXT: Record<Blocker, string> = {
+  drawing: 'a picture or drawing',
+  graphics: 'embedded graphics',
+  'locked-text': 'text that can’t be removed',
+  annotation: 'a form field, comment or link',
+  unreadable: 'content that can’t be read',
+};
+
+/** Once its text is removed: none of the page's text is left under a text-only redaction box. */
+function verifyRedacted(page: PDFPage, rect: Rect): void {
+  const text = readPageText(page);
+  const fail = (why: string) => {
+    throw new PdfToolsError(
+      'internal',
+      `A redaction could not be verified (${why}), so no file was made.`,
+    );
+  };
+  if (!text.content || text.refuse || text.interpretation.refuse) fail('the page can’t be read');
+  const area: Rect = [
+    rect[0] - REDACT_PAD,
+    rect[1] - REDACT_PAD,
+    rect[2] + REDACT_PAD,
+    rect[3] + REDACT_PAD,
+  ];
+  for (const run of text.interpretation.runs) {
+    const xs = run.quad.map((q) => q[0]);
+    const ys = run.quad.map((q) => q[1]);
+    const r: Rect = [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
+    if (rectsOverlap(r, area)) fail('text is still under the box');
+  }
+}
+
 /** Where a text item is, for messages: Text “Hello” on page 2. */
 function textLabel(text: string, page: number): string {
   const first = text.trim().split('\n')[0]!.trim();
@@ -329,8 +394,75 @@ export async function edit(args: EditArgs, ctx: OpContext): Promise<OpOutput> {
     const font = fontStore(doc);
     const covers = new Map<number, Rect[]>();
 
+    // Redactions: pictures are made per page; text-only boxes become removals plus a black box.
+    const pictures = new Map<number, Extract<EditItem, { kind: 'redactPage' }>>();
+    const redacts: { page: number; rect: Rect }[] = [];
+    const validHash = (h: unknown) => typeof h === 'string' && /^[0-9a-f]{64}$/.test(h);
+    for (const item of edits as EditItem[]) {
+      if (typeof item !== 'object' || item === null || item.kind !== 'redactPage') continue;
+      const { page, hash, image: img, boxes } = item as Record<string, unknown>;
+      if (typeof page !== 'number' || !Number.isInteger(page) || !pages[page]) {
+        throw bad('A change is on a page that does not exist.');
+      }
+      if (
+        !validHash(hash) ||
+        typeof img !== 'number' ||
+        !Number.isInteger(img) ||
+        !((images as unknown[])[img] instanceof ArrayBuffer) ||
+        !Array.isArray(boxes) ||
+        boxes.length === 0 ||
+        boxes.length > EDIT_LIMITS.edits
+      ) {
+        throw bad('A change is not valid.');
+      }
+      for (const b of boxes as Box[]) {
+        if (typeof b !== 'object' || b === null) throw bad('A change is not valid.');
+        checkBox({ ...b, page });
+      }
+      if (pictures.has(page)) throw bad('A change is not valid.');
+      pictures.set(page, item as Extract<EditItem, { kind: 'redactPage' }>);
+    }
+    if (pictures.size > REDACT_LIMITS.pictures) {
+      throw bad(`Too many pages turned into pictures (the limit is ${REDACT_LIMITS.pictures}).`);
+    }
+
     // Removals first: drawing adds content to the page, which would change its hash.
     const wanted = new Map<number, { hash: string; runs: number[] }>();
+    const want = (page: number, hash: string, runs: number[]) => {
+      const prior = wanted.get(page);
+      if (prior && prior.hash !== hash) throw bad('A change is not valid.');
+      const all = [...(prior?.runs ?? []), ...runs];
+      if (all.length > EDIT_LIMITS.removeRuns) throw bad('Too much text removed at once.');
+      wanted.set(page, { hash, runs: all });
+    };
+    for (const item of edits as EditItem[]) {
+      if (typeof item !== 'object' || item === null || item.kind !== 'redact') continue;
+      const page = pages[item.page];
+      if (typeof item.page !== 'number' || !Number.isInteger(item.page) || !page) {
+        throw bad('A change is on a page that does not exist.');
+      }
+      checkBox(item);
+      if (!validHash(item.hash)) throw bad('A change is not valid.');
+      if (pictures.has(item.page)) throw bad('A change is not valid.');
+      const text = readPageText(page);
+      if ((await sha256(text.content ?? new Uint8Array(0))) !== item.hash) {
+        throw bad('The page changed since its text was read. Open the file again.');
+      }
+      const rect = userRect(page, item);
+      const { runs, blockers } = underBox(page, text, rect);
+      if (blockers.length > 0) {
+        throw bad(
+          `Something under a redaction box on page ${item.page + 1} can’t be removed (${blockers.map((b) => BLOCKER_TEXT[b]).join(', ')}). Turn the page into a picture to redact it.`,
+        );
+      }
+      if (runs.length > 0)
+        want(
+          item.page,
+          item.hash,
+          runs.map((r) => r.id),
+        );
+      redacts.push({ page: item.page, rect });
+    }
     for (const item of edits as EditItem[]) {
       if (typeof item !== 'object' || item === null || item.kind !== 'removeText') continue;
       const { page, hash, runs } = item as { page: unknown; hash: unknown; runs: unknown };
@@ -347,13 +479,13 @@ export async function edit(args: EditArgs, ctx: OpContext): Promise<OpOutput> {
       ) {
         throw bad('A change is not valid.');
       }
-      const prior = wanted.get(page);
-      if (prior && prior.hash !== hash) throw bad('A change is not valid.');
-      const all = [...(prior?.runs ?? []), ...(runs as number[])];
-      if (all.length > EDIT_LIMITS.removeRuns) throw bad('Too much text removed at once.');
-      wanted.set(page, { hash, runs: all });
+      if (pictures.has(page)) throw bad('A change is not valid.');
+      want(page, hash, runs as number[]);
     }
-    if (wanted.size > 0 && versionsDisagree(new Uint8Array(args.file.bytes))) {
+    if (
+      (wanted.size > 0 || redacts.length > 0) &&
+      versionsDisagree(new Uint8Array(args.file.bytes))
+    ) {
       throw bad(
         'This file has two versions of some of its parts, and PDF readers may not agree on which one is shown, so its text can’t be removed.',
       );
@@ -362,6 +494,18 @@ export async function edit(args: EditArgs, ctx: OpContext): Promise<OpOutput> {
     for (const [pageIndex, w] of wanted) {
       removals.set(pageIndex, await removeRuns(doc, pages[pageIndex]!, w.hash, w.runs));
     }
+    const pictured = new Map<number, PictureRemoval>();
+    for (const [pageIndex, p] of pictures) {
+      const png = new Uint8Array((images as ArrayBuffer[])[p.image]!);
+      pictured.set(
+        pageIndex,
+        await replaceWithPicture(doc, pages[pageIndex]!, p.hash, png, p.boxes),
+      );
+    }
+    // Before anything is drawn (text placed on top of a redaction is the user's own): no text of
+    // the page is left under a box. verifyRemovals then proves, from the saved file, that the
+    // page's original text is exactly what was kept here.
+    for (const r of redacts) verifyRedacted(pages[r.page]!, r.rect);
 
     for (const [i, item] of (edits as EditItem[]).entries()) {
       if (typeof item !== 'object' || item === null) throw bad('A change is not valid.');
@@ -374,7 +518,20 @@ export async function edit(args: EditArgs, ctx: OpContext): Promise<OpOutput> {
 
       switch (item.kind) {
         case 'removeText':
+        case 'redactPage':
           break;
+        case 'redact': {
+          const o = boxOrigin(page, item);
+          page.drawRectangle({
+            x: o.x,
+            y: o.y,
+            width: o.w,
+            height: o.h,
+            rotate: degrees(o.angle),
+            color: rgb(0, 0, 0),
+          });
+          break;
+        }
         case 'text': {
           if (!fraction(item.x) || !fraction(item.y)) throw bad('Text is placed outside the page.');
           if (typeof item.text !== 'string' || item.text.trim() === '') {
@@ -568,7 +725,7 @@ export async function edit(args: EditArgs, ctx: OpContext): Promise<OpOutput> {
     }
 
     let bytes: Uint8Array;
-    if (removals.size > 0) {
+    if (removals.size > 0 || pictured.size > 0 || redacts.length > 0) {
       // Nothing may keep a copy of removed text: drop every object left unreachable, then
       // read the result again and check it before handing it over.
       stampMetadata(doc);
@@ -576,13 +733,16 @@ export async function edit(args: EditArgs, ctx: OpContext): Promise<OpOutput> {
       sweepUnreachable(doc.context);
       bytes = await savePdf(doc);
       ctx.progress(0.85);
-      await verifyRemovals(await loadPdf(bytes), removals);
+      const out = await loadPdf(bytes);
+      await verifyRemovals(out, new Map<number, Removal>([...removals, ...pictured]));
+      const outPages = out.getPages();
+      for (const [i, r] of pictured) verifyPicture(out, outPages[i]!, r);
     } else {
       bytes = await savePdf(doc);
     }
     ctx.progress(1);
     const removed = [...removals].map(([page, r]) => ({ page, runs: r.removed.length }));
-    const data: EditResult = { coveredAnnotations, removed };
+    const data: EditResult = { coveredAnnotations, removed, pictures: [...pictured.keys()] };
     return {
       files: [{ name: `${baseName(args.file.name)}-edited.pdf`, mime: PDF_MIME, bytes }],
       data,

@@ -179,6 +179,25 @@ const CASES: Case[] = [
     auto: 'remove',
     args: (f) => ({ file: one(f), images: [], edits: [] }),
   },
+  // Redaction: a random box, by the text-only way and by turning the page into a picture.
+  {
+    op: 'edit',
+    input: 'text',
+    auto: 'redact',
+    args: (f) => ({ file: one(f), images: [], edits: [] }),
+  },
+  {
+    op: 'edit',
+    input: 'generated',
+    auto: 'redact',
+    args: (f) => ({ file: one(f), images: [], edits: [] }),
+  },
+  {
+    op: 'edit',
+    input: 'pdf',
+    auto: 'picture',
+    args: (f) => ({ file: one(f), images: [], edits: [] }),
+  },
   // A page hash that does not match must be refused with a typed error, never applied.
   {
     op: 'edit',

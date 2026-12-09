@@ -126,6 +126,13 @@ export interface Interpretation {
   refuse: Reason | null;
   /** Areas drawn by form XObjects, user space, as [x1, y1, x2, y2]: their text is not reachable. */
   forms: [number, number, number, number][];
+  /**
+   * Areas painted by anything other than text and form XObjects (paths, images, inline images,
+   * shadings), user space, as [x1, y1, x2, y2]. Conservative: a box may be larger than what is
+   * painted, never smaller. Paths filled only with white are left out (they show nothing on
+   * their own). Redaction refuses to treat an area as text-only when one of these touches it.
+   */
+  paints: [number, number, number, number][];
   spans: Span[];
 }
 
@@ -137,7 +144,12 @@ export const CONTENT_LIMITS = {
   runsPerPage: 20_000,
   /** Marked-content entries applied to chains (one per entry each time a chain is re-marked). */
   markWork: 10_000_000,
+  /** Painted areas kept apart per page; past this they are merged into one box (conservative). */
+  paints: 4000,
 } as const;
+
+/** Stands for "the whole page" (a shading paints its whole clip). */
+export const EVERYWHERE: [number, number, number, number] = [-1e9, -1e9, 1e9, 1e9];
 
 type Operand = number | string | Uint8Array | boolean | null | Operand[] | Map<string, Operand>;
 /** Names are kept apart from string bytes. */
@@ -161,6 +173,8 @@ interface State {
   render: number;
   fill: string | null;
   fillSpace: 'gray' | 'rgb' | 'cmyk' | 'other';
+  lineWidth: number;
+  miterLimit: number;
 }
 
 const hex2 = (v: number) =>
@@ -203,6 +217,51 @@ export function interpret(content: Uint8Array, res: Resources): Interpretation {
     render: 0,
     fill: '#000000',
     fillSpace: 'gray',
+    lineWidth: 1,
+    miterLimit: 10,
+  };
+  const paints: Interpretation['paints'] = [];
+  /** The path being built, in user space, as a box; null when there is none. */
+  let path: [number, number, number, number] | null = null;
+  const addPoint = (x: number, y: number) => {
+    const [ux, uy] = apply(gs.ctm, x, y);
+    if (!Number.isFinite(ux) || !Number.isFinite(uy)) {
+      path = EVERYWHERE;
+      return;
+    }
+    path = path
+      ? [Math.min(path[0], ux), Math.min(path[1], uy), Math.max(path[2], ux), Math.max(path[3], uy)]
+      : [ux, uy, ux, uy];
+  };
+  const paint = (b: [number, number, number, number]) => {
+    if (paints.length >= CONTENT_LIMITS.paints) {
+      const all = paints.splice(0);
+      paints.push([
+        Math.min(...all.map((p) => p[0])),
+        Math.min(...all.map((p) => p[1])),
+        Math.max(...all.map((p) => p[2])),
+        Math.max(...all.map((p) => p[3])),
+      ]);
+    }
+    paints.push(b);
+  };
+  /** The unit square through the CTM: where an image is drawn. */
+  const paintUnitSquare = () => {
+    const pts = [
+      apply(gs.ctm, 0, 0),
+      apply(gs.ctm, 1, 0),
+      apply(gs.ctm, 1, 1),
+      apply(gs.ctm, 0, 1),
+    ];
+    const xs = pts.map((p) => p[0]);
+    const ys = pts.map((p) => p[1]);
+    const b: [number, number, number, number] = [
+      Math.min(...xs),
+      Math.min(...ys),
+      Math.max(...xs),
+      Math.max(...ys),
+    ];
+    paint(b.every(Number.isFinite) ? b : EVERYWHERE);
   };
   const saved: State[] = [];
   let inText = false;
@@ -467,6 +526,7 @@ export function interpret(content: Uint8Array, res: Resources): Interpretation {
       }
       case 'inlineImage':
         if (!t.certain) pageRefuse = 'inline-image';
+        paintUnitSquare();
         stack.length = 0;
         operandRanges.length = 0;
         continue;
@@ -705,9 +765,77 @@ export function interpret(content: Uint8Array, res: Resources): Interpretation {
         m?.span?.cuts.push({ start, end, keep: '' });
         break;
       }
+      case 'm':
+      case 'l': {
+        const v = n(2);
+        if (v) addPoint(v[0]!, v[1]!);
+        else path = EVERYWHERE;
+        break;
+      }
+      case 'c':
+      case 'v':
+      case 'y': {
+        // The control points bound the curve.
+        const v = n(op === 'c' ? 6 : 4);
+        if (v) for (let i = 0; i < v.length; i += 2) addPoint(v[i]!, v[i + 1]!);
+        else path = EVERYWHERE;
+        break;
+      }
+      case 're': {
+        const v = n(4);
+        if (v) {
+          const [x, y, w, h] = v as [number, number, number, number];
+          addPoint(x, y);
+          addPoint(x + w, y);
+          addPoint(x + w, y + h);
+          addPoint(x, y + h);
+        } else path = EVERYWHERE;
+        break;
+      }
+      case 'w': {
+        const v = n(1);
+        if (v) gs.lineWidth = Math.abs(v[0]!);
+        break;
+      }
+      case 'M': {
+        const v = n(1);
+        if (v) gs.miterLimit = Math.abs(v[0]!);
+        break;
+      }
+      case 'S':
+      case 's':
+      case 'f':
+      case 'F':
+      case 'f*':
+      case 'B':
+      case 'B*':
+      case 'b':
+      case 'b*': {
+        const stroke = op === 'S' || op === 's' || op.startsWith('B') || op.startsWith('b');
+        const white = gs.fillSpace !== 'other' && gs.fill === '#ffffff';
+        if (path && (stroke || !white)) {
+          let b = path;
+          if (stroke) {
+            // Half the line width, as far as a miter join can reach, scaled to user space.
+            const scale = Math.sqrt(Math.abs(gs.ctm[0] * gs.ctm[3] - gs.ctm[1] * gs.ctm[2]));
+            const pad = ((Math.max(gs.lineWidth, 1) * Math.max(gs.miterLimit, 1)) / 2) * scale + 1;
+            b = [b[0] - pad, b[1] - pad, b[2] + pad, b[3] + pad];
+          }
+          paint(b.every(Number.isFinite) ? b : EVERYWHERE);
+        }
+        path = null;
+        break;
+      }
+      case 'n':
+        path = null;
+        break;
+      case 'sh':
+        paint(EVERYWHERE);
+        break;
       case 'Do': {
         const name = stack[stack.length - 1];
         const form = name instanceof Name ? res.form(name.value) : undefined;
+        if (!form) paintUnitSquare();
         if (form) {
           const m = multiply(form.matrix, gs.ctm);
           const [x1, y1, x2, y2] = form.bbox;
@@ -733,7 +861,7 @@ export function interpret(content: Uint8Array, res: Resources): Interpretation {
     }
   }
   groupRuns(runs, spans);
-  return { runs, refuse: pageRefuse, forms, spans };
+  return { runs, refuse: pageRefuse, forms, paints, spans };
 }
 
 /**

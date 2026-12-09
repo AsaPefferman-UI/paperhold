@@ -592,7 +592,7 @@ export interface PageText extends PageContent {
 /** Decode and interpret one page. Never throws for malformed content. */
 export function readPageText(page: PDFPage): PageText {
   const content = readContent(page);
-  const empty: Interpretation = { runs: [], refuse: null, forms: [], spans: [] };
+  const empty: Interpretation = { runs: [], refuse: null, forms: [], paints: [], spans: [] };
   if (!content.content) return { ...content, interpretation: empty };
   let interpretation: Interpretation;
   try {

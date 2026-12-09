@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-12-09
+
 ### Added
 
 - Edit PDF: choose a tool, then click the page where it goes, or drag to draw it. Choosing a
@@ -33,6 +35,7 @@ All notable changes to this project are documented here. The format is based on
   letter.
 - Light mode is the default for everyone, whatever the system setting; dark mode is chosen with
   the header toggle (a choice already saved is kept).
+- Home page subtitle: "Edit, merge, split, compress, sign and OCR, all on your own device."
 
 ## [1.3.1] - 2026-12-07
 
@@ -252,7 +255,8 @@ First public release.
 - Landing hero screenshot regenerated with the new header, now `merge-tool.webp` (67 KB; the
   grain made the PNG 323 KB).
 
-[Unreleased]: https://github.com/AsaPefferman-UI/paperhold/compare/v1.3.1...HEAD
+[Unreleased]: https://github.com/AsaPefferman-UI/paperhold/compare/v1.4.0...HEAD
+[1.4.0]: https://github.com/AsaPefferman-UI/paperhold/compare/v1.3.1...v1.4.0
 [1.3.1]: https://github.com/AsaPefferman-UI/paperhold/compare/v1.3.0...v1.3.1
 [1.3.0]: https://github.com/AsaPefferman-UI/paperhold/compare/v1.2.1...v1.3.0
 [1.2.1]: https://github.com/AsaPefferman-UI/paperhold/compare/v1.2.0...v1.2.1

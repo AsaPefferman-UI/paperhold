@@ -11,8 +11,11 @@ import type { PageBox } from '../../lib/thumbnails.ts';
 
 export type Removal = Extract<EditItem, { kind: 'removeText' }>;
 export type Drawn = Exclude<EditItem, Removal>;
-/** Something drawn on the page. */
-export type DrawnItem = Drawn & { id: number };
+/**
+ * Something drawn on the page. `fit`: for text replacing existing text, how wide the replaced
+ * text was, as a fraction of the page width (editor only, not sent to the op).
+ */
+export type DrawnItem = Drawn & { id: number; fit?: number };
 /** Text already on the page, marked for removal (one run, or a group removed together). */
 export type RemovalItem = Removal & { id: number; label: string; removed: TextRun[] };
 export type Item = DrawnItem | RemovalItem;
@@ -98,6 +101,7 @@ export function withoutId(item: Item): EditItem {
   }
   const copy: Partial<DrawnItem> = { ...item };
   delete copy.id;
+  delete copy.fit;
   return copy as EditItem;
 }
 

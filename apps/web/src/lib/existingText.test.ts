@@ -3,6 +3,8 @@ import { describe, expect, it } from 'vitest';
 import {
   isDuplicate,
   labelRuns,
+  lineOf,
+  readingOrder,
   overlapShare,
   remainingCopies,
   removalSet,
@@ -246,5 +248,57 @@ describe('removedWords and remainingCopies', () => {
       remainingCopies(before, [seen('Account 4711 VISIBLESECRET', 0.2, 0.11, 'new')], phrases),
     ).toBe(0);
     expect(remainingCopies(before, before, [])).toBe(0);
+  });
+});
+
+describe('lineOf', () => {
+  const pt = { width: 612, height: 792 };
+  // Boxes 0.02 of the page tall (about 16 pt), 0.1 wide (61 pt); 12 pt text.
+  const at = (id: number, x: number, y: number, over: Partial<TextRun> = {}) =>
+    run(id, x, y, over, 0.1, 0.02);
+  const ids = (rs: TextRun[]) => rs.map((r) => r.id);
+
+  it('joins runs on one baseline with small gaps, in reading order', () => {
+    const runs = [at(3, 0.32, 0.5), at(1, 0.1, 0.5), at(2, 0.21, 0.5), at(9, 0.1, 0.6)];
+    expect(ids(lineOf(runs, runs[2]!, pt))).toEqual([1, 2, 3]);
+    expect(ids(lineOf(runs, runs[3]!, pt))).toEqual([9]);
+  });
+
+  it('stops at a gap wider than two ems: a second column', () => {
+    const runs = [at(1, 0.1, 0.5), at(2, 0.21, 0.5), at(3, 0.6, 0.5)];
+    expect(ids(lineOf(runs, runs[0]!, pt))).toEqual([1, 2]);
+    expect(ids(lineOf(runs, runs[2]!, pt))).toEqual([3]);
+  });
+
+  it('leaves out a superscript and text at another angle', () => {
+    const runs = [
+      at(1, 0.1, 0.5),
+      at(2, 0.205, 0.49, { size: 7 }),
+      at(3, 0.21, 0.5, { angle: 90 }),
+      at(4, 0.21, 0.5),
+    ];
+    expect(ids(lineOf(runs, runs[0]!, pt))).toEqual([1, 4]);
+  });
+
+  it('follows a rotated baseline', () => {
+    // Text going up the page (90°): each run starts above the last, at the same x.
+    const up = (id: number, y: number) => ({
+      ...at(id, 0.5, y, { angle: 90 }),
+      quad: [
+        [0.5, y],
+        [0.5, y - 0.07],
+        [0.48, y - 0.07],
+        [0.48, y],
+      ] as [number, number][],
+    });
+    const runs = [up(1, 0.8), up(2, 0.72), up(3, 0.4), up(4, 0.64)];
+    expect(ids(lineOf(runs, runs[1]!, pt))).toEqual([1, 2, 4]);
+  });
+});
+
+describe('readingOrder', () => {
+  it('sorts by line, then left to right', () => {
+    const r = [run(1, 0.5, 0.2), run(2, 0.1, 0.205), run(3, 0.1, 0.4)];
+    expect(readingOrder(r).map((x) => x.id)).toEqual([2, 1, 3]);
   });
 });

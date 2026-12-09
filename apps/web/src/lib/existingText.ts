@@ -131,6 +131,67 @@ export const isDuplicate = (a: TextRun, b: TextRun) =>
   overlapShare(a.box, b.box) >= 0.5 &&
   Math.min(a.box.height, b.box.height) >= 0.7 * Math.max(a.box.height, b.box.height);
 
+/** A page's size in points, for measuring runs in the same units across and down. */
+export interface PagePt {
+  width: number;
+  height: number;
+}
+
+/** A run's baseline in points: its start and its length along the baseline. */
+function baseline(r: TextRun, pt: PagePt) {
+  const [a, b] =
+    r.quad.length >= 2
+      ? [r.quad[0]!, r.quad[1]!]
+      : [
+          [r.box.x, r.box.y + r.box.height] as [number, number],
+          [r.box.x + r.box.width, r.box.y + r.box.height] as [number, number],
+        ];
+  const start = { x: a[0] * pt.width, y: a[1] * pt.height };
+  return { start, length: Math.hypot(b[0] * pt.width - start.x, b[1] * pt.height - start.y) };
+}
+
+/**
+ * The runs on the same line as `start`, in reading order: drawn at the same angle, on the same
+ * baseline (within a third of the smaller size), and each no more than two ems after the one
+ * before, so a second column or a superscript is not taken.
+ */
+export function lineOf(runs: TextRun[], start: TextRun, pt: PagePt): TextRun[] {
+  const rad = (start.angle * Math.PI) / 180;
+  // Pages are drawn with y going down, so a counter-clockwise angle points up the screen.
+  const dir = { x: Math.cos(rad), y: -Math.sin(rad) };
+  const o = baseline(start, pt).start;
+  const along = runs
+    .filter((r) => Math.abs(((r.angle - start.angle + 540) % 360) - 180) < 0.5)
+    .flatMap((r) => {
+      const b = baseline(r, pt);
+      const dx = b.start.x - o.x;
+      const dy = b.start.y - o.y;
+      const off = Math.abs(dx * dir.y - dy * dir.x);
+      if (off > Math.min(r.size, start.size) / 3) return [];
+      return [{ r, t: dx * dir.x + dy * dir.y, len: b.length }];
+    })
+    .sort((p, q) => p.t - q.t);
+  const i = along.findIndex((a) => a.r.id === start.id);
+  if (i < 0) return [start];
+  const gap = (p: (typeof along)[number], q: (typeof along)[number]) =>
+    q.t - (p.t + p.len) <= 2 * Math.max(p.r.size, q.r.size);
+  let lo = i;
+  let hi = i;
+  while (lo > 0 && gap(along[lo - 1]!, along[lo]!)) lo--;
+  while (hi < along.length - 1 && gap(along[hi]!, along[hi + 1]!)) hi++;
+  return along.slice(lo, hi + 1).map((a) => a.r);
+}
+
+/** Runs in reading order: top to bottom by line, then left to right. */
+export function readingOrder(runs: TextRun[]): TextRun[] {
+  const line = (r: TextRun) => r.box.y + r.box.height;
+  return [...runs].sort((a, b) =>
+    Math.abs(line(a) - line(b)) > Math.min(a.box.height, b.box.height) / 2
+      ? line(a) - line(b)
+      : a.box.x - b.box.x,
+  );
+}
+
 export interface RemovalSet {
   runs: TextRun[];
   blocked: TextRun | undefined;
@@ -365,22 +426,43 @@ export interface RemovalCheck {
 
 /**
  * Check a saved file with pdf.js. Throws when words that were in a removed run can still be
- * read there; reports other copies of those words anywhere in the file.
+ * read there; reports other copies of those words anywhere in the file. Each page of each file
+ * is read once.
  */
 export async function checkRemoved(
   original: ArrayBuffer,
   saved: Uint8Array,
   /** Per page index: the runs removed, and every run on that page. */
   removed: Map<number, { removed: TextRun[]; all: TextRun[] }>,
+  options: { signal?: AbortSignal; onProgress?: (f: number) => void } = {},
 ): Promise<RemovalCheck> {
   const { openDocument } = await import('./thumbnails.ts');
   const a = await openDocument(original);
   const b = await openDocument(saved.slice().buffer as ArrayBuffer);
+  const stop = () => {
+    if (options.signal?.aborted) throw new PdfToolsError('cancelled');
+  };
   try {
+    const pages = Math.min(b.doc.numPages, SEARCH_PAGES);
+    const steps = removed.size + pages;
+    let done = 0;
+    const step = () => options.onProgress?.(++done / steps);
+    /** Pages already read, by index, so the copies search doesn't read them again. */
+    const read = new Map<number, [SeenText[], SeenText[]]>();
+    const both = async (index: number) => {
+      const hit = read.get(index);
+      if (hit) return hit;
+      stop();
+      const pair: [SeenText[], SeenText[]] = [
+        await seenText(a.doc, index + 1),
+        await seenText(b.doc, index + 1),
+      ];
+      read.set(index, pair);
+      return pair;
+    };
     const phrases = new Map<string, string[]>();
     for (const [index, { removed: runs, all }] of removed) {
-      const before = await seenText(a.doc, index + 1);
-      const after = await seenText(b.doc, index + 1);
+      const [before, after] = await both(index);
       if (!removedText(before, after, runs, all).ok) {
         throw new PdfToolsError(
           'internal',
@@ -388,14 +470,16 @@ export async function checkRemoved(
         );
       }
       for (const p of removedWords(before, runs, all)) phrases.set(p.join(' '), p);
+      step();
     }
-    const pages = Math.min(b.doc.numPages, SEARCH_PAGES);
     const remaining: RemovalCheck['remaining'] = [];
     for (let n = 1; n <= pages; n++) {
-      const count = remainingCopies(await seenText(a.doc, n), await seenText(b.doc, n), [
-        ...phrases.values(),
-      ]);
+      const [before, after] = await both(n - 1);
+      // Pages not edited were read for this search only.
+      if (!removed.has(n - 1)) read.delete(n - 1);
+      const count = remainingCopies(before, after, [...phrases.values()]);
       if (count > 0) remaining.push({ page: n, count });
+      step();
     }
     return { remaining, truncated: b.doc.numPages > SEARCH_PAGES };
   } finally {

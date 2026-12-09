@@ -1,12 +1,8 @@
 import {
   EDIT_LIMITS,
-  toOpError,
   unsupportedCharacters,
   type EditItem,
   type EditResult,
-  type InspectTextResult,
-  type OpError,
-  type PageTextInfo,
   type TextRun,
 } from '@pdf-tools/core';
 import {
@@ -23,7 +19,10 @@ import { SingleFile } from '../components/SingleFile.tsx';
 import { ToolPage } from '../components/ToolPage.tsx';
 import {
   checkRemoved,
+  contains,
   labelRuns,
+  lineOf,
+  readingOrder,
   removalSet,
   SEARCH_PAGES,
   type LabeledRun,
@@ -56,9 +55,10 @@ import {
   type RemovalItem,
 } from './edit/model.ts';
 import { Properties } from './edit/Properties.tsx';
-import { RunSettings } from './edit/RunSettings.tsx';
+import { RunSettings, RunsSettings } from './edit/RunSettings.tsx';
 import { usePage } from './edit/usePage.ts';
 import { useResult } from './edit/useResult.ts';
+import { useTextPages } from './edit/useTextPages.ts';
 import './Edit.css';
 
 /** What a save returns: core's result, and pdf.js's check when text was removed. */
@@ -98,12 +98,16 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
   const { state, runLocal, cancel, reset } = useOperation('edit');
   /** Showing the text already on the page, to remove or replace it. */
   const [textMode, setTextMode] = useState(false);
-  const [selectedRun, setSelectedRun] = useState<number | null>(null);
-  const [textInfo, setTextInfo] = useState<{
-    file: File;
-    pages?: PageTextInfo[];
-    error?: OpError;
-  } | null>(null);
+  /** Existing text picked on the page (run ids), in the order picked. */
+  const [selectedRuns, setSelectedRuns] = useState<number[]>([]);
+  /** The file's bytes, read once; each use takes a copy. */
+  const bytes = useMemo(() => {
+    if (!file) return null;
+    const read = file.file.arrayBuffer();
+    read.catch(() => undefined);
+    return read;
+  }, [file]);
+  const text = useTextPages(file?.file ?? null, bytes);
   const stage = useRef<HTMLDivElement>(null);
   const imageInput = useRef<HTMLInputElement>(null);
   const nextId = useRef(1);
@@ -129,6 +133,14 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
     null,
   );
   const [ghost, setGhost] = useState<{ a: Point; b: Point } | null>(null);
+  /** A box being dragged over existing text to pick it; `add` keeps what was picked. */
+  const boxing = useRef<{
+    start: Point;
+    startX: number;
+    startY: number;
+    moved: boolean;
+    add: boolean;
+  } | null>(null);
   /** The text item being typed on the page. */
   const [inline, setInline] = useState<number | null>(null);
   /** The page number as typed, until it is a page that exists. */
@@ -147,31 +159,13 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
   const current = items.find((it) => it.id === selected) ?? null;
   const pageCount = view.pageCount;
 
-  // Core reads where the existing text is and what can be removed, once per file.
+  // Core reads where the existing text is and what can be removed, page by page, once the
+  // existing text is shown.
+  const loadText = text.load;
   useEffect(() => {
-    if (!file) return;
-    let cancelled = false;
-    const ctl = new AbortController();
-    (async () => {
-      const bytes = await file.file.arrayBuffer();
-      const out = await pool().run(
-        'inspectText',
-        { file: { name: file.file.name, bytes } },
-        { transfer: [bytes], signal: ctl.signal },
-      );
-      if (!cancelled) {
-        setTextInfo({ file: file.file, pages: (out.data as InspectTextResult).pages });
-      }
-    })().catch((err: unknown) => {
-      if (!cancelled) setTextInfo({ file: file.file, error: toOpError(err) });
-    });
-    return () => {
-      cancelled = true;
-      ctl.abort();
-    };
-  }, [file]);
-  const text = textInfo && textInfo.file === file?.file ? textInfo : null;
-  const pageText = text?.pages?.[page];
+    if (textMode && pageCount > 0) void loadText([page]);
+  }, [textMode, page, pageCount, loadText]);
+  const pageText = text.pages.get(page);
   const seen = view.seen;
   const labeled: LabeledRun[] = useMemo(
     () => (pageText && seen ? labelRuns(pageText.runs, seen) : []),
@@ -180,7 +174,33 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
   const labeledById = useMemo(() => new Map(labeled.map((l) => [l.run.id, l])), [labeled]);
   const removedOnPage = onPage.filter((it): it is RemovalItem => it.kind === 'removeText');
   const removedIds = new Set(removedOnPage.flatMap((it) => it.runs));
-  const runChoice = (selectedRun !== null && labeledById.get(selectedRun)) || null;
+  const runChoices = selectedRuns.flatMap((id) => labeledById.get(id) ?? []);
+  const runChoice = runChoices.length === 1 ? runChoices[0]! : null;
+  /** Pick a piece of existing text; `add` adds it to (or takes it out of) what is picked. */
+  const pickRun = (id: number, add = false) => {
+    setSelected(null);
+    setSelectedRuns((list) =>
+      add ? (list.includes(id) ? list.filter((x) => x !== id) : [...list, id]) : [id],
+    );
+  };
+  /** Extend what is picked to whole lines. */
+  const pickLines = () => {
+    if (!pageText) return;
+    const shown = new Set(labeled.map((l) => l.run.id));
+    const ids = new Set<number>();
+    for (const c of runChoices) {
+      for (const r of lineOf(pageText.runs, c.run, { width: ptWidth, height: ptHeight })) {
+        if (shown.has(r.id)) ids.add(r.id);
+      }
+    }
+    const next = readingOrder(pageText.runs.filter((r) => ids.has(r.id))).map((r) => r.id);
+    setSelectedRuns(next);
+    say(
+      next.length === 1
+        ? 'The line is one piece of text.'
+        : `${next.length} pieces of text on the same line are picked.`,
+    );
+  };
 
   // Apply the ?page= link parameter once the page count is known.
   useEffect(() => {
@@ -356,7 +376,7 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
     setMode('edit');
     dispatch({ type: 'add', items: [...before, item] });
     setSelected(id);
-    setSelectedRun(null);
+    setSelectedRuns([]);
     changed();
     say(
       before.length > 0
@@ -380,14 +400,30 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
     }
   };
 
-  /** Mark a run (with the rest of its group) for removal; with `replace`, add new text there. */
-  const removeRun = (choice: LabeledRun, replace = false) => {
+  /** Whether a run can be taken out now: removable, nothing locked goes with it, not yet removed. */
+  const canRemove = (run: TextRun) =>
+    !!pageText &&
+    run.editable === true &&
+    !removalSet(pageText.runs, run).blocked &&
+    !removedIds.has(run.id);
+
+  /**
+   * Mark runs (with the rest of their groups and copies) for removal, as one item; with
+   * `replace`, add one text box in their place with their words joined. Runs that can't be
+   * removed are left out.
+   */
+  const removeRuns = (choices: LabeledRun[], replace = false) => {
     if (!pageText) return;
-    const { run } = choice;
-    // Its replacement-text group and any copy drawn over it go too, unless already removed.
-    const set = removalSet(pageText.runs, run);
-    if (set.blocked) return;
-    const runs = set.runs.filter((r) => r === run || !removedIds.has(r.id));
+    const picked = readingOrder(choices.map((c) => c.run).filter(canRemove));
+    if (picked.length === 0) return;
+    // Their replacement-text groups and any copies drawn over them go too, unless already removed.
+    const taken = new Map<number, TextRun>();
+    for (const run of picked) {
+      for (const r of removalSet(pageText.runs, run).runs) {
+        if (r === run || !removedIds.has(r.id)) taken.set(r.id, r);
+      }
+    }
+    const runs = readingOrder([...taken.values()]);
     const label = [
       ...new Set(runs.map((r) => labeledById.get(r.id)?.label ?? '').filter(Boolean)),
     ].join(' ');
@@ -400,23 +436,30 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
       label,
       removed: runs,
     };
+    setSelectedRuns([]);
     if (replace) {
+      const first = picked[0]!;
+      // The style of the text that makes up most of the words.
+      const weight = new Map<TextRun, number>();
+      for (const r of picked) weight.set(r, (labeledById.get(r.id)?.label.length ?? 0) + 1);
+      const main = [...weight].sort((a, b) => b[1] - a[1])[0]![0];
       add(
         'text',
         undefined,
         {
-          x: round(clamp(run.box.x, 0, 0.99)),
-          y: round(clamp(run.box.y, 0, 0.99)),
+          x: round(clamp(first.box.x, 0, 0.99)),
+          y: round(clamp(Math.min(...picked.map((r) => r.box.y)), 0, 0.99)),
           text: label,
-          font: run.family,
-          bold: run.bold,
-          italic: run.italic,
+          font: main.family,
+          bold: main.bold,
+          italic: main.italic,
           size: clamp(
-            Math.round(run.size * 2) / 2,
+            Math.round(main.size * 2) / 2,
             EDIT_LIMITS.minFontSize,
             EDIT_LIMITS.maxFontSize,
           ),
-          color: run.color ?? '#000000',
+          color: main.color ?? '#000000',
+          fit: round(Math.max(...picked.map((r) => r.box.x + r.box.width)) - first.box.x),
         },
         [removal],
       );
@@ -424,10 +467,12 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
     }
     dispatch({ type: 'add', items: [removal] });
     changed();
+    const extra = runs.length - picked.length;
     say(
-      runs.length > 1
-        ? `${describe(removal)} and ${runs.length - 1} more pieces of text that go with it will be removed when you save.`
-        : `${describe(removal)} will be removed when you save.`,
+      `${describe(removal)} will be removed when you save` +
+        (extra > 0
+          ? `, with ${extra} more ${extra === 1 ? 'piece' : 'pieces'} of text that go with it.`
+          : '.'),
     );
   };
 
@@ -618,13 +663,14 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
     setArmed(null);
     setGhost(null);
     placing.current = null;
+    boxing.current = null;
     if (message) say(message);
   };
   const arm = (kind: Kind, label: string) => {
     setMode('edit');
     setArmed(kind);
     setSelected(null);
-    setSelectedRun(null);
+    setSelectedRuns([]);
     say(
       kind === 'text'
         ? 'Click the page where the text goes. Press Escape to cancel.'
@@ -638,7 +684,7 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
     if (next === page) return;
     setPage(next);
     setSelected(null);
-    setSelectedRun(null);
+    setSelectedRuns([]);
     setInline(null);
     disarm();
     say(`Page ${next + 1} of ${pageCount}.`);
@@ -655,6 +701,13 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
   const onStageDown = (e: PointerEvent<HTMLDivElement>) => {
     if (!armed || e.button !== 0) {
       setSelected(null);
+      const p = e.button === 0 && textMode ? pointAt(e) : null;
+      if (p) {
+        e.preventDefault();
+        e.currentTarget.setPointerCapture(e.pointerId);
+        const add = e.shiftKey || e.ctrlKey || e.metaKey;
+        boxing.current = { start: p, startX: e.clientX, startY: e.clientY, moved: false, add };
+      }
       return;
     }
     const p = pointAt(e);
@@ -664,6 +717,17 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
     placing.current = { start: p, startX: e.clientX, startY: e.clientY, moved: false };
   };
   const onStageMove = (e: PointerEvent<HTMLDivElement>) => {
+    const bx = boxing.current;
+    if (bx) {
+      const p = pointAt(e);
+      if (!p) return;
+      if (!bx.moved && Math.abs(e.clientX - bx.startX) + Math.abs(e.clientY - bx.startY) < 3) {
+        return;
+      }
+      bx.moved = true;
+      setGhost({ a: bx.start, b: p });
+      return;
+    }
     const pl = placing.current;
     const p = pl && pointAt(e);
     if (!pl || !p || armed === 'text') return;
@@ -672,6 +736,30 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
     setGhost({ a: pl.start, b: p });
   };
   const onStageUp = (e: PointerEvent<HTMLDivElement>) => {
+    const bx = boxing.current;
+    if (bx) {
+      boxing.current = null;
+      setGhost(null);
+      if (!bx.moved) {
+        if (!bx.add) setSelectedRuns([]);
+        return;
+      }
+      // Text whose middle is inside the box is picked.
+      const area = boxFrom(bx.start, pointAt(e) ?? bx.start);
+      const inside = labeled
+        .filter(({ run: { box: b } }) => contains(area, b.x + b.width / 2, b.y + b.height / 2, 0))
+        .map((l) => l.run.id);
+      const next = bx.add ? [...new Set([...selectedRuns, ...inside])] : inside;
+      setSelectedRuns(next);
+      say(
+        next.length === 0
+          ? 'No text was picked.'
+          : next.length === 1
+            ? 'One piece of text is picked.'
+            : `${next.length} pieces of text are picked.`,
+      );
+      return;
+    }
     const pl = placing.current;
     const kind = armed;
     if (!pl || !kind) return;
@@ -682,7 +770,7 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
 
   /** The edit op's input for the current items. */
   const prepare = async () => {
-    const bytes = await file!.file.arrayBuffer();
+    const copy = (await bytes!).slice(0);
     // Send only the images still in use, renumbered.
     const used = [...new Set(items.flatMap((it) => (it.kind === 'image' ? [it.image] : [])))];
     const buffers = await Promise.all(used.map((i) => images[i]!.blob.arrayBuffer()));
@@ -690,8 +778,8 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
       .map(withoutId)
       .map((it) => (it.kind === 'image' ? { ...it, image: used.indexOf(it.image) } : it));
     return {
-      args: { file: { name: file!.file.name, bytes }, images: buffers, edits },
-      transfer: [bytes, ...buffers],
+      args: { file: { name: file!.file.name, bytes: copy }, images: buffers, edits },
+      transfer: [copy, ...buffers],
     };
   };
 
@@ -704,16 +792,23 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
         const prior = removed.get(it.page);
         removed.set(it.page, {
           removed: [...(prior?.removed ?? []), ...it.removed],
-          all: text?.pages?.[it.page]?.runs ?? it.removed,
+          all: text.pages.get(it.page)?.runs ?? it.removed,
         });
       }
-      // Kept on this side for the check below (the worker gets its own copy).
-      const original = removed.size > 0 ? await file!.file.arrayBuffer() : null;
-      const out = await pool().run('edit', args, { transfer, signal, onProgress });
+      // Saving is most of the work when nothing is removed; otherwise reading the result back is.
+      const share = removed.size > 0 ? 0.4 : 1;
+      const out = await pool().run('edit', args, {
+        transfer,
+        signal,
+        onProgress: (f) => onProgress(f * share),
+      });
       // Core checked its own result; pdf.js, a second reader, must agree the runs' words are gone,
       // and looks through the whole file for other copies of them.
-      if (!original) return out;
-      const check = await checkRemoved(original, out.files[0]!.bytes, removed);
+      if (removed.size === 0) return out;
+      const check = await checkRemoved((await bytes!).slice(0), out.files[0]!.bytes, removed, {
+        signal,
+        onProgress: (f) => onProgress(share + f * (1 - share)),
+      });
       const data: SavedResult = { ...(out.data as EditResult), check };
       return { ...out, data };
     });
@@ -746,7 +841,7 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
     setFile(f);
     setPage(0);
     setSelected(null);
-    setSelectedRun(null);
+    setSelectedRuns([]);
     setInline(null);
     setMode('edit');
     setSavedItems(null);
@@ -866,7 +961,7 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
                     disarm();
                     setMode('edit');
                     setTextMode(!textMode);
-                    setSelectedRun(null);
+                    setSelectedRuns([]);
                     say(
                       textMode
                         ? 'Existing text hidden.'
@@ -1155,15 +1250,12 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
                           type="button"
                           className="edit-run"
                           data-state={runState(l.run)}
-                          data-selected={l.run.id === selectedRun || undefined}
-                          aria-pressed={l.run.id === selectedRun}
+                          data-selected={selectedRuns.includes(l.run.id) || undefined}
+                          aria-pressed={selectedRuns.includes(l.run.id)}
                           aria-label={`Existing text “${short(l.label)}”${runStateLabel(l.run)}`}
                           style={boxStyle(l.run.box)}
                           onPointerDown={(e) => e.stopPropagation()}
-                          onClick={() => {
-                            setSelectedRun(l.run.id);
-                            setSelected(null);
-                          }}
+                          onClick={(e) => pickRun(l.run.id, e.shiftKey || e.ctrlKey || e.metaKey)}
                         />
                       ))}
                   </div>
@@ -1183,20 +1275,33 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
                 }}
               >
                 <h3>
-                  {textMode && runChoice
-                    ? `Existing text “${short(runChoice.label)}”`
-                    : current
-                      ? describe(current)
-                      : 'Settings'}
+                  {textMode && runChoices.length > 1
+                    ? `${runChoices.length} pieces of existing text`
+                    : textMode && runChoice
+                      ? `Existing text “${short(runChoice.label)}”`
+                      : current
+                        ? describe(current)
+                        : 'Settings'}
                 </h3>
-                {textMode && runChoice ? (
+                {textMode && runChoices.length > 1 ? (
+                  <RunsSettings
+                    choices={runChoices}
+                    problem={(r) =>
+                      removedIds.has(r.id) ? 'removed' : canRemove(r) ? null : 'locked'
+                    }
+                    onRemove={(replace) => removeRuns(runChoices, replace)}
+                    onLine={pickLines}
+                    onClear={() => setSelectedRuns([])}
+                  />
+                ) : textMode && runChoice ? (
                   <RunSettings
                     choice={runChoice}
                     removal={removedOnPage.find((it) => it.runs.includes(runChoice.run.id))}
                     blocked={
                       pageText ? removalSet(pageText.runs, runChoice.run).blocked : undefined
                     }
-                    onRemove={(replace) => removeRun(runChoice, replace)}
+                    onRemove={(replace) => removeRuns([runChoice], replace)}
+                    onLine={pickLines}
                     onKeep={(it) => remove(it)}
                   />
                 ) : current?.kind === 'removeText' ? (
@@ -1220,6 +1325,7 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
                     key={current.id}
                     item={current}
                     covering={covering(current)}
+                    pageWidth={ptWidth}
                     onChange={(patch, record) => update(current.id, patch, record)}
                     onCheckpoint={() => dispatch({ type: 'checkpoint' })}
                     onDelete={() => remove(current)}
@@ -1250,7 +1356,7 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
                           aria-pressed={item.id === selected}
                           onClick={() => {
                             setSelected(item.id);
-                            setSelectedRun(null);
+                            setSelectedRuns([]);
                             if (isDrawn(item)) focusItem(item.id);
                           }}
                         >
@@ -1290,7 +1396,7 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
                       stays there if it is part of that shared content.
                     </p>
                   )}
-                  {text?.error ? (
+                  {text.error ? (
                     <p className="hint hint-error" role="status">
                       The text on this PDF could not be read: {text.error.message}
                     </p>
@@ -1311,11 +1417,8 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
                           <button
                             type="button"
                             className="edit-item-name"
-                            aria-pressed={l.run.id === selectedRun}
-                            onClick={() => {
-                              setSelectedRun(l.run.id);
-                              setSelected(null);
-                            }}
+                            aria-pressed={selectedRuns.includes(l.run.id)}
+                            onClick={(e) => pickRun(l.run.id, e.shiftKey || e.ctrlKey || e.metaKey)}
                           >
                             {short(l.label)}
                             <span className="visually-hidden">{runStateLabel(l.run)}</span>

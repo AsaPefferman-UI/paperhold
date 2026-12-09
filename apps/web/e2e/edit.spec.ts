@@ -861,3 +861,96 @@ test('edit: Keep editing puts focus on the page and does not ask before leaving'
   expect(new URL(page.url()).pathname).toBe('/');
   expect(dialogs).toEqual([]);
 });
+
+// ---------- Existing text at scale (v1.5) ----------
+
+/** One line drawn as three pieces, a second column, and a line below. */
+const LINE_PIECES =
+  'BT /F1 12 Tf 72 700 Td (Account) Tj ET\n' +
+  'BT /F1 12 Tf 136 700 Td (number:) Tj ET\n' +
+  'BT /F1 12 Tf 198 700 Td (12345) Tj ET\n' +
+  'BT /F1 12 Tf 400 700 Td (Column two) Tj ET\n' +
+  'BT /F1 12 Tf 72 650 Td (Next line) Tj ET';
+
+test('edit: Whole line picks the pieces of a line, and Remove all takes them out', async ({
+  page,
+}) => {
+  await openRaw(page, 'line.pdf', await rawPdf([LINE_PIECES]));
+  await textList(page).getByRole('button', { name: 'Account' }).click();
+  await page.locator('#edit-properties').getByRole('button', { name: 'Whole line' }).click();
+  await expect(page.locator('#edit-properties h3')).toHaveText('3 pieces of existing text');
+  await expect(page.locator('.edit-run[data-selected]')).toHaveCount(3);
+  await page.locator('#edit-properties').getByRole('button', { name: 'Remove all' }).click();
+  await expect(page.locator('.edit-removed')).toHaveCount(3);
+  await expect(
+    page.getByRole('button', { name: 'Removed text “Account number: 12345”' }),
+  ).toBeVisible();
+
+  await page.getByRole('button', { name: 'Save edited PDF' }).click();
+  await expect(page.getByText(DONE)).toBeVisible();
+  await expect(page.getByText('3 pieces of text were removed.')).toBeVisible();
+  const text = await pageText(await download(page, /Download line-edited\.pdf/), 1);
+  expect(text).not.toMatch(/Account|number:|12345/);
+  expect(text).toContain('Column two');
+  expect(text).toContain('Next line');
+});
+
+test('edit: a box dragged over existing text picks it; Shift-click adds more', async ({
+  page,
+}) => {
+  await openRaw(page, 'line.pdf', await rawPdf([LINE_PIECES]));
+  const b = await stageBox(page);
+  // Around the first line's three pieces, not the second column (x 400 pt) or the next line.
+  await page.mouse.move(b.x + b.width * 0.1, b.y + b.height * 0.09);
+  await page.mouse.down();
+  await page.mouse.move(b.x + b.width * 0.4, b.y + b.height * 0.13, { steps: 5 });
+  await expect(page.locator('.edit-ghost')).toBeVisible();
+  await page.mouse.up();
+  await expect(page.locator('#edit-properties h3')).toHaveText('3 pieces of existing text');
+  await textList(page).getByRole('button', { name: 'Next line' }).click({ modifiers: ['Shift'] });
+  await expect(page.locator('#edit-properties h3')).toHaveText('4 pieces of existing text');
+  await page.locator('#edit-properties').getByRole('button', { name: 'Clear' }).click();
+  await expect(page.locator('.edit-run[data-selected]')).toHaveCount(0);
+});
+
+test('edit: several pieces replaced with one text box, joined in reading order', async ({
+  page,
+}) => {
+  await openRaw(page, 'line.pdf', await rawPdf([LINE_PIECES]));
+  // Picked out of order; the replacement still reads left to right.
+  await textList(page).getByRole('button', { name: '12345' }).click();
+  await textList(page).getByRole('button', { name: 'Account' }).click({ modifiers: ['Shift'] });
+  await textList(page).getByRole('button', { name: 'number:' }).click({ modifiers: ['Shift'] });
+  await page
+    .locator('#edit-properties')
+    .getByRole('button', { name: 'Replace with one text box' })
+    .click();
+  const box = page.locator('#edit-text');
+  await expect(box).toHaveValue('Account number: 12345');
+  await expect(page.locator('.edit-removed')).toHaveCount(3);
+  await box.fill(TYPED);
+  await page.getByRole('button', { name: 'Save edited PDF' }).click();
+  await expect(page.getByText(DONE)).toBeVisible();
+  const text = await pageText(await download(page, /Download line-edited\.pdf/), 1);
+  expect(text).toContain(TYPED);
+  expect(text).not.toMatch(/Account|12345/);
+});
+
+test('edit: says when replacement text is wider than what it replaces, and shrinks it', async ({
+  page,
+}) => {
+  await openRaw(page, 'short.pdf', await rawPdf(['BT /F1 20 Tf 72 700 Td (Hi) Tj ET']));
+  await textList(page).getByRole('button', { name: 'Hi' }).click();
+  await page.locator('#edit-properties').getByRole('button', { name: 'Replace' }).click();
+  const warning = page.getByText('This is wider than the text it replaces');
+  await expect(warning).toHaveCount(0);
+  await page.locator('#edit-text').fill('Hi there');
+  await expect(warning).toBeVisible();
+  const shrink = page.getByRole('button', { name: /Shrink to fit/ });
+  await shrink.click();
+  const size = Number(await page.getByLabel('Size (pt)').inputValue());
+  expect(size).toBeLessThan(20);
+  expect(size).toBeGreaterThanOrEqual(4);
+  // "Hi there" at that size fits where "Hi" was, or is at the smallest size.
+  await expect(shrink).toHaveCount(0);
+});

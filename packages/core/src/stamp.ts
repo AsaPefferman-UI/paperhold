@@ -8,8 +8,32 @@ export interface VisualPage {
   rotation: 0 | 90 | 180 | 270;
 }
 
+/**
+ * The part of the page a reader shows, in user space: the crop box cut to the media box, both
+ * put in order first (a box may be written top-down), as pdf.js does. pdf-lib's getCropBox
+ * does neither, so a crop box larger than the media box, or a top-down box, misplaces things.
+ */
+export function shownBox(page: PDFPage): { x: number; y: number; width: number; height: number } {
+  const norm = (b: { x: number; y: number; width: number; height: number }) => {
+    const x1 = Math.min(b.x, b.x + b.width);
+    const x2 = Math.max(b.x, b.x + b.width);
+    const y1 = Math.min(b.y, b.y + b.height);
+    const y2 = Math.max(b.y, b.y + b.height);
+    return [x1, y1, x2, y2] as const;
+  };
+  const m = norm(page.getMediaBox());
+  const c = norm(page.getCropBox());
+  const x1 = Math.max(m[0], c[0]);
+  const y1 = Math.max(m[1], c[1]);
+  const x2 = Math.min(m[2], c[2]);
+  const y2 = Math.min(m[3], c[3]);
+  // No overlap: pdf.js falls back to the media box.
+  if (!(x2 > x1 && y2 > y1)) return { x: m[0], y: m[1], width: m[2] - m[0], height: m[3] - m[1] };
+  return { x: x1, y: y1, width: x2 - x1, height: y2 - y1 };
+}
+
 export function visualPage(page: PDFPage): VisualPage {
-  const box = page.getCropBox();
+  const box = shownBox(page);
   const rotation = (((page.getRotation().angle % 360) + 360) % 360) as VisualPage['rotation'];
   const sideways = rotation === 90 || rotation === 270;
   return {
@@ -28,7 +52,7 @@ export function toUserSpace(
   vx: number,
   vy: number,
 ): { x: number; y: number; angle: number } {
-  const box = page.getCropBox();
+  const box = shownBox(page);
   const { rotation } = visualPage(page);
   const W = box.width;
   const H = box.height;
@@ -56,7 +80,7 @@ export function toUserSpace(
 
 /** The inverse of toUserSpace: a user-space point in visual space (origin bottom-left). */
 export function fromUserSpace(page: PDFPage, x: number, y: number): { vx: number; vy: number } {
-  const box = page.getCropBox();
+  const box = shownBox(page);
   const { rotation } = visualPage(page);
   const dx = x - box.x;
   const dy = y - box.y;

@@ -10,6 +10,7 @@ import {
   lineOf,
   readingOrder,
   overlapShare,
+  textUnder,
   remainingCopies,
   removalSet,
   removedText,
@@ -358,5 +359,43 @@ describe('phraseRuns', () => {
     const labeled = [l(1, 'Secret plan here'), l(2, 'plan'), l(3, 'The SECRET, PLAN!')];
     expect(phraseRuns(labeled, [['secret', 'plan']]).map((x) => x.run.id)).toEqual([1, 3]);
     expect(phraseRuns(labeled, [[]])).toEqual([]);
+  });
+});
+
+describe('textUnder', () => {
+  /** A fake pdf.js document: one 612 x 792 page with these text items (user space). */
+  const doc = (items: { str: string; transform: number[]; width: number; height: number }[]) =>
+    ({
+      getPage: async () => ({
+        getViewport: () => ({
+          width: 612,
+          height: 792,
+          convertToViewportPoint: (x: number, y: number) => [x, 792 - y],
+        }),
+        getTextContent: async () => ({ items }),
+        cleanup: () => {},
+      }),
+    }) as unknown as Parameters<typeof textUnder>[0];
+  const item = (str: string, x: number, y: number, width = 60) => ({
+    str,
+    transform: [14, 0, 0, 14, x, y],
+    width,
+    height: 14,
+  });
+  // A box over x 300..400, y 690..720 (user space), as a top-down fraction.
+  const box = { x: 300 / 612, y: (792 - 720) / 792, width: 100 / 612, height: 30 / 792 };
+
+  it('finds text that reaches into a box, by pdf.js’s geometry', async () => {
+    expect(await textUnder(doc([item('SECRET', 280, 700)]), 1, [box])).toEqual(['SECRET']);
+  });
+
+  it('ignores text beside or above the box', async () => {
+    const d = doc([item('left', 200, 700, 90), item('above', 300, 740), item('below', 300, 650)]);
+    expect(await textUnder(d, 1, [box])).toEqual([]);
+  });
+
+  it('counts text it can’t place', async () => {
+    const d = doc([{ str: 'x', transform: [NaN, 0, 0, 14, 0, 0], width: 5, height: 14 }]);
+    expect(await textUnder(d, 1, [box])).toEqual(['x']);
   });
 });

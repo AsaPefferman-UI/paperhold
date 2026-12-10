@@ -88,6 +88,44 @@ stream, `/PieceInfo` on the document, incremental updates), PNGs crafted to pass
 (colour profiles, gamma chunks, palette images), and a page tree whose inherited attributes
 change the displayed size.
 
+### First review (2026-12-09)
+
+An independent agent reviewed this ADR and the code, wrote attacks as tests, and failed it: ten
+ways a redaction that core accepted left the secret in the file. All are fixed, and each attack
+is now a test (`packages/core/test/redact-review.test.ts`) that expects the secret gone or a
+refusal:
+
+- Text-only, wrong geometry. A number pdf.js reads but core didn't (`--300` in `cm`) moved text
+  or an image away from where core placed it; a font set through an ExtGState (`/Font`) changed
+  the text's size; a big `TJ` offset jumped back past the glyphs; a simple font with no
+  `/Widths` was measured with guessed widths; a crop box larger than the media box, or a
+  top-down media box, put the box somewhere else. Now: an operator whose operands can't be read
+  and an ExtGState with `/Font` (or one that can't be read) make the page unreadable; a run's
+  box covers every glyph, wherever spacing moves it; text with guessed widths blocks the
+  text-only way on its page; the page shown is the crop box cut to the media box, both put in
+  order, as pdf.js does. A form box that overflows counts as the whole page, and a white fill
+  counts as paint when a blend mode, soft mask or transfer function is set.
+- Picture, old parts kept. Resources inherited from the page tree, or shared with another page,
+  kept the old page's images; an outline item's `/SE` kept the structure tree and the text it
+  quotes. Now every entry of the old page's resources that no other page names in its content is
+  taken out, and the saved file is checked for those objects and for any structure element.
+- A second reader for text-only redaction. After saving, the editor reads each page with pdf.js
+  and refuses if any text item reaches into a box (the user's own added words excepted). It uses
+  pdf.js's geometry, so a placement core gets wrong is caught there even if core's own check
+  agrees with itself.
+
+Checked and held: blend modes over a transparent backdrop, shadings, unreadable or unknown
+XObjects, inline images, Type 3 fonts, clipping text, vertical text, `/ActualText` spans,
+indirect and unreadable `/Annots`, hidden annotations and pop-ups, the PNG decoder's refusals
+(palette, 16-bit, interlaced, transparent), colour-profile and gamma chunks (the embedded pixels
+are the checked pixels), box clamping and rounding, the page rewrite overriding inherited
+`/Rotate` and boxes, the picture path skipping the versions check, mixed edits on one page, and
+the editor sending every box. Not tested: odd numbers inside object syntax (a `/Matrix` or
+`/MediaBox` with `--5`), stroked text with a very wide line, and glyphs taller than the font's
+declared ascent against the 1 pt pad.
+
+A second independent review of these fixes is still needed before the gate passes.
+
 ## Alternatives rejected
 
 - **Black box plus text removal, always.** Leaves pictures, outlines, form XObjects and fields

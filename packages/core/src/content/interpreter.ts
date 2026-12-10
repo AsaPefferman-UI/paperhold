@@ -38,6 +38,8 @@ export interface FontInfo {
   descent: number;
   /** Why text in this font can't be edited, if it can't. */
   refuse?: Reason;
+  /** The widths are guesses (a simple font with no /Widths that is not a standard font). */
+  guessed?: boolean;
   family: 'sans' | 'serif' | 'mono';
   bold: boolean;
   italic: boolean;
@@ -69,6 +71,12 @@ export interface Resources {
   form(name: string): { bbox: [number, number, number, number]; matrix: Matrix } | undefined;
   /** Whether an XObject is an image (drawn inside the unit square). */
   isImage?(name: string): boolean;
+  /**
+   * What an ExtGState changes that the reader must know: a font (/Font), or anything that can
+   * make a white fill show (a blend mode, soft mask or transfer function). 'unreadable' when it
+   * names something that is not a dictionary.
+   */
+  extGState?(name: string): { font: boolean; blends: boolean } | 'unreadable';
 }
 
 /** One show operator inside a chain: the bytes to cut, and what to leave in their place. */
@@ -102,6 +110,8 @@ export interface Run {
   refuse: Reason | null;
   /** Ids of the /ActualText spans the chain draws into (see Span). */
   spans: number[];
+  /** Drawn with guessed widths, so its box may be too small (redaction can't rely on it). */
+  guessed?: boolean;
   /**
    * Chains that share an /ActualText span are removed together: the id of the group's first
    * chain, or null when the chain stands alone.
@@ -177,6 +187,8 @@ interface State {
   fillSpace: 'gray' | 'rgb' | 'cmyk' | 'other';
   lineWidth: number;
   miterLimit: number;
+  /** A blend mode, soft mask or transfer function is set: a white fill may show. */
+  blends: boolean;
 }
 
 const hex2 = (v: number) =>
@@ -221,6 +233,7 @@ export function interpret(content: Uint8Array, res: Resources): Interpretation {
     fillSpace: 'gray',
     lineWidth: 1,
     miterLimit: 10,
+    blends: false,
   };
   const paints: Interpretation['paints'] = [];
   /** The path being built, in user space, as a box; null when there is none. */
@@ -315,6 +328,13 @@ export function interpret(content: Uint8Array, res: Resources): Interpretation {
     const last = chain;
     endChain();
     if (last && runs[runs.length - 1] === last) last.refuse ??= 'malformed';
+    // Everything drawn after it is placed relative to a position not read: other readers may
+    // read the operand (pdf.js takes --300 as -300), so nothing on the page is where we think.
+    pageRefuse ??= 'malformed';
+  };
+  /** An operator that sets a position or size with operands that can't be read. */
+  const unread = () => {
+    pageRefuse ??= 'malformed';
   };
 
   /** Mark the current chain as not removable (a closure, so the chain is read live). */
@@ -366,19 +386,32 @@ export function interpret(content: Uint8Array, res: Resources): Interpretation {
     return out.every((v) => typeof v === 'number' && Number.isFinite(v)) ? (out as number[]) : null;
   };
 
-  /** Show one string: advance the text matrix and return glyph count and advance. */
-  const show = (bytes: Uint8Array, font: FontInfo): { glyphs: number; adv: number } => {
+  /**
+   * Show one string from `base` (text space, along the baseline): advance, glyph count, and the
+   * lowest and highest point any glyph reaches (spacing can move glyphs backwards).
+   */
+  const show = (
+    bytes: Uint8Array,
+    font: FontInfo,
+    base: number,
+  ): { glyphs: number; adv: number; min: number; max: number } => {
     const len = font.codeLength;
     let adv = 0;
     let glyphs = 0;
+    let min = base;
+    let max = base;
     for (let i = 0; i + len <= bytes.length; i += len) {
       const code = len === 1 ? bytes[i]! : (bytes[i]! << 8) | bytes[i + 1]!;
       const w = font.width(code) / 1000;
       const space = len === 1 && code === 32 ? gs.wordSpacing : 0;
+      const at = base + adv;
+      const right = at + w * gs.size * gs.scale;
+      min = Math.min(min, at, right);
+      max = Math.max(max, at, right);
       adv += (w * gs.size + gs.charSpacing + space) * gs.scale;
       glyphs++;
     }
-    return { glyphs, adv };
+    return { glyphs, adv, min, max };
   };
 
   /** Handle a show operator: extend the chain and its box. */
@@ -432,26 +465,35 @@ export function interpret(content: Uint8Array, res: Resources): Interpretation {
     markChain(chain);
     let adv = 0;
     let glyphs = 0;
+    let from = 0;
+    let to = 0;
     for (const item of items) {
       if (typeof item === 'number') {
         adv += (-item / 1000) * gs.size * gs.scale;
       } else {
-        const r = show(item, font ?? FALLBACK_FONT);
+        const r = show(item, font ?? FALLBACK_FONT, adv);
+        if (r.glyphs > 0) {
+          from = glyphs === 0 ? r.min : Math.min(from, r.min);
+          to = glyphs === 0 ? r.max : Math.max(to, r.max);
+        }
         adv += r.adv;
         glyphs += r.glyphs;
       }
     }
+    if (font?.guessed) chain.guessed = true;
     chain.glyphs += glyphs;
     if (glyphs > 0) {
       const f = font ?? FALLBACK_FONT;
       const lo = (f.descent / 1000) * gs.size + gs.rise;
       const hi = (f.ascent / 1000) * gs.size + gs.rise;
       const m = multiply(tm, gs.ctm);
+      // Where the glyphs are, not where the operator starts and ends: a big offset in a TJ
+      // array can jump past them.
       const corners: [number, number][] = [
-        apply(m, 0, lo),
-        apply(m, adv, lo),
-        apply(m, adv, hi),
-        apply(m, 0, hi),
+        apply(m, from, lo),
+        apply(m, to, lo),
+        apply(m, to, hi),
+        apply(m, from, hi),
       ];
       chain.quad = chain.quad.length === 0 ? corners : mergeQuad(chain.quad, corners, chain.matrix);
     }
@@ -562,6 +604,16 @@ export function interpret(content: Uint8Array, res: Resources): Interpretation {
       case 'cm': {
         const m = n(6);
         if (m) gs.ctm = multiply(m as Matrix, gs.ctm);
+        else unread();
+        break;
+      }
+      case 'gs': {
+        const name = stack[stack.length - 1];
+        const e = name instanceof Name ? res.extGState?.(name.value) : 'unreadable';
+        // A font set through the graphics state is not read here: its text would be placed
+        // and sized wrongly, so the page's text is not trusted.
+        if (e === 'unreadable' || e?.font) unread();
+        else if (e?.blends) gs.blends = true;
         break;
       }
       case 'BT':
@@ -582,37 +634,45 @@ export function interpret(content: Uint8Array, res: Resources): Interpretation {
         const size = stack[stack.length - 1];
         const name = stack[stack.length - 2];
         if (name instanceof Name) gs.font = name.value;
+        else unread();
         if (typeof size === 'number' && Number.isFinite(size)) gs.size = size;
+        else unread();
         break;
       }
       case 'Tc': {
         const v = n(1);
         if (v) gs.charSpacing = v[0]!;
+        else unread();
         break;
       }
       case 'Tw': {
         const v = n(1);
         if (v) gs.wordSpacing = v[0]!;
+        else unread();
         break;
       }
       case 'Tz': {
         const v = n(1);
         if (v) gs.scale = v[0]! / 100;
+        else unread();
         break;
       }
       case 'TL': {
         const v = n(1);
         if (v) gs.leading = v[0]!;
+        else unread();
         break;
       }
       case 'Ts': {
         const v = n(1);
         if (v) gs.rise = v[0]!;
+        else unread();
         break;
       }
       case 'Tr': {
         const v = n(1);
         if (v) gs.render = v[0]!;
+        else unread();
         break;
       }
       case 'Td':
@@ -797,11 +857,13 @@ export function interpret(content: Uint8Array, res: Resources): Interpretation {
       case 'w': {
         const v = n(1);
         if (v) gs.lineWidth = Math.abs(v[0]!);
+        else unread();
         break;
       }
       case 'M': {
         const v = n(1);
         if (v) gs.miterLimit = Math.abs(v[0]!);
+        else unread();
         break;
       }
       case 'S':
@@ -814,7 +876,7 @@ export function interpret(content: Uint8Array, res: Resources): Interpretation {
       case 'b':
       case 'b*': {
         const stroke = op === 'S' || op === 's' || op.startsWith('B') || op.startsWith('b');
-        const white = gs.fillSpace !== 'other' && gs.fill === '#ffffff';
+        const white = !gs.blends && gs.fillSpace !== 'other' && gs.fill === '#ffffff';
         if (path && (stroke || !white)) {
           let b = path;
           if (stroke) {
@@ -849,7 +911,15 @@ export function interpret(content: Uint8Array, res: Resources): Interpretation {
           const pts = [apply(m, x1, y1), apply(m, x2, y1), apply(m, x2, y2), apply(m, x1, y2)];
           const xs = pts.map((p) => p[0]);
           const ys = pts.map((p) => p[1]);
-          forms.push([Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)]);
+          const b: [number, number, number, number] = [
+            Math.min(...xs),
+            Math.min(...ys),
+            Math.max(...xs),
+            Math.max(...ys),
+          ];
+          // A box that overflows can't be placed: it may be anywhere.
+          if (b.every(Number.isFinite)) forms.push(b);
+          else paint(EVERYWHERE);
         }
         break;
       }

@@ -4,6 +4,7 @@ import {
   unsupportedCharacters,
   type EditItem,
   type EditResult,
+  type FractionBox,
   type PageTextInfo,
   type TextRun,
 } from '@pdf-tools/core';
@@ -29,6 +30,7 @@ import {
   removalSet,
   SEARCH_PAGES,
   seenText,
+  textUnder,
   type LabeledRun,
   type RemovalCheck,
 } from '../lib/existingText.ts';
@@ -1191,11 +1193,31 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
       });
       // Core checked its own result; pdf.js, a second reader, must agree the runs' words are gone,
       // and looks through the whole file for other copies of them.
-      if (picturePages.size > 0) {
-        // A second reader: a page saved as a picture has no text left at all.
+      // Text-only redactions, by page: pdf.js must find no text under them (words of text the
+      // user adds on the page excepted).
+      const textBoxes = new Map<number, FractionBox[]>();
+      for (const it of items) {
+        if (it.kind === 'redact' && !picturePages.has(it.page)) {
+          textBoxes.set(it.page, [...(textBoxes.get(it.page) ?? []), it]);
+        }
+      }
+      if (picturePages.size > 0 || textBoxes.size > 0) {
         const { openDocument } = await import('../lib/thumbnails.ts');
         const o = await openDocument(out.files[0]!.bytes.slice().buffer);
         try {
+          for (const [p, boxes] of textBoxes) {
+            const added = items.flatMap((t) => (t.kind === 'text' && t.page === p ? [t.text] : []));
+            const left = (await textUnder(o.doc, p + 1, boxes)).filter(
+              (str) => !added.some((t) => t.includes(str.trim())),
+            );
+            if (left.length > 0) {
+              throw new PdfToolsError(
+                'internal',
+                `Text could still be read under a redaction box on page ${p + 1}, so no file was made. Turn the page into a picture to redact it.`,
+              );
+            }
+          }
+          // A second reader: a page saved as a picture has no text left at all.
           for (const p of picturePages) {
             const c = await (await o.doc.getPage(p + 1)).getTextContent();
             const left = c.items.filter((t) => 'str' in t && t.str.trim() !== '');

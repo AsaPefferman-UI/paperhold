@@ -277,6 +277,7 @@ export function readFont(ctx: PDFContext, dict: PDFDict): FontInfo {
   let descriptorOwner = dict;
   let codeLength: 1 | 2 = 1;
   let refuse: Reason | undefined;
+  let guessed = false;
   let width: (code: number) => number;
 
   if (subtype === 'Type0') {
@@ -334,6 +335,8 @@ export function readFont(ctx: PDFContext, dict: PDFDict): FontInfo {
       };
     } else {
       width = fallback;
+      // pdf.js and other readers then use the font program's own widths, which may be wider.
+      if (!standard && subtype !== 'Type3') guessed = true;
     }
   }
 
@@ -350,7 +353,15 @@ export function readFont(ctx: PDFContext, dict: PDFDict): FontInfo {
     num(ctx, get(descriptor, 'FontWeight')),
     num(ctx, get(descriptor, 'ItalicAngle')) ?? 0,
   );
-  return { codeLength, width, ascent, descent, ...(refuse ? { refuse } : {}), ...s };
+  return {
+    codeLength,
+    width,
+    ascent,
+    descent,
+    ...(refuse ? { refuse } : {}),
+    ...(guessed ? { guessed } : {}),
+    ...s,
+  };
 }
 
 /**
@@ -535,6 +546,7 @@ export function pageResources(page: PDFPage): Resources {
   const sub = (key: string) => dictOf(ctx, get(resources, key));
   const fonts = sub('Font');
   const props = sub('Properties');
+  const states = sub('ExtGState');
   const xobjects = sub('XObject');
   const cache = new Map<string, FontInfo | undefined>();
   return {
@@ -565,6 +577,24 @@ export function pageResources(page: PDFPage): Resources {
         !!described.get(String(page.ref))?.has(mcid) ||
         !!described.get(ANY_PAGE)?.has(mcid)
       );
+    },
+    extGState(name) {
+      const raw = get(states, name);
+      if (raw === undefined) return { font: false, blends: false };
+      const d = dictOf(ctx, raw);
+      if (!d) return 'unreadable';
+      const bm = lookup(ctx, get(d, 'BM'));
+      const bmName =
+        bm instanceof PDFName ? bm.decodeText() : bm instanceof PDFArray ? '' : 'Normal';
+      const smask = lookup(ctx, get(d, 'SMask'));
+      const tr = lookup(ctx, get(d, 'TR')) ?? lookup(ctx, get(d, 'TR2'));
+      return {
+        font: d.has(PDFName.of('Font')),
+        blends:
+          (bmName !== 'Normal' && bmName !== 'Compatible') ||
+          (smask !== undefined && !(smask instanceof PDFName && smask.decodeText() === 'None')) ||
+          (tr !== undefined && !(tr instanceof PDFName && tr.decodeText() === 'Identity')),
+      };
     },
     isImage(name) {
       const x = lookup(ctx, get(xobjects, name));

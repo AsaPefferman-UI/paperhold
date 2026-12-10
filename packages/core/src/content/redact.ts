@@ -119,6 +119,9 @@ export function underBox(
   const hits = new Set(hit);
   const runs = interp.runs.filter((r) => hits.has(r) || (r.group !== null && groups.has(r.group)));
   if (runs.some((r) => r.refuse !== null)) blockers.add('locked-text');
+  // Text with guessed widths may reach further than its box says (other readers use the font's
+  // own widths), so nothing on its page can be cleared by the text-only way.
+  if (interp.runs.some((r) => r.guessed)) blockers.add('locked-text');
   return { runs, blockers: [...blockers] };
 }
 
@@ -354,7 +357,110 @@ export interface PictureRemoval extends Removal {
    * may reach none of them. Items drawn on it afterwards make new objects.
    */
   existing: Set<string>;
+  /**
+   * What the old page's resources held that no other page draws: none may stay in the file
+   * (a shared or inherited resource dictionary would otherwise keep the old page's images).
+   */
+  leftovers: string[];
 }
+
+/** Resource kinds whose entries hold what a page draws. */
+const DRAWN_KINDS = ['XObject', 'Pattern', 'Shading', 'ExtGState', 'Font'];
+
+const latin = (b: Uint8Array) => {
+  let out = '';
+  for (let i = 0; i < b.length; i += 8192) out += String.fromCharCode(...b.subarray(i, i + 8192));
+  return out;
+};
+
+/** Whether content names a resource (any use counts; a name it can't search for counts too). */
+const names = (content: string, name: string) => {
+  if (!/^[A-Za-z0-9_.+-]+$/.test(name)) return true;
+  const token = '/' + name;
+  // The name ends where a PDF delimiter or white space starts.
+  const ends = (c: string | undefined) => c === undefined || ' \t\r\n\f\0()<>[]{}/%'.includes(c);
+  for (let at = content.indexOf(token); at >= 0; at = content.indexOf(token, at + 1)) {
+    if (ends(content[at + token.length])) return true;
+  }
+  return false;
+};
+
+/** Every object reachable from `from` (bounded; past the bound everything counts as reached). */
+function reach(doc: PDFDocument, from: PDFObject[], seen: Set<string>): void {
+  const ctx = doc.context;
+  const stack = [...from];
+  let steps = 0;
+  while (stack.length > 0) {
+    if (++steps > 2_000_000) {
+      for (const [ref] of ctx.enumerateIndirectObjects()) seen.add(String(ref));
+      return;
+    }
+    let o = stack.pop()!;
+    if (o instanceof PDFRef) {
+      const key = String(o);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const next = ctx.lookup(o);
+      if (next === undefined) continue;
+      o = next;
+    }
+    if (o instanceof PDFStream) stack.push(o.dict);
+    else if (o instanceof PDFDict) stack.push(...o.values());
+    else if (o instanceof PDFArray) stack.push(...o.asArray());
+  }
+}
+
+/**
+ * Take out of the old page's resources (its own, a shared one, or one inherited from the page
+ * tree) every entry no other page draws, so it goes from the file. Returns the refs that must
+ * not stay. What another page names in its content, and all that reaches, stays.
+ */
+function pruneResources(doc: PDFDocument, page: PDFPage): string[] {
+  const ctx = doc.context;
+  const res = page.node.Resources();
+  if (!res) return [];
+  const used = new Set<string>();
+  const roots: PDFObject[] = [];
+  for (const other of doc.getPages()) {
+    if (other.node === page.node) continue;
+    const r = other.node.Resources();
+    if (!r) continue;
+    const c = readContent(other);
+    const text = c.content ? latin(c.content) : null;
+    for (const kind of DRAWN_KINDS) {
+      const d = ctx.lookup(r.get(PDFName.of(kind)));
+      if (!(d instanceof PDFDict)) continue;
+      for (const [k, v] of d.entries()) {
+        if (text === null || names(text, k.decodeText())) roots.push(v);
+      }
+    }
+  }
+  reach(doc, roots, used);
+  const leftovers: string[] = [];
+  for (const kind of DRAWN_KINDS) {
+    const d = ctx.lookup(res.get(PDFName.of(kind)));
+    if (!(d instanceof PDFDict)) continue;
+    for (const [k, v] of d.entries()) {
+      if (!(v instanceof PDFRef) || used.has(String(v))) continue;
+      d.delete(k);
+      leftovers.push(String(v));
+    }
+  }
+  return leftovers;
+}
+
+/** A structure element or tree root (its /Type is optional, so its shape counts too). */
+const structural = (d: PDFDict) => {
+  const type = d.get(PDFName.of('Type'));
+  const t = type instanceof PDFName ? type.decodeText() : '';
+  return (
+    t === 'StructElem' ||
+    t === 'StructTreeRoot' ||
+    (d.get(PDFName.of('S')) instanceof PDFName &&
+      d.has(PDFName.of('P')) &&
+      (d.has(PDFName.of('K')) || d.has(PDFName.of('Pg'))))
+  );
+};
 
 /**
  * Replace a page with a picture of it. `hash` is the page's content hash from inspectText (the
@@ -400,6 +506,12 @@ export async function replaceWithPicture(
   dropFields(doc, new Set(oldAnnots));
   doc.catalog.delete(PDFName.of('StructTreeRoot'));
   doc.catalog.delete(PDFName.of('MarkInfo'));
+  // Outline items can point into the structure tree (/SE) and so keep it, and the text it
+  // quotes, in the file.
+  for (const [, obj] of ctx.enumerateIndirectObjects()) {
+    if (obj instanceof PDFDict && obj.has(PDFName.of('SE'))) obj.delete(PDFName.of('SE'));
+  }
+  const leftovers = pruneResources(doc, page);
 
   const image = ctx.register(
     ctx.flateStream(pic.rgb, {
@@ -436,6 +548,7 @@ export async function replaceWithPicture(
     contents: String(contents),
     image: String(image),
     existing,
+    leftovers,
   };
 }
 
@@ -482,6 +595,17 @@ export function verifyPicture(out: PDFDocument, page: PDFPage, r: PictureRemoval
     else if (o instanceof PDFStream) stack.push(...o.dict.values());
   }
   if (out.catalog.has(PDFName.of('StructTreeRoot'))) fail('the structure tree is still there');
+  for (const [, obj] of ctx.enumerateIndirectObjects()) {
+    if (obj instanceof PDFDict && structural(obj))
+      fail('part of the structure tree is still there');
+  }
+  const refOf = (key: string) => {
+    const [num, gen] = key.split(' ').map(Number);
+    return PDFRef.of(num!, gen!);
+  };
+  if (r.leftovers.some((key) => ctx.lookup(refOf(key)) !== undefined)) {
+    fail('something only the old page drew is still in the file');
+  }
   for (const ref of r.oldAnnots) {
     const [num, gen] = ref.split(' ').map(Number);
     if (ctx.lookup(PDFRef.of(num!, gen!)) !== undefined) {

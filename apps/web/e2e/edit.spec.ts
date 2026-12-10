@@ -1029,6 +1029,20 @@ test('edit: Find says what it can’t remove, and when nothing matches', async (
   await expect(page.getByRole('button', { name: 'Remove all 1' })).toBeVisible();
 });
 
+test('edit: Find says when the words are only inside embedded graphics', async ({ page }) => {
+  // Text inside a form XObject is in the file, but Paperhold can't remove it.
+  const bytes = await rawPdf(['BT /F1 12 Tf 72 700 Td (Plain words) Tj ET /X1 Do']);
+  await openRaw(page, 'graphic.pdf', bytes);
+  const find = page.getByRole('search');
+  await find.getByLabel('Words to find').fill('inside a graphic');
+  await find.getByRole('button', { name: 'Find' }).click();
+  await expect(
+    page.getByText('“inside a graphic” is in this PDF, but not in text Paperhold can remove.'),
+  ).toBeVisible();
+  await expect(page.getByText(/Found on page 1 where it can’t be removed/)).toBeVisible();
+  await expect(page.getByText(/was not found/)).toHaveCount(0);
+});
+
 test('no axe violations on edit with Find results shown', async ({ page, browserName }) => {
   test.skip(browserName === 'firefox', 'axe is skipped in Firefox, see a11y.spec.ts');
   await openRaw(page, 'line.pdf', await rawPdf([LINE_PIECES]));

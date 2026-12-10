@@ -23,6 +23,8 @@ export function SignatureDialog({
     const d = dialog.current;
     if (!d) return;
     if (open && !d.open) {
+      // A fresh start each time: the maker below starts blank, so must the signature it made.
+      setMade(null);
       d.showModal();
       void loadSignature().then(setSaved);
     } else if (!open && d.open) d.close();
@@ -35,6 +37,8 @@ export function SignatureDialog({
       aria-labelledby={`${id}-title`}
       // Escape, or the close button.
       onClose={onClose}
+      // Keys typed here are not the editor's shortcuts (undo, paste, next page).
+      onKeyDown={(e) => e.stopPropagation()}
     >
       <h3 id={`${id}-title`}>Add a signature</h3>
       <p className="hint">

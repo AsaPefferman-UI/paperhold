@@ -1,7 +1,7 @@
 # 0009: Redact an area (text-only removal, or the page as a picture)
 
-- Status: proposed. Built on `feat/edit-redact`; not to be released under the word "Redact"
-  until an independent review of this ADR and its code has passed (see "Review gate")
+- Status: accepted. Built on `feat/edit-redact`; the fourth independent review passed (see
+  "Review gate"). Not certified redaction
 - Date: 2026-12-09
 
 ## Context
@@ -176,7 +176,27 @@ take geometry from `/Widths`, so the pixel check is what would catch it), `/LW` 
 through an ExtGState, and other viewers that read files differently from pdf.js (the pixel check
 proves only what pdf.js shows).
 
-Another independent review of these fixes is needed before the gate passes.
+### Fourth review (2026-12-10): passed
+
+A fourth independent agent found no critical or high problems: every leak it could build that
+pdf.js shows or extracts was stopped by the pixel and text checks, and the check copy was found
+to match the saved file (same removals, same page, boxes in pdf.js's frame). It found three
+smaller issues, all fixed:
+
+- Codes a simple font's `/Widths` doesn't give are 0 wide in pdf.js; core used the standard
+  font's widths. Core now uses `/MissingWidth`, or treats the width as unknown, which blocks the
+  text-only way on the page; `/W` and `/DW` are read as pdf.js reads them.
+- The pixel check missed light grey (threshold 235) and a 2-pixel band inside each box, skipped
+  boxes too thin to look inside, and rendered large pages coarsely. It now counts anything but
+  near-white (250), looks one pixel in, counts a box too thin to look inside as not clear, and
+  refuses text-only redaction on a page it can't render at 2 pixels per point.
+- A white shape inside marked content with `/ActualText` (or `/Alt`, `/E`) was not paint, so the
+  replacement text stayed. White fills inside such content now count as paint.
+
+The review gate is met. Limits that stay, and that the editor's wording must not hide: only what
+pdf.js shows is checked (another viewer reading a damaged file differently could show something
+else), other pages, bookmarks, attachments and metadata are not touched, and this is not
+certified redaction.
 
 ## Alternatives rejected
 

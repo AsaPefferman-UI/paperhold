@@ -302,3 +302,38 @@ describe('review 3: picture way, pruning', () => {
     expect((await pageTexts(out.bytes))[1]).toContain('Page two');
   });
 });
+
+describe('review 4: fourth independent review', () => {
+  const page = (content: string, font: string, extra = '') =>
+    rawPdf([
+      '<< /Type /Catalog /Pages 2 0 R >>',
+      '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+      `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> ${extra} >> >>`,
+      `<< /Length ${content.length} >>\nstream\n${content}\nendstream`,
+      font,
+    ]);
+  const refuses = async (bytes: Uint8Array, b: ReturnType<typeof box>) => {
+    const [info] = await inspect(bytes);
+    await expect(
+      edit(bytes, [{ kind: 'redact', page: 0, hash: info!.hash, ...b }]),
+    ).rejects.toThrow(/can’t be removed/);
+  };
+
+  it('refuses text using codes /Widths does not give (pdf.js takes them as 0 wide)', async () => {
+    const bytes = page(
+      'BT /F1 14 Tf 72 700 Td [(WWWWWWWWWWWWWWWWWWWW) 18880] TJ (SECRET) Tj ET',
+      '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /FirstChar 32 /LastChar 32 /Widths [278] >>',
+    );
+    const b = box(60, 690, 140, 720);
+    expect(await darkest(bytes, b)).toBeLessThan(60);
+    await refuses(bytes, b);
+  });
+
+  it('counts a white fill inside marked content with /ActualText as paint', async () => {
+    const bytes = page(
+      '/Span << /ActualText (SECRETALT) >> BDC 1 1 1 rg 100 690 200 30 re f EMC',
+      '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+    );
+    await refuses(bytes, box(120, 695, 280, 715));
+  });
+});

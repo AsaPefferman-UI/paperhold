@@ -302,7 +302,8 @@ export function readFont(ctx: PDFContext, dict: PDFDict): FontInfo {
     const descendants = lookup(ctx, get(dict, 'DescendantFonts'));
     const cid = descendants instanceof PDFArray ? dictOf(ctx, descendants.get(0)) : undefined;
     if (cid) descriptorOwner = cid;
-    const dw = num(ctx, get(cid, 'DW')) ?? 1000;
+    // Read as pdf.js reads it (rounded up), so both place the text alike.
+    const dw = Math.ceil(num(ctx, get(cid, 'DW')) ?? 1000);
     const widths = new Map<number, number>();
     const w = lookup(ctx, get(cid, 'W'));
     if (w instanceof PDFArray) {
@@ -310,7 +311,8 @@ export function readFont(ctx: PDFContext, dict: PDFDict): FontInfo {
       while (i < w.size() && widths.size < MAX_WIDTH_ENTRIES) {
         const first = num(ctx, w.get(i));
         const next = lookup(ctx, w.get(i + 1));
-        if (first === undefined) break;
+        // pdf.js stops at the first start code that is not a whole number.
+        if (first === undefined || !Number.isInteger(first)) break;
         if (next instanceof PDFArray) {
           for (let k = 0; k < next.size() && widths.size < MAX_WIDTH_ENTRIES; k++) {
             const v = num(ctx, next.get(k));
@@ -344,7 +346,10 @@ export function readFont(ctx: PDFContext, dict: PDFDict): FontInfo {
       for (let i = 0; i < Math.min(arr.size(), 256); i++) widths.push(num(ctx, arr.get(i)) ?? NaN);
       width = (code) => {
         const v = widths[code - first];
-        return v !== undefined && Number.isFinite(v) ? v : (missing ?? fallback(code));
+        // A code /Widths doesn't give: pdf.js uses /MissingWidth, else 0. With no
+        // /MissingWidth the width is unknown (NaN): the run is placed as pdf.js places it but
+        // can't be relied on for redaction.
+        return v !== undefined && Number.isFinite(v) ? v : (missing ?? NaN);
       };
     } else {
       width = fallback;

@@ -31,7 +31,7 @@ export function apply(m: Matrix, x: number, y: number): [number, number] {
 export interface FontInfo {
   /** 1 for simple fonts, 2 for Identity-H CID fonts. */
   codeLength: 1 | 2;
-  /** Advance of a character code, in thousandths of the font size. */
+  /** Advance of a character code, in thousandths of the font size; NaN when unknown. */
   width(code: number): number;
   /** Ascent and descent in thousandths of the font size (descent negative). */
   ascent: number;
@@ -495,15 +495,19 @@ export function interpret(content: Uint8Array, res: Resources): Interpretation {
     bytes: Uint8Array,
     font: FontInfo,
     base: number,
-  ): { glyphs: number; adv: number; min: number; max: number } => {
+  ): { glyphs: number; adv: number; min: number; max: number; guessed: boolean } => {
     const len = font.codeLength;
+    let guessed = false;
     let adv = 0;
     let glyphs = 0;
     let min = base;
     let max = base;
     for (let i = 0; i + len <= bytes.length; i += len) {
       const code = len === 1 ? bytes[i]! : (bytes[i]! << 8) | bytes[i + 1]!;
-      const w = font.width(code) / 1000;
+      const given = font.width(code);
+      // An unknown width counts as 0, as pdf.js does, and makes the run's box unreliable.
+      if (!Number.isFinite(given)) guessed = true;
+      const w = (Number.isFinite(given) ? given : 0) / 1000;
       const space = len === 1 && code === 32 ? gs.wordSpacing : 0;
       const at = base + adv;
       const right = at + w * gs.size * gs.scale;
@@ -512,7 +516,7 @@ export function interpret(content: Uint8Array, res: Resources): Interpretation {
       adv += (w * gs.size + gs.charSpacing + space) * gs.scale;
       glyphs++;
     }
-    return { glyphs, adv, min, max };
+    return { glyphs, adv, min, max, guessed };
   };
 
   /** Handle a show operator: extend the chain and its box. */
@@ -573,6 +577,7 @@ export function interpret(content: Uint8Array, res: Resources): Interpretation {
         adv += (-item / 1000) * gs.size * gs.scale;
       } else {
         const r = show(item, font ?? FALLBACK_FONT, adv);
+        if (r.guessed) chain.guessed = true;
         if (r.glyphs > 0) {
           from = glyphs === 0 ? r.min : Math.min(from, r.min);
           to = glyphs === 0 ? r.max : Math.max(to, r.max);
@@ -992,7 +997,13 @@ export function interpret(content: Uint8Array, res: Resources): Interpretation {
       case 'b':
       case 'b*': {
         const stroke = op === 'S' || op === 's' || op.startsWith('B') || op.startsWith('b');
-        const white = !gs.blends && gs.fillSpace !== 'other' && gs.fill === '#ffffff';
+        // Inside marked content with replacement text (/ActualText, /Alt, /E), even a white
+        // fill counts: some readers extract that text from the shape.
+        const white =
+          !gs.blends &&
+          !marked.some((m) => m.kind !== 'plain') &&
+          gs.fillSpace !== 'other' &&
+          gs.fill === '#ffffff';
         if (path && (stroke || !white)) {
           let b = path;
           if (stroke) {

@@ -91,8 +91,9 @@ export const PICTURE_DPI = 200;
 /**
  * Whether pdf.js draws nothing inside each box (fractions of the page as shown) on a page of
  * an open document: the redaction check's pixel reader. It renders as a viewer would (white
- * page, annotations shown) and looks inside each box, a little in from its edges (a stroke
- * just outside may spill a pixel in). Returns how many boxes have something drawn in them.
+ * page, annotations shown) at 2 pixels per point or more, and looks inside each box one pixel in
+ * from its edges (a stroke just outside may spill a pixel in); anything but near-white counts.
+ * Returns how many boxes have something drawn in them, or can't be checked.
  */
 export async function drawnUnder(
   doc: PDFDocumentProxy,
@@ -106,6 +107,11 @@ export async function drawnUnder(
     Math.sqrt(MAX_CANVAS_PIXELS / (base.width * base.height)),
     MAX_CANVAS_SIDE / Math.max(base.width, base.height),
   );
+  // Coarser than that, faint or small marks could be missed.
+  if (scale < 2) {
+    page.cleanup();
+    return boxes.length;
+  }
   const viewport = page.getViewport({ scale });
   const canvas = document.createElement('canvas');
   canvas.width = Math.ceil(viewport.width);
@@ -122,16 +128,20 @@ export async function drawnUnder(
       annotationMode: AnnotationMode.ENABLE,
     }).promise;
     let marked = 0;
-    const inset = 2;
+    const inset = 1;
     for (const b of boxes) {
       const x1 = Math.ceil(b.x * canvas.width) + inset;
       const y1 = Math.ceil(b.y * canvas.height) + inset;
       const x2 = Math.floor((b.x + b.width) * canvas.width) - inset;
       const y2 = Math.floor((b.y + b.height) * canvas.height) - inset;
-      if (x2 <= x1 || y2 <= y1) continue;
+      // A box too thin to look inside can't be checked.
+      if (x2 <= x1 || y2 <= y1) {
+        marked++;
+        continue;
+      }
       const px = g.getImageData(x1, y1, x2 - x1, y2 - y1).data;
       for (let i = 0; i < px.length; i += 4) {
-        if (Math.min(px[i]!, px[i + 1]!, px[i + 2]!) < 235) {
+        if (Math.min(px[i]!, px[i + 1]!, px[i + 2]!) < 250) {
           marked++;
           break;
         }

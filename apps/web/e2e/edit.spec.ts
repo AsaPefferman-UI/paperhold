@@ -1183,7 +1183,7 @@ test('edit: a moved item snaps to the middle of the page and shows a guide', asy
   await page.getByLabel(PICK).setInputFiles(fixture('simple.pdf'));
   await expect(page.getByRole('img', { name: 'Page 1 of 3' })).toBeVisible();
   // 30% wide, its middle at 40%.
-  await place(page, 'Rectangle', { x: 0.4, y: 0.6 });
+  await place(page, 'Rectangle', { x: 0.4, y: 0.35 });
   const b = await stageBox(page);
   const a = (await coverOf(page, 0).boundingBox())!;
   await page.mouse.move(a.x + a.width / 2, a.y + a.height / 2);
@@ -1212,4 +1212,82 @@ test('no axe violations on edit with several items selected', async ({ page, bro
     .options({ resultTypes: ['violations'] })
     .analyze();
   expect(results.violations).toEqual([]);
+});
+
+test('edit: tick, cross and today’s date go on the page and into the saved PDF', async ({
+  page,
+}) => {
+  await page.goto('/edit');
+  await page.getByLabel(PICK).setInputFiles(fixture('simple.pdf'));
+  await expect(page.getByRole('img', { name: 'Page 1 of 3' })).toBeVisible();
+
+  await place(page, 'Tick', { x: 0.2, y: 0.3 });
+  await expect(page.locator('.edit-tick svg line')).toHaveCount(2);
+  await place(page, 'Cross', { x: 0.4, y: 0.3 });
+  await expect(page.locator('.edit-cross svg line')).toHaveCount(2);
+  // A mark's settings: colour and line width.
+  await expect(page.locator('#edit-properties').getByLabel('Colour')).toBeVisible();
+
+  const add = page.getByRole('group', { name: 'Add to this page' });
+  await add.getByRole('button', { name: 'Today’s date' }).click();
+  const date = await page.locator('#edit-text').inputValue();
+  expect(date).toContain(String(new Date().getFullYear()));
+  await expect(items(page)).toHaveCount(3);
+
+  await page.getByRole('button', { name: 'Save edited PDF' }).click();
+  await expect(page.getByText(DONE)).toBeVisible();
+  const bytes = await download(page, /Download simple-edited\.pdf/);
+  expect(await pageText(bytes, 1)).toContain(date);
+});
+
+test('edit: a signature is made in a dialog and added as an image', async ({ page }) => {
+  await page.goto('/edit');
+  await page.getByLabel(PICK).setInputFiles(fixture('simple.pdf'));
+  await expect(page.getByRole('img', { name: 'Page 1 of 3' })).toBeVisible();
+
+  const add = page.getByRole('group', { name: 'Add to this page' });
+  await add.getByRole('button', { name: 'Signature' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Add a signature' });
+  await expect(dialog).toBeVisible();
+  const addIt = dialog.getByRole('button', { name: 'Add to page' });
+  await expect(addIt).toBeDisabled();
+  // Escape closes it without adding anything.
+  await page.keyboard.press('Escape');
+  await expect(dialog).toBeHidden();
+  await expect(items(page)).toHaveCount(0);
+
+  await add.getByRole('button', { name: 'Signature' }).click();
+  await dialog.getByRole('radio', { name: 'Type' }).check();
+  await dialog.getByLabel('Your name').fill('Ada Lovelace');
+  const results = await new AxeBuilder({ page })
+    .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
+    .options({ resultTypes: ['violations'] })
+    .analyze();
+  expect(results.violations).toEqual([]);
+  await expect(addIt).toBeEnabled();
+  await addIt.click();
+  await expect(dialog).toBeHidden();
+  await expect(page.locator('.edit-image img')).toBeVisible();
+  await expect(items(page)).toHaveCount(1);
+  // The signature keeps its own shape on the page.
+  const sig = (await page.locator('.edit-image').boundingBox())!;
+  const natural = await page
+    .locator('.edit-image img')
+    .evaluate((img: HTMLImageElement) => img.naturalWidth / img.naturalHeight);
+  expect(sig.width / sig.height / natural).toBeCloseTo(1, 1);
+
+  // Opened again, it starts blank, and the editor's shortcuts don't act behind it.
+  await add.getByRole('button', { name: 'Signature' }).click();
+  await expect(addIt).toBeDisabled();
+  await dialog.getByRole('radio', { name: 'Type' }).focus();
+  await page.keyboard.press('ControlOrMeta+z');
+  await page.keyboard.press('Escape');
+  await expect(dialog).toBeHidden();
+  await expect(items(page)).toHaveCount(1);
+
+  await page.getByRole('button', { name: 'Save edited PDF' }).click();
+  await expect(page.getByText(DONE)).toBeVisible();
+  const bytes = await download(page, /Download simple-edited\.pdf/);
+  const doc = await PDFDocument.load(bytes);
+  expect(doc.getPageCount()).toBe(3);
 });

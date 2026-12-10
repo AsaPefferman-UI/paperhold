@@ -31,6 +31,8 @@ export const KINDS: { kind: Kind; label: string }[] = [
   { kind: 'line', label: 'Line' },
   { kind: 'highlight', label: 'Highlight' },
   { kind: 'cover', label: 'Cover' },
+  { kind: 'tick', label: 'Tick' },
+  { kind: 'cross', label: 'Cross' },
 ];
 /** Close screen stand-ins for the standard PDF fonts, for the preview only. */
 export const FAMILIES = {

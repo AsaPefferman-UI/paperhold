@@ -91,6 +91,8 @@ run in CI.
   text-heavy file (45 lines a page) takes 1.1 s, 0.2 s and 1.9 s, JS heap 37 MB. Not done: the
   coverage gate for LibreOffice, XeTeX/LuaTeX, design tools and OCR output (B4), which needs
   those tools to make samples, and a 200 MB image-heavy timing.
+- Edit PDF (release 5, 1.6): tick, cross, today's date and a signature picture, for forms
+  without fields.
 
 ## Open questions for the owner
 

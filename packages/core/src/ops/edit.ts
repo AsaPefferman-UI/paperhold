@@ -9,6 +9,7 @@ import {
   concatTransformationMatrix,
   degrees,
   drawObject,
+  LineCapStyle,
   PDFArray,
   PDFDict,
   PDFName,
@@ -29,7 +30,7 @@ import { PdfToolsError } from '../errors.ts';
 import { jpegOrientation, sniffImage, validatePng } from '../images.ts';
 import { baseName, PDF_MIME } from '../output.ts';
 import { forFile, loadPdf, savePdf, stampMetadata } from '../pdf.ts';
-import { EDIT_LIMITS, LINE_HEIGHT, shapeStroke, TEXT_ASCENT } from '../limits.ts';
+import { EDIT_LIMITS, LINE_HEIGHT, MARK_STROKES, shapeStroke, TEXT_ASCENT } from '../limits.ts';
 import type { OpContext, OpOutput } from '../protocol.ts';
 import { assertEncodable, toUserSpace, visualPage } from '../stamp.ts';
 import { listCharacters, unsupportedCharacters } from '../winansi.ts';
@@ -87,6 +88,13 @@ export type EditItem =
       stroke: HexColor;
       strokeWidth: number;
     }
+  | (Box & {
+      /** A tick or a cross drawn to fill the box, for filling in forms that have no fields. */
+      kind: 'tick' | 'cross';
+      color: HexColor;
+      /** Points. */
+      strokeWidth: number;
+    })
   | (Box & { kind: 'highlight'; color: HexColor })
   | (Box & { kind: 'cover'; color: HexColor })
   | {
@@ -503,6 +511,25 @@ export async function edit(args: EditArgs, ctx: OpContext): Promise<OpOutput> {
             thickness: strokeWidth(item.strokeWidth),
             color: color(item.stroke),
           });
+          break;
+        }
+        case 'tick':
+        case 'cross': {
+          checkBox(item);
+          const thickness = strokeWidth(item.strokeWidth);
+          const ink = color(item.color);
+          const { width: W, height: H } = visualPage(page);
+          const at = (fx: number, fy: number) =>
+            toUserSpace(page, (item.x + fx * item.width) * W, H - (item.y + fy * item.height) * H);
+          for (const [x1, y1, x2, y2] of MARK_STROKES[item.kind]) {
+            page.drawLine({
+              start: at(x1, y1),
+              end: at(x2, y2),
+              thickness,
+              color: ink,
+              lineCap: LineCapStyle.Round,
+            });
+          }
           break;
         }
         case 'highlight':

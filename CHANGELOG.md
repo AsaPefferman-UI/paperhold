@@ -41,6 +41,11 @@ All notable changes to this project are documented here. The format is based on
 - Edit PDF: reading the saved file back after a removal shows progress, can be cancelled, and
   reads each page once.
 
+### Fixed
+
+- Edit PDF: in a text item's settings the font menu no longer runs into the size field. Font, size
+  and colour share a row, with the size field sized to three digits.
+
 ## [1.4.0] - 2026-12-09
 
 ### Added

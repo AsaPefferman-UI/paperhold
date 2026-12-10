@@ -97,33 +97,37 @@ export function Properties({
             </p>
           )}
           <FitWarning item={item} pageWidth={pageWidth} onChange={onChange} />
-          <label className="field">
-            <span>Font</span>
-            <select value={item.font} onChange={(e) => onChange({ font: e.target.value }, true)}>
-              <option value="sans">Sans serif (Helvetica)</option>
-              <option value="serif">Serif (Times)</option>
-              <option value="mono">Monospace (Courier)</option>
-            </select>
-          </label>
-          <label className="field">
-            <span>Size (pt)</span>
-            <input
-              type="number"
-              min={EDIT_LIMITS.minFontSize}
-              max={EDIT_LIMITS.maxFontSize}
-              value={item.size}
-              {...live}
-              onChange={(e) => {
-                const v = Number(e.target.value);
-                if (v > 0)
-                  onChange(
-                    { size: clamp(v, EDIT_LIMITS.minFontSize, EDIT_LIMITS.maxFontSize) },
-                    false,
-                  );
-              }}
-            />
-          </label>
-          {colour('color', 'Colour', item.color)}
+          {/* Font, size and colour share a row: the size field is sized to three digits so the
+              font name gets the room. */}
+          <div className="edit-type-row field-wide">
+            <label className="field edit-font">
+              <span>Font</span>
+              <select value={item.font} onChange={(e) => onChange({ font: e.target.value }, true)}>
+                <option value="sans">Sans serif (Helvetica)</option>
+                <option value="serif">Serif (Times)</option>
+                <option value="mono">Monospace (Courier)</option>
+              </select>
+            </label>
+            <label className="field edit-size">
+              <span>Size (pt)</span>
+              <input
+                type="number"
+                min={EDIT_LIMITS.minFontSize}
+                max={EDIT_LIMITS.maxFontSize}
+                value={item.size}
+                {...live}
+                onChange={(e) => {
+                  const v = Number(e.target.value);
+                  if (v > 0)
+                    onChange(
+                      { size: clamp(v, EDIT_LIMITS.minFontSize, EDIT_LIMITS.maxFontSize) },
+                      false,
+                    );
+                }}
+              />
+            </label>
+            {colour('color', 'Colour', item.color)}
+          </div>
           <div className="field">
             <label className="check">
               <input

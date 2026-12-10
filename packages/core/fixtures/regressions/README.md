@@ -1,4 +1,4 @@
-Inputs found by `pnpm fuzz` that made an operation hang. Each is a mutated copy of a synthetic
+Inputs found by `pnpm fuzz` that made an operation hang or fail untyped. Each is a mutated copy of a synthetic
 corpus file (same licence as the project). `test/fuzz-regressions.test.ts` checks that every
 op now finishes quickly with a typed error.
 
@@ -12,3 +12,10 @@ op now finishes quickly with a typed error.
   before failing.
 - `xref-negative-width.pdf`: xref stream with `/W [1 -1 2147483648]`; the negative width put
   pdf-lib's parser in an endless loop (Fill form's inspection never finished).
+- `remove-content-under-junk-key.pdf`: another page refers to page 1's content stream under an
+  unknown key (`/Contents8`). Removing text from page 1 left the old stream in the file, and only
+  the save-time verification caught it, as `internal` (nightly fuzz, Dec 9 2026).
+- `remove-content-as-font.pdf`: page 1's font entry `/F1` is its own content stream. Same failure.
+- `picture-no-mediabox.pdf`: page 1 has no usable MediaBox. The fuzz harness's own read of the
+  page size threw a plain pdf-lib Error before the op ran (nightly fuzz, Dec 10 2026); the op
+  itself refuses the file as `damaged`.

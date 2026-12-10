@@ -35,7 +35,13 @@ import {
   underBox,
   verifyPicture,
 } from '../content/redact.ts';
-import { type Removal, removeRuns, sweepUnreachable, verifyRemovals } from '../content/remove.ts';
+import {
+  oldContentKept,
+  type Removal,
+  removeRuns,
+  sweepUnreachable,
+  verifyRemovals,
+} from '../content/remove.ts';
 import { versionsDisagree } from '../content/versions.ts';
 import { PdfToolsError } from '../errors.ts';
 import { jpegOrientation, sniffImage, validatePng } from '../images.ts';
@@ -761,10 +767,19 @@ export async function edit(args: EditArgs, ctx: OpContext): Promise<OpOutput> {
       stampMetadata(doc);
       await doc.flush();
       sweepUnreachable(doc.context);
+      const checked = new Map<number, Removal>([...removals, ...pictured]);
+      // Something other than a page's /Contents still uses an edited page's old content (a
+      // comment's appearance, a font entry...): saving would keep a copy of the removed text.
+      if (oldContentKept(doc, checked)) {
+        throw new PdfToolsError(
+          'unsupported',
+          'This page’s text is also used by another part of the file, such as a comment, so it can’t be removed without leaving a copy. No file was made.',
+        );
+      }
       bytes = await savePdf(doc);
       ctx.progress(0.85);
       const out = await loadPdf(bytes);
-      await verifyRemovals(out, new Map<number, Removal>([...removals, ...pictured]));
+      await verifyRemovals(out, checked);
       const outPages = out.getPages();
       for (const [i, r] of pictured) verifyPicture(out, outPages[i]!, r);
     } else {

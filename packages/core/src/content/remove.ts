@@ -179,6 +179,29 @@ const equalBytes = (a: Uint8Array, b: Uint8Array) =>
   a.length === b.length && a.every((v, i) => v === b[i]);
 
 /**
+ * Whether an edited page's old content objects are still in `doc` (after `sweepUnreachable`,
+ * so something still refers to them: a comment's appearance, a font entry, an unknown key)
+ * other than through an unedited page's /Contents. Then a copy of the removed text would stay.
+ */
+export function oldContentKept(doc: PDFDocument, removals: Map<number, Removal>): boolean {
+  const allowedRefs = new Set<string>();
+  for (const [i, page] of doc.getPages().entries()) {
+    if (removals.has(i)) continue;
+    for (const r of readContent(page).refs) allowedRefs.add(String(r));
+    const top = page.node.get(PDFName.of('Contents'));
+    if (top instanceof PDFRef) allowedRefs.add(String(top));
+  }
+  for (const removal of removals.values()) {
+    for (const ref of removal.oldRefs) {
+      if (allowedRefs.has(ref)) continue;
+      const [num, gen] = ref.split(' ').map(Number);
+      if (doc.context.lookup(PDFRef.of(num!, gen!)) !== undefined) return true;
+    }
+  }
+  return false;
+}
+
+/**
  * Check a saved result by reading it again: on each edited page the text that stayed is drawn
  * by the same bytes in the same place, in order (new text may follow); no stream in the file
  * decodes to an old content stream of an edited page (unless an unedited page still draws it);
@@ -196,25 +219,15 @@ export async function verifyRemovals(
   };
   const pages = out.getPages();
   const allowed = new Set<string>();
-  const allowedRefs = new Set<string>();
   for (const [i, page] of pages.entries()) {
     if (removals.has(i)) continue;
-    const c = readContent(page);
-    for (const s of c.streams) allowed.add(await sha256(s));
-    for (const r of c.refs) allowedRefs.add(String(r));
-    const top = page.node.get(PDFName.of('Contents'));
-    if (top instanceof PDFRef) allowedRefs.add(String(top));
+    for (const s of readContent(page).streams) allowed.add(await sha256(s));
   }
   // pdf-lib keeps object numbers when it saves, so an old content object that is still in the
   // file is still referenced from somewhere (a comment's appearance, an XObject, /Info...).
-  for (const removal of removals.values()) {
-    for (const ref of removal.oldRefs) {
-      if (allowedRefs.has(ref)) continue;
-      const [num, gen] = ref.split(' ').map(Number);
-      if (out.context.lookup(PDFRef.of(num!, gen!)) !== undefined) {
-        fail('the page’s old content is also used elsewhere in the file, such as by a comment');
-      }
-    }
+  // The op refuses this before saving; this is the backstop.
+  if (oldContentKept(out, removals)) {
+    fail('the page’s old content is also used elsewhere in the file, such as by a comment');
   }
   for (const [i, removal] of removals) {
     const page = pages[i];

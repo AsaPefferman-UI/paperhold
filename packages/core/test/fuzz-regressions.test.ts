@@ -165,3 +165,39 @@ describe('cross-reference stream traps are refused before pdf-lib parses them', 
     expect(() => preflight(xref)).toThrow(/cross-reference/);
   });
 });
+
+describe('fuzz-found removal and picture failures stay typed', () => {
+  const file = (name: string) => ({ name, bytes: read(name).slice().buffer as ArrayBuffer });
+  const firstRemovable = async (name: string) => {
+    const out = await runOp('inspectText', { file: file(name) }, ctx);
+    const pages = (
+      out.data as {
+        pages: { index: number; hash: string; runs: { id: number; editable: unknown }[] }[];
+      }
+    ).pages;
+    const page = pages.find((p) => p.runs.some((r) => r.editable === true))!;
+    return { page, runs: page.runs.filter((r) => r.editable === true).map((r) => r.id) };
+  };
+
+  for (const name of ['remove-content-under-junk-key.pdf', 'remove-content-as-font.pdf']) {
+    it(`${name}: removal is refused before saving, not by the verification`, async () => {
+      const { page, runs } = await firstRemovable(name);
+      const edits = [{ kind: 'removeText', page: page.index, hash: page.hash, runs }];
+      await expect(
+        runOp('edit', { file: file(name), images: [], edits } as never, ctx),
+      ).rejects.toMatchObject({ code: 'unsupported' });
+    });
+  }
+
+  it('a page with no usable MediaBox is refused as damaged when turned into a picture', async () => {
+    const name = 'picture-no-mediabox.pdf';
+    const out = await runOp('inspectText', { file: file(name), pages: [0] }, ctx);
+    const hash = (out.data as { pages: { hash: string }[] }).pages[0]!.hash;
+    const png = readFileSync(new URL('../fixtures/corpus/graphic.png', import.meta.url));
+    const box = { x: 0.1, y: 0.1, width: 0.2, height: 0.1 };
+    const edits = [{ kind: 'redactPage', page: 0, hash, image: 0, boxes: [box] }];
+    await expect(
+      runOp('edit', { file: file(name), images: [png.buffer], edits } as never, ctx),
+    ).rejects.toMatchObject({ code: 'damaged' });
+  });
+});

@@ -153,6 +153,18 @@ export interface EditArgs {
   images: ArrayBuffer[];
   /** Drawn in order, so later items are on top. */
   edits: EditItem[];
+  /**
+   * For the editor's own check only: text-only redaction boxes are not painted, so a second
+   * reader can render the page and see whether anything is left where they would be. Such a
+   * file must never be offered to the user.
+   */
+  unpainted?: boolean;
+  /**
+   * The pages as the editor's reader (pdf.js) found them: how many, and the object number and
+   * generation of the ones edited. Readers can walk a damaged page tree differently; then a
+   * box drawn on one page would be applied to another, so the edit is refused.
+   */
+  pages?: { count: number; refs: [index: number, num: number, gen: number][] };
 }
 
 const HIGHLIGHT_OPACITY = 0.4;
@@ -377,6 +389,7 @@ function textLabel(text: string, page: number): string {
 }
 
 export async function edit(args: EditArgs, ctx: OpContext): Promise<OpOutput> {
+  const unpainted = args.unpainted === true;
   const edits: unknown = args.edits;
   if (!Array.isArray(edits) || edits.length === 0) throw bad('Make at least one change first.');
   if (edits.length > EDIT_LIMITS.edits) {
@@ -389,6 +402,22 @@ export async function edit(args: EditArgs, ctx: OpContext): Promise<OpOutput> {
 
   return forFile(args.file.name, async () => {
     const doc = await loadPdf(args.file.bytes);
+    if (args.pages !== undefined) {
+      const seen = args.pages;
+      const all = doc.getPages();
+      const same =
+        Array.isArray(seen.refs) &&
+        seen.count === all.length &&
+        seen.refs.every(
+          ([index, num, gen]) =>
+            all[index]?.ref.objectNumber === num && all[index]?.ref.generationNumber === gen,
+        );
+      if (!same) {
+        throw bad(
+          'This file’s pages can be read in more than one way, so it can’t be edited safely.',
+        );
+      }
+    }
     const pages = doc.getPages();
     const image = imageStore(doc, images as ArrayBuffer[]);
     const font = fontStore(doc);
@@ -521,6 +550,7 @@ export async function edit(args: EditArgs, ctx: OpContext): Promise<OpOutput> {
         case 'redactPage':
           break;
         case 'redact': {
+          if (unpainted) break;
           const o = boxOrigin(page, item);
           page.drawRectangle({
             x: o.x,

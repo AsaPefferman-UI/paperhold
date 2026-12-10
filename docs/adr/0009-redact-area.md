@@ -149,7 +149,34 @@ checks are what stop such text. Each attack is a test in `redact-review.test.ts`
 `/LW` and `/ML` set through an ExtGState, `/DefaultGray`-style colour spaces, and embedded fonts
 whose programs disagree with `/Widths` are still untested.
 
-A further independent review of these fixes is needed before the gate passes.
+### Third review (2026-12-09)
+
+A third independent agent found that refusing what core can't read doesn't help where core reads
+a file confidently but differently from pdf.js: a stream whose `/Length` runs past a fake
+`endstream` (pdf-lib stops at the first one), a page with no `/Type` (pdf.js counts it, pdf-lib
+skips it, so a box lands on another page), `sc` with more operands than the colour space takes
+(pdf.js uses the first, core the last), and an inline image whose data holds an `EI` pdf.js stops
+at. The editor's second reader only read text, so none of these were caught. Fixes:
+
+- Core refuses each case: content whose `/Length` is longer than what pdf-lib read, `sc`/`scn`
+  without exactly the colour space's operands, an unfiltered inline image whose data holds an
+  `EI` a searching reader would stop at.
+- The editor sends the page count and the object numbers of the pages it redacts, as pdf.js
+  found them; core refuses to edit if its own reading differs.
+- A pixel check by the second reader. The editor saves a copy for this check only, with the same
+  removals, the text-only boxes not painted (`unpainted`), and nothing else added on the pages
+  checked. pdf.js renders each page; anything it draws inside a box (a little in from the edges)
+  was left behind, whichever reader got the page wrong, and the save is refused. This covers the
+  class, not just the cases found: what pdf.js shows is what the user saw.
+- The picture way decides which names another page uses by reading its content as tokens, so a
+  name in a comment or string no longer counts, and names written with `#` escapes match.
+
+Still untested: embedded fonts whose glyph outlines are far from their `/Widths` (both readers
+take geometry from `/Widths`, so the pixel check is what would catch it), `/LW` and `/ML` set
+through an ExtGState, and other viewers that read files differently from pdf.js (the pixel check
+proves only what pdf.js shows).
+
+Another independent review of these fixes is needed before the gate passes.
 
 ## Alternatives rejected
 

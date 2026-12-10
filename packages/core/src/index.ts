@@ -15,7 +15,7 @@ export { pdfToImages, MAX_PIXELS, type PageRenderer, type ImageType } from './op
 export { sniffImage, type ImageFormat } from './images.ts';
 export type { FormField, FieldValue } from './ops/forms.ts';
 export type { SignaturePlacement } from './ops/sign.ts';
-export type { EditItem, EditResult, FontFamily, HexColor } from './ops/edit.ts';
+export type { EditArgs, EditItem, EditResult, FontFamily, HexColor } from './ops/edit.ts';
 export type {
   FractionBox,
   InspectTextResult,

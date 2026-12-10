@@ -2,6 +2,7 @@ import {
   EDIT_LIMITS,
   PdfToolsError,
   unsupportedCharacters,
+  type EditArgs,
   type EditItem,
   type EditResult,
   type FractionBox,
@@ -1186,14 +1187,33 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
       }
       // Saving is most of the work when nothing is removed; otherwise reading the result back is.
       const share = removed.size > 0 ? 0.4 : 1;
-      const out = await pool().run('edit', args, {
+      const redacted = [...new Set(items.flatMap((it) => (it.kind === 'redact' ? [it.page] : [])))];
+      // pdf.js and core must agree which page is which, or a box would land on another page.
+      let pages: EditArgs['pages'];
+      if (redacted.length > 0) {
+        const { openDocument } = await import('../lib/thumbnails.ts');
+        const d = await openDocument((await bytes!).slice(0));
+        try {
+          const refs = await Promise.all(
+            redacted.map(async (p) => {
+              const r = (await d.doc.getPage(p + 1)).ref;
+              if (!r) throw new PdfToolsError('internal');
+              return [p, r.num, r.gen] as [number, number, number];
+            }),
+          );
+          pages = { count: d.doc.numPages, refs };
+        } finally {
+          await d.destroy();
+        }
+      }
+      const out = await pool().run('edit', pages ? { ...args, pages } : args, {
         transfer,
         signal,
         onProgress: (f) => onProgress(f * share),
       });
       // Core checked its own result; pdf.js, a second reader, must agree the runs' words are gone,
       // and looks through the whole file for other copies of them.
-      // Text-only redactions, by page: pdf.js must find no text under them.
+      // Text-only redactions, by page.
       const textBoxes = new Map<number, FractionBox[]>();
       for (const it of items) {
         if (it.kind === 'redact' && !picturePages.has(it.page)) {
@@ -1202,31 +1222,37 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
       }
       const checked = (p: number) => textBoxes.has(p) || picturePages.has(p);
       if (textBoxes.size > 0 || picturePages.size > 0) {
-        // Text the user adds on those pages would be read too: check a copy saved without it
-        // (the rest of the edits come out the same).
-        let saved = out.files[0]!.bytes;
-        if (items.some((t) => t.kind === 'text' && checked(t.page))) {
-          const again = await prepare(signal);
-          const edits = again.args.edits.filter((e) => !(e.kind === 'text' && checked(e.page)));
-          const bare = await pool().run(
-            'edit',
-            { ...again.args, edits },
-            { transfer: again.transfer, signal },
-          );
-          saved = bare.files[0]!.bytes;
-        }
-        const { openDocument } = await import('../lib/thumbnails.ts');
-        const o = await openDocument(saved.slice().buffer);
+        // A second reader, on a copy saved for this check only: the same removals, with the
+        // text-only boxes left unpainted and nothing else added on the pages checked. Whatever
+        // pdf.js then draws inside a box was left behind, whichever reader read the page
+        // wrongly; and a page saved as a picture has no text at all.
+        const again = await prepare(signal);
+        const edits = again.args.edits.filter(
+          (e) =>
+            !checked(e.page) ||
+            e.kind === 'redact' ||
+            e.kind === 'removeText' ||
+            e.kind === 'redactPage',
+        );
+        const proof = await pool().run(
+          'edit',
+          { ...again.args, edits, unpainted: true, ...(pages ? { pages } : {}) },
+          { transfer: again.transfer, signal },
+        );
+        const { openDocument, drawnUnder } = await import('../lib/thumbnails.ts');
+        const o = await openDocument(proof.files[0]!.bytes.slice().buffer);
         try {
           for (const [p, boxes] of textBoxes) {
-            if ((await textUnder(o.doc, p + 1, boxes)).length > 0) {
+            if (
+              (await drawnUnder(o.doc, p, boxes)) > 0 ||
+              (await textUnder(o.doc, p + 1, boxes)).length > 0
+            ) {
               throw new PdfToolsError(
                 'internal',
-                `Text could still be read under a redaction box on page ${p + 1}, so no file was made. Turn the page into a picture to redact it.`,
+                `Something could still be seen under a redaction box on page ${p + 1}, so no file was made. Turn the page into a picture to redact it.`,
               );
             }
           }
-          // A second reader: a page saved as a picture has no text left at all.
           for (const p of picturePages) {
             const c = await (await o.doc.getPage(p + 1)).getTextContent();
             if (c.items.some((t) => 'str' in t && t.str.trim() !== '')) {

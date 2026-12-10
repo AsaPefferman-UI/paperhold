@@ -1317,7 +1317,8 @@ test('edit: text added on a redacted page is saved and the check still passes', 
   await page.keyboard.press('Enter');
   await page.locator('#edit-text').fill('REDACTED');
   await page.getByRole('button', { name: 'Save edited PDF' }).click();
-  await expect(page.getByText(DONE)).toBeVisible();
+  // Saving makes a second copy for the check and renders it: give it longer on a busy machine.
+  await expect(page.getByText(DONE)).toBeVisible({ timeout: 20_000 });
   const text = await pageText(await download(page, /Download r-edited\.pdf/), 1);
   expect(text).not.toContain('4711');
   expect(text).toContain('REDACTED');

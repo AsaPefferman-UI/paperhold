@@ -21,9 +21,10 @@ import {
 import { PdfToolsError } from '../errors.ts';
 import { sniffImage } from '../images.ts';
 import { visualPage } from '../stamp.ts';
-import type { Run } from './interpreter.ts';
+import { CONTENT_LIMITS, type Run } from './interpreter.ts';
 import { type PageText, readContent, sha256 } from './page.ts';
 import type { Removal } from './remove.ts';
+import { Tokenizer } from './tokenizer.ts';
 
 /** User space, [x1, y1, x2, y2]. */
 export type Rect = [number, number, number, number];
@@ -364,25 +365,26 @@ export interface PictureRemoval extends Removal {
   leftovers: string[];
 }
 
-const latin = (b: Uint8Array) => {
-  let out = '';
-  for (let i = 0; i < b.length; i += 8192) out += String.fromCharCode(...b.subarray(i, i + 8192));
-  return out;
-};
-
-/** Whether a resource name can be searched for in content as written. */
-const searchable = (name: string) => /^[A-Za-z0-9_.+-]+$/.test(name);
-
-/** Whether content names a resource (any use counts). */
-const names = (content: string, name: string) => {
-  const token = '/' + name;
-  // The name ends where a PDF delimiter or white space starts.
-  const ends = (c: string | undefined) => c === undefined || ' \t\r\n\f\0()<>[]{}/%'.includes(c);
-  for (let at = content.indexOf(token); at >= 0; at = content.indexOf(token, at + 1)) {
-    if (ends(content[at + token.length])) return true;
+/**
+ * The names content uses as operands (comments and strings are not uses), decoded as the
+ * resources dictionary spells them. Null when the content can't be read for sure.
+ */
+function contentNames(content: Uint8Array): Set<string> | null {
+  const tok = new Tokenizer(content);
+  const out = new Set<string>();
+  try {
+    for (let t = tok.next(), steps = 0; t; t = tok.next()) {
+      if (++steps > CONTENT_LIMITS.tokens) return null;
+      if (t.type === 'name') {
+        if (t.cut) return null;
+        out.add(t.value);
+      }
+    }
+  } catch {
+    return null;
   }
-  return false;
-};
+  return out;
+}
 
 /** Whether a dictionary is a page or a page-tree node (walks stop there). */
 const pageNode = (d: PDFDict) => {
@@ -488,7 +490,7 @@ function pruneResources(doc: PDFDocument, page: PDFPage): string[] {
     const r = other.node.Resources();
     if (!r) continue;
     const c = readContent(other);
-    const text = c.content ? latin(c.content) : null;
+    const named2 = c.content ? contentNames(c.content) : null;
     let borrowed = false;
     const sure = new Set<string>();
     const maybe = new Set<string>();
@@ -496,7 +498,7 @@ function pruneResources(doc: PDFDocument, page: PDFPage): string[] {
       d.entries().map(([k, v]) => [d, k.decodeText(), v] as const),
     );
     for (const [d, name, v] of entries) {
-      const use = text === null || !searchable(name) ? 'maybe' : names(text, name) ? 'yes' : 'no';
+      const use = named2 === null ? 'maybe' : named2.has(name) ? 'yes' : 'no';
       if (use === 'no') continue;
       const slot = named.get(d) ?? { sure: new Set<string>(), maybe: new Set<string>() };
       named.set(d, slot);

@@ -292,7 +292,17 @@ export class Tokenizer {
       while (k < n && isWs(b[k]!)) k++;
       if (b[k] === 0x45 && b[k + 1] === 0x49 && (k + 2 >= n || !isRegular(b[k + 2]!))) {
         this.pos = k + 2;
-        return { type: 'inlineImage', start, end: this.pos, certain: true };
+        // Readers that search for EI (pdf.js does) would end the image early at an EI inside
+        // its data and read the rest as content: then the two readings differ.
+        let early = false;
+        for (let i = data; i + 1 < after && !early; i++) {
+          early =
+            b[i] === 0x45 &&
+            b[i + 1] === 0x49 &&
+            (i === data || isWs(b[i - 1]!)) &&
+            (i + 2 >= n || !isRegular(b[i + 2]!));
+        }
+        return { type: 'inlineImage', start, end: this.pos, certain: !early };
       }
     }
     // Search for EI preceded by whitespace and followed by plausible text.

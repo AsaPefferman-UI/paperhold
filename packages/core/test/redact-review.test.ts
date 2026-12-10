@@ -578,7 +578,7 @@ describe('redact review 2: page to picture', () => {
     await expect(toPicture(bytes)).rejects.toThrow(unsafe);
   });
 
-  it('refuses when a shared name can’t be searched for', async () => {
+  it('takes out a shared image named with a # escape that no other page uses', async () => {
     const bytes = await sharing(
       (doc) => {
         const xo = doc.context.obj({}) as PDFDict;
@@ -588,7 +588,9 @@ describe('redact review 2: page to picture', () => {
       'q 150 0 0 40 72 685 cm /Im#201 Do Q',
       pageTwo,
     );
-    await expect(toPicture(bytes)).rejects.toThrow(unsafe);
+    const out = await toPicture(bytes);
+    expect(await rawText(out.bytes)).not.toContain('IMGSECRET');
+    expect((await pageTexts(out.bytes))[1]).toContain('Page two');
   });
 
   it('refuses when another page draws a form that borrows the shared resources', async () => {

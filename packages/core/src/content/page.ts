@@ -175,6 +175,15 @@ export function readContent(page: PDFPage): PageContent {
     ) {
       return { content: null, refs, streams: parts, refuse: 'malformed' };
     }
+    // pdf-lib cuts a stream whose /Length is not a direct number at the first "endstream";
+    // other readers read /Length bytes. If that is more than pdf-lib read, they see content we
+    // don't (a fake "endstream" in a comment hides the rest from us).
+    if (stream instanceof PDFRawStream) {
+      const len = num(ctx, get(stream.dict, 'Length'));
+      if (len !== undefined && len > stream.contents.length) {
+        return { content: null, refs, streams: parts, refuse: 'malformed' };
+      }
+    }
     const bytes = decodeStream(ctx, stream, MAX_CONTENT_BYTES - total);
     if (typeof bytes === 'string') return { content: null, refs, streams: parts, refuse: bytes };
     parts.push(bytes);

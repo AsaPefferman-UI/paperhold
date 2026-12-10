@@ -89,6 +89,62 @@ export async function renderThumbnail(
 export const PICTURE_DPI = 200;
 
 /**
+ * Whether pdf.js draws nothing inside each box (fractions of the page as shown) on a page of
+ * an open document: the redaction check's pixel reader. It renders as a viewer would (white
+ * page, annotations shown) and looks inside each box, a little in from its edges (a stroke
+ * just outside may spill a pixel in). Returns how many boxes have something drawn in them.
+ */
+export async function drawnUnder(
+  doc: PDFDocumentProxy,
+  index: number,
+  boxes: PageBox[],
+): Promise<number> {
+  const page = await doc.getPage(index + 1);
+  const base = page.getViewport({ scale: 1 });
+  const scale = Math.min(
+    2,
+    Math.sqrt(MAX_CANVAS_PIXELS / (base.width * base.height)),
+    MAX_CANVAS_SIDE / Math.max(base.width, base.height),
+  );
+  const viewport = page.getViewport({ scale });
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.ceil(viewport.width);
+  canvas.height = Math.ceil(viewport.height);
+  const g = canvas.getContext('2d', { alpha: false, willReadFrequently: true });
+  if (!g) throw new PdfToolsError('internal');
+  try {
+    g.fillStyle = '#ffffff';
+    g.fillRect(0, 0, canvas.width, canvas.height);
+    await page.render({
+      canvas,
+      viewport,
+      background: '#ffffff',
+      annotationMode: AnnotationMode.ENABLE,
+    }).promise;
+    let marked = 0;
+    const inset = 2;
+    for (const b of boxes) {
+      const x1 = Math.ceil(b.x * canvas.width) + inset;
+      const y1 = Math.ceil(b.y * canvas.height) + inset;
+      const x2 = Math.floor((b.x + b.width) * canvas.width) - inset;
+      const y2 = Math.floor((b.y + b.height) * canvas.height) - inset;
+      if (x2 <= x1 || y2 <= y1) continue;
+      const px = g.getImageData(x1, y1, x2 - x1, y2 - y1).data;
+      for (let i = 0; i < px.length; i += 4) {
+        if (Math.min(px[i]!, px[i + 1]!, px[i + 2]!) < 235) {
+          marked++;
+          break;
+        }
+      }
+    }
+    return marked;
+  } finally {
+    page.cleanup();
+    canvas.width = 0;
+  }
+}
+
+/**
  * Redaction: draw page `index` (0-based) on white at up to PICTURE_DPI, form fields and comments
  * included, paint `boxes` black (rounded outwards to whole pixels), and return it as a PNG.
  * Core checks every pixel inside the boxes is black before it uses the picture.

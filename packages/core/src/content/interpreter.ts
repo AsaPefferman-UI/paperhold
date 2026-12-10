@@ -893,6 +893,9 @@ export function interpret(content: Uint8Array, res: Resources): Interpretation {
       case 'sc':
       case 'scn': {
         const count = gs.fillSpace === 'gray' ? 1 : gs.fillSpace === 'rgb' ? 3 : 4;
+        // Readers differ on which operands they use when there are more than the colour space
+        // takes (pdf.js the first, we the last): only the exact count is sure.
+        if (gs.fillSpace !== 'other' && stack.length !== count) unread();
         const v = gs.fillSpace === 'other' ? null : n(count);
         if (v) {
           gs.fill =

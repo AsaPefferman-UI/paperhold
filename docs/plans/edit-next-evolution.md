@@ -396,8 +396,9 @@ check that outputs open in Acrobat Reader, Chrome and Preview.
 ## 4. Non-goals
 
 - Any server, account, cloud save, sharing or collaboration.
-- Word-processor editing: reflowing paragraphs, editing text in its original embedded font,
-  tables, or moving existing text and images around the page.
+- Word-processor editing: reflowing paragraphs, tables, or moving existing text and images
+  around the page. (Editing one line in its original or an installed font is proposed in
+  ADR 0010.)
 - Claiming certified redaction, or keeping digital signatures valid after an edit.
 - Freehand drawing (no keyboard equivalent; ADR 0008). A typed or drawn signature inserted as
   an image (A5) is the exception, using the existing Sign component.

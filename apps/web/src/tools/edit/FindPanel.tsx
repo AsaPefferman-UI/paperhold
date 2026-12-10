@@ -9,6 +9,7 @@ import {
   findText,
   labelRuns,
   matchedRuns,
+  owners,
   removalSet,
   SEARCH_PAGES,
 } from '../../lib/existingText.ts';
@@ -24,7 +25,14 @@ export interface Match {
 type Status =
   | { kind: 'idle' }
   | { kind: 'running'; done: number; total: number }
-  | { kind: 'done'; query: string; matches: Match[]; truncated: boolean }
+  | {
+      kind: 'done';
+      query: string;
+      matches: Match[];
+      /** Pages (0-based) where words were found outside any text Paperhold can remove. */
+      outside: number[];
+      truncated: boolean;
+    }
   | { kind: 'error'; error: OpError };
 
 /** Why a match can't be removed now, or null when it can. */
@@ -75,16 +83,27 @@ export function FindPanel({
       const infos = await loadText(found.pages.map((p) => p.page));
       if (c.signal.aborted) return;
       const matches: Match[] = [];
+      const outside: number[] = [];
       for (const pm of found.pages) {
         const info = infos.get(pm.page);
-        if (!info) continue;
+        // A page whose text couldn't be read: the words are there, but nothing can be removed.
+        if (!info) {
+          outside.push(pm.page);
+          continue;
+        }
         const labels = new Map(labelRuns(info.runs, pm.seen).map((l) => [l.run.id, l.label]));
+        const own = owners(info.runs, pm.seen);
+        // Words pdf.js reads that are in no run core reported (text inside embedded graphics):
+        // they are in the file and can't be removed, so they must not go unmentioned.
+        if (pm.hits.some((i) => own[i]! < 0 || !labels.has(info.runs[own[i]!]!.id))) {
+          outside.push(pm.page);
+        }
         for (const run of matchedRuns(info.runs, pm)) {
           const label = labels.get(run.id);
           if (label) matches.push({ page: pm.page, info, run, label });
         }
       }
-      setStatus({ kind: 'done', query: q, matches, truncated: found.truncated });
+      setStatus({ kind: 'done', query: q, matches, outside, truncated: found.truncated });
     } catch (err) {
       const error = toOpError(err);
       if (!c.signal.aborted) {
@@ -94,6 +113,7 @@ export function FindPanel({
   };
 
   const matches = status.kind === 'done' ? status.matches : [];
+  const outside = status.kind === 'done' ? status.outside : [];
   const ok = matches.filter((m) => matchProblem(m, removed.get(m.page)) === null);
   const pages = new Set(matches.map((m) => m.page)).size;
 
@@ -134,11 +154,20 @@ export function FindPanel({
           : status.kind === 'error'
             ? `The search could not finish: ${status.error.message}`
             : status.kind === 'done'
-              ? matches.length === 0
+              ? matches.length === 0 && outside.length === 0
                 ? `“${status.query}” was not found in the text of this PDF.`
-                : `Found in ${matches.length} ${matches.length === 1 ? 'piece' : 'pieces'} of text on ${pages} ${pages === 1 ? 'page' : 'pages'}.`
+                : matches.length === 0
+                  ? `“${status.query}” is in this PDF, but not in text Paperhold can remove.`
+                  : `Found in ${matches.length} ${matches.length === 1 ? 'piece' : 'pieces'} of text on ${pages} ${pages === 1 ? 'page' : 'pages'}.`
               : ''}
       </p>
+      {outside.length > 0 && (
+        <p className="hint">
+          Found on {outside.length === 1 ? 'page' : 'pages'} {outside.map((p) => p + 1).join(', ')}{' '}
+          where it can’t be removed: inside embedded graphics, or on a page whose text couldn’t be
+          read. It stays in the saved file.
+        </p>
+      )}
       {status.kind === 'done' && status.truncated && (
         <p className="hint">Only the first {SEARCH_PAGES} pages were searched.</p>
       )}

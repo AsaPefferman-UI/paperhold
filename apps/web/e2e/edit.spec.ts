@@ -1276,6 +1276,15 @@ test('edit: a signature is made in a dialog and added as an image', async ({ pag
     .evaluate((img: HTMLImageElement) => img.naturalWidth / img.naturalHeight);
   expect(sig.width / sig.height / natural).toBeCloseTo(1, 1);
 
+  // Opened again, it starts blank, and the editor's shortcuts don't act behind it.
+  await add.getByRole('button', { name: 'Signature' }).click();
+  await expect(addIt).toBeDisabled();
+  await dialog.getByRole('radio', { name: 'Type' }).focus();
+  await page.keyboard.press('ControlOrMeta+z');
+  await page.keyboard.press('Escape');
+  await expect(dialog).toBeHidden();
+  await expect(items(page)).toHaveCount(1);
+
   await page.getByRole('button', { name: 'Save edited PDF' }).click();
   await expect(page.getByText(DONE)).toBeVisible();
   const bytes = await download(page, /Download simple-edited\.pdf/);

@@ -35,6 +35,9 @@ async function place(page: Page, name: string, at = { x: 0.5, y: 0.5 }) {
   const stage = page.locator('.edit-stage');
   const b = (await stage.boundingBox())!;
   await stage.click({ position: { x: b.width * at.x, y: b.height * at.y } });
+  // The new item takes focus on the next frame: wait for it, so a slow machine can't move focus
+  // away from a field the test is typing into.
+  await expect(stage.locator(':focus')).toHaveCount(1);
 }
 
 /** The page's box, scrolled into view first. */

@@ -6,6 +6,31 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Added
+
+- Edit PDF: Find in this PDF (with Existing text shown) searches the text of every page, lists
+  each piece of text holding the words by page (hidden text layers labelled, and why any can't
+  be removed), opens a match on its page, and removes every removable match in one step.
+- Edit PDF: pick several pieces of existing text (Shift-click, or drag a box over them), or a
+  whole line, then remove them all or replace them with one text box.
+- Edit PDF: when replacement text is wider than the text it replaces, the settings say so and
+  offer Shrink to fit.
+- Edit PDF: select several items (Shift-click, a box dragged on the page, or the new checkboxes
+  in "Items on this page") to move or delete them together; Duplicate (Ctrl+D), copy and paste
+  onto another page (Ctrl+C, Ctrl+V), and Repeat on pages (for example 2-5, 8).
+- Edit PDF: a moved item snaps to the middle of the page, other items and existing text, with a
+  guide line; hold Alt to place it freely.
+- Edit PDF: after a save, each page in "the same words can still be read elsewhere" goes back to
+  editing on that page with the text holding those words picked.
+
+### Changed
+
+- Edit PDF: the text already on a page is read only when Existing text is shown, and only for the
+  pages looked at, instead of the whole file when it is opened. On a 1,000-page file a page's
+  text shows in about 0.2 s.
+- Edit PDF: reading the saved file back after a removal shows progress, can be cancelled, and
+  reads each page once.
+
 ## [1.4.0] - 2026-12-09
 
 ### Added

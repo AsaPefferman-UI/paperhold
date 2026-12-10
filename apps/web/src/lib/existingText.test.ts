@@ -1,8 +1,14 @@
 import type { TextRun } from '@pdf-tools/core';
 import { describe, expect, it } from 'vitest';
 import {
+  copiesOf,
   isDuplicate,
   labelRuns,
+  matchedRuns,
+  matchItems,
+  phraseRuns,
+  lineOf,
+  readingOrder,
   overlapShare,
   remainingCopies,
   removalSet,
@@ -246,5 +252,111 @@ describe('removedWords and remainingCopies', () => {
       remainingCopies(before, [seen('Account 4711 VISIBLESECRET', 0.2, 0.11, 'new')], phrases),
     ).toBe(0);
     expect(remainingCopies(before, before, [])).toBe(0);
+  });
+});
+
+describe('lineOf', () => {
+  const pt = { width: 612, height: 792 };
+  // Boxes 0.02 of the page tall (about 16 pt), 0.1 wide (61 pt); 12 pt text.
+  const at = (id: number, x: number, y: number, over: Partial<TextRun> = {}) =>
+    run(id, x, y, over, 0.1, 0.02);
+  const ids = (rs: TextRun[]) => rs.map((r) => r.id);
+
+  it('joins runs on one baseline with small gaps, in reading order', () => {
+    const runs = [at(3, 0.32, 0.5), at(1, 0.1, 0.5), at(2, 0.21, 0.5), at(9, 0.1, 0.6)];
+    expect(ids(lineOf(runs, runs[2]!, pt))).toEqual([1, 2, 3]);
+    expect(ids(lineOf(runs, runs[3]!, pt))).toEqual([9]);
+  });
+
+  it('stops at a gap wider than two ems: a second column', () => {
+    const runs = [at(1, 0.1, 0.5), at(2, 0.21, 0.5), at(3, 0.6, 0.5)];
+    expect(ids(lineOf(runs, runs[0]!, pt))).toEqual([1, 2]);
+    expect(ids(lineOf(runs, runs[2]!, pt))).toEqual([3]);
+  });
+
+  it('leaves out a superscript and text at another angle', () => {
+    const runs = [
+      at(1, 0.1, 0.5),
+      at(2, 0.205, 0.49, { size: 7 }),
+      at(3, 0.21, 0.5, { angle: 90 }),
+      at(4, 0.21, 0.5),
+    ];
+    expect(ids(lineOf(runs, runs[0]!, pt))).toEqual([1, 4]);
+  });
+
+  it('follows a rotated baseline', () => {
+    // Text going up the page (90°): each run starts above the last, at the same x.
+    const up = (id: number, y: number) => ({
+      ...at(id, 0.5, y, { angle: 90 }),
+      quad: [
+        [0.5, y],
+        [0.5, y - 0.07],
+        [0.48, y - 0.07],
+        [0.48, y],
+      ] as [number, number][],
+    });
+    const runs = [up(1, 0.8), up(2, 0.72), up(3, 0.4), up(4, 0.64)];
+    expect(ids(lineOf(runs, runs[1]!, pt))).toEqual([1, 2, 4]);
+  });
+});
+
+describe('readingOrder', () => {
+  it('sorts by line, then left to right', () => {
+    const r = [run(1, 0.5, 0.2), run(2, 0.1, 0.205), run(3, 0.1, 0.4)];
+    expect(readingOrder(r).map((x) => x.id)).toEqual([2, 1, 3]);
+  });
+});
+
+describe('matchItems', () => {
+  const items = ['Account number: 1234567890', 'Name', 'Jane', 'Q.', 'Public', 'other'].map(
+    (str, i) => seen(str, 0.1, 0.1 * (i + 1)),
+  );
+
+  it('finds words inside an item, ignoring case and spacing', () => {
+    expect(matchItems(items, 'number:   1234567890')).toEqual([0]);
+    expect(matchItems(items, 'ACCOUNT')).toEqual([0]);
+  });
+
+  it('finds words split over consecutive items (one per word, as OCR layers are)', () => {
+    expect(matchItems(items, 'jane q. public')).toEqual([2, 3, 4]);
+  });
+
+  it('finds nothing for an empty or absent query', () => {
+    expect(matchItems(items, '  ')).toEqual([]);
+    expect(matchItems(items, 'nowhere')).toEqual([]);
+  });
+});
+
+describe('matchedRuns', () => {
+  it('returns each run holding a match once, in reading order', () => {
+    const runs = [run(1, 0.1, 0.3), run(2, 0.1, 0.1)];
+    const s = [seen('Jane', 0.15, 0.31), seen('Public', 0.2, 0.31), seen('Head', 0.15, 0.11)];
+    expect(matchedRuns(runs, { page: 0, seen: s, hits: [0, 1, 2] }).map((r) => r.id)).toEqual([
+      2, 1,
+    ]);
+    // An item outside every run matches no run.
+    expect(matchedRuns(runs, { page: 0, seen: [seen('x', 0.9, 0.9)], hits: [0] })).toEqual([]);
+  });
+});
+
+describe('copiesOf', () => {
+  it('names the phrases still readable in text that was there before', () => {
+    const before = [seen('Secret plan', 0.1, 0.1), seen('Other words', 0.1, 0.2)];
+    expect(copiesOf(before, before, [['secret', 'plan'], ['missing']])).toEqual([
+      ['secret', 'plan'],
+    ]);
+    // New text with the same words (a replacement) does not count.
+    expect(copiesOf(before, [seen('Secret plan', 0.5, 0.5, 'new')], [['secret', 'plan']])).toEqual(
+      [],
+    );
+  });
+});
+
+describe('phraseRuns', () => {
+  it('picks the runs holding every word of a phrase', () => {
+    const l = (id: number, label: string) => ({ run: run(id, 0, 0), label });
+    const labeled = [l(1, 'Secret plan here'), l(2, 'plan'), l(3, 'The SECRET, PLAN!')];
+    expect(phraseRuns(labeled, [['secret', 'plan']]).map((x) => x.run.id)).toEqual([1, 3]);
+    expect(phraseRuns(labeled, [[]])).toEqual([]);
   });
 });

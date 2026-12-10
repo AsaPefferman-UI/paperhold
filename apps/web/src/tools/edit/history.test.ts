@@ -81,4 +81,23 @@ describe('edit history', () => {
       3, 1, 2,
     ]);
   });
+
+  it('changes or removes several items as one undo step', () => {
+    let h = run(EMPTY_HISTORY, { type: 'add', items: [rect(1), rect(2), rect(3)] });
+    h = run(h, {
+      type: 'patchMany',
+      patches: [
+        { id: 1, patch: { x: 0.5 } },
+        { id: 3, patch: { x: 0.6 } },
+      ],
+      record: true,
+    });
+    expect(h.present.map((i) => (i.kind === 'cover' ? i.x : 0))).toEqual([0.5, 0.1, 0.6]);
+    h = run(h, { type: 'removeMany', ids: [1, 2] });
+    expect(h.present.map((i) => i.id)).toEqual([3]);
+    h = run(h, { type: 'undo' });
+    expect(h.present.map((i) => i.id)).toEqual([1, 2, 3]);
+    h = run(h, { type: 'undo' });
+    expect(h.present.map((i) => (i.kind === 'cover' ? i.x : 0))).toEqual([0.1, 0.1, 0.1]);
+  });
 });

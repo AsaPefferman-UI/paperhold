@@ -1,6 +1,9 @@
 # Edit PDF: next evolution (plan)
 
-- Status: the v1.4 items (A0–A3 and C3) are built; the rest is still a proposal.
+- Status: v1.4 (A0–A3, C3) shipped. v1.5 built: B1, B2, B3, C1 (stateless, per page), A4; B4 not
+  done (needs LibreOffice, XeTeX and design-tool samples). Owner decisions, 2026-12-09: no B5
+  fonts for now (question 3), no stored edits, so C2 is dropped (question 5), workers stay
+  stateless (question 6), and a Redact tool is wanted (question 4).
 - Written against v1.3.1 (`a0dfd42`), 2026-12-08.
 - Scope: function and user experience of `/edit`. Not a rewrite of the removal engine.
 

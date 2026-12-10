@@ -28,7 +28,10 @@ const items = (page: Page) => page.locator('.edit-item');
 
 /** Choose a tool, then click the page where it goes (fractions of the page). */
 async function place(page: Page, name: string, at = { x: 0.5, y: 0.5 }) {
-  await page.getByRole('button', { name, exact: true }).click();
+  await page
+    .getByRole('group', { name: 'Add to this page' })
+    .getByRole('button', { name, exact: true })
+    .click();
   const stage = page.locator('.edit-stage');
   const b = (await stage.boundingBox())!;
   await stage.click({ position: { x: b.width * at.x, y: b.height * at.y } });
@@ -39,7 +42,11 @@ async function stageBox(page: Page) {
   const stage = page.locator('.edit-stage');
   // Line its top up under the sticky bar (scroll-padding-top), so a raw mouse
   // press near the top lands on the page, not on the bar covering it.
-  await stage.evaluate((el) => el.scrollIntoView({ block: 'start' }));
+  // After any pending focus (a new item is focused on the next frame, which scrolls too).
+  await stage.evaluate(async (el) => {
+    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    el.scrollIntoView({ block: 'start' });
+  });
   return (await stage.boundingBox())!;
 }
 
@@ -523,6 +530,11 @@ test('edit: warns when the removed words can still be read elsewhere', async ({ 
   await expect(page.getByRole('alert')).toContainText(
     'The same words can still be read elsewhere in the saved file: page 1, page 2.',
   );
+  // A page in the notice goes back to editing there, with the copy picked.
+  await page.getByRole('alert').getByRole('button', { name: 'page 2' }).click();
+  await expect(page.getByLabel('Page', { exact: true })).toHaveValue('2');
+  await expect(page.locator('#edit-properties h3')).toHaveText('Existing text “VISIBLESECRET”');
+  await expect(page.getByRole('button', { name: 'Save edited PDF' })).toBeVisible();
 });
 
 test('edit: says when removed text may stay on a page sharing the content', async ({ page }) => {
@@ -860,4 +872,344 @@ test('edit: Keep editing puts focus on the page and does not ask before leaving'
   await page.locator('header a.wordmark').click();
   expect(new URL(page.url()).pathname).toBe('/');
   expect(dialogs).toEqual([]);
+});
+
+// ---------- Existing text at scale (v1.5) ----------
+
+/** One line drawn as three pieces, a second column, and a line below. */
+const LINE_PIECES =
+  'BT /F1 12 Tf 72 700 Td (Account) Tj ET\n' +
+  'BT /F1 12 Tf 136 700 Td (number:) Tj ET\n' +
+  'BT /F1 12 Tf 198 700 Td (12345) Tj ET\n' +
+  'BT /F1 12 Tf 400 700 Td (Column two) Tj ET\n' +
+  'BT /F1 12 Tf 72 650 Td (Next line) Tj ET';
+
+test('edit: Whole line picks the pieces of a line, and Remove all takes them out', async ({
+  page,
+}) => {
+  await openRaw(page, 'line.pdf', await rawPdf([LINE_PIECES]));
+  await textList(page).getByRole('button', { name: 'Account' }).click();
+  await page.locator('#edit-properties').getByRole('button', { name: 'Whole line' }).click();
+  await expect(page.locator('#edit-properties h3')).toHaveText('3 pieces of existing text');
+  await expect(page.locator('.edit-run[data-selected]')).toHaveCount(3);
+  await page.locator('#edit-properties').getByRole('button', { name: 'Remove all' }).click();
+  await expect(page.locator('.edit-removed')).toHaveCount(3);
+  await expect(
+    page.getByRole('button', { name: 'Removed text “Account number: 12345”' }),
+  ).toBeVisible();
+
+  await page.getByRole('button', { name: 'Save edited PDF' }).click();
+  await expect(page.getByText(DONE)).toBeVisible();
+  await expect(page.getByText('3 pieces of text were removed.')).toBeVisible();
+  const text = await pageText(await download(page, /Download line-edited\.pdf/), 1);
+  expect(text).not.toMatch(/Account|number:|12345/);
+  expect(text).toContain('Column two');
+  expect(text).toContain('Next line');
+});
+
+test('edit: a box dragged over existing text picks it; Shift-click adds more', async ({ page }) => {
+  await openRaw(page, 'line.pdf', await rawPdf([LINE_PIECES]));
+  const b = await stageBox(page);
+  // Around the first line's three pieces, not the second column (x 400 pt) or the next line.
+  await page.mouse.move(b.x + b.width * 0.1, b.y + b.height * 0.09);
+  await page.mouse.down();
+  await page.mouse.move(b.x + b.width * 0.4, b.y + b.height * 0.13, { steps: 5 });
+  await expect(page.locator('.edit-ghost')).toBeVisible();
+  await page.mouse.up();
+  await expect(page.locator('#edit-properties h3')).toHaveText('3 pieces of existing text');
+  await textList(page)
+    .getByRole('button', { name: 'Next line' })
+    .click({ modifiers: ['Shift'] });
+  await expect(page.locator('#edit-properties h3')).toHaveText('4 pieces of existing text');
+  await page.locator('#edit-properties').getByRole('button', { name: 'Clear' }).click();
+  await expect(page.locator('.edit-run[data-selected]')).toHaveCount(0);
+});
+
+test('edit: several pieces replaced with one text box, joined in reading order', async ({
+  page,
+}) => {
+  await openRaw(page, 'line.pdf', await rawPdf([LINE_PIECES]));
+  // Picked out of order; the replacement still reads left to right.
+  await textList(page).getByRole('button', { name: '12345' }).click();
+  await textList(page)
+    .getByRole('button', { name: 'Account' })
+    .click({ modifiers: ['Shift'] });
+  await textList(page)
+    .getByRole('button', { name: 'number:' })
+    .click({ modifiers: ['Shift'] });
+  await page
+    .locator('#edit-properties')
+    .getByRole('button', { name: 'Replace with one text box' })
+    .click();
+  const box = page.locator('#edit-text');
+  await expect(box).toHaveValue('Account number: 12345');
+  await expect(page.locator('.edit-removed')).toHaveCount(3);
+  await box.fill(TYPED);
+  await page.getByRole('button', { name: 'Save edited PDF' }).click();
+  await expect(page.getByText(DONE)).toBeVisible();
+  const text = await pageText(await download(page, /Download line-edited\.pdf/), 1);
+  expect(text).toContain(TYPED);
+  expect(text).not.toMatch(/Account|12345/);
+});
+
+test('edit: says when replacement text is wider than what it replaces, and shrinks it', async ({
+  page,
+}) => {
+  await openRaw(page, 'short.pdf', await rawPdf(['BT /F1 20 Tf 72 700 Td (Hi) Tj ET']));
+  await textList(page).getByRole('button', { name: 'Hi' }).click();
+  await page.locator('#edit-properties').getByRole('button', { name: 'Replace' }).click();
+  const warning = page.getByText('This is wider than the text it replaces');
+  await expect(warning).toHaveCount(0);
+  await page.locator('#edit-text').fill('Hi there');
+  await expect(warning).toBeVisible();
+  const shrink = page.getByRole('button', { name: /Shrink to fit/ });
+  await shrink.click();
+  const size = Number(await page.getByLabel('Size (pt)').inputValue());
+  expect(size).toBeLessThan(20);
+  expect(size).toBeGreaterThanOrEqual(4);
+  // "Hi there" at that size fits where "Hi" was, or is at the smallest size.
+  await expect(shrink).toHaveCount(0);
+});
+
+test('edit: Find lists every copy, hidden ones included, and removes them all', async ({
+  page,
+}) => {
+  const bytes = await rawPdf([
+    'BT /F1 18 Tf 72 700 Td (Card 4111 2222) Tj ET\nBT 3 Tr /F1 18 Tf 72 690 Td (Card 4111 2222) Tj ET',
+    'BT /F1 12 Tf 72 300 Td (Card 4111 2222) Tj ET\nBT /F1 12 Tf 72 200 Td (Keep me) Tj ET',
+    'BT /F1 12 Tf 72 500 Td (Nothing here) Tj ET',
+  ]);
+  await openRaw(page, 'find.pdf', bytes, 3);
+  const find = page.getByRole('search');
+  await find.getByLabel('Words to find').fill('card 4111   2222');
+  await find.getByRole('button', { name: 'Find' }).click();
+  await expect(page.getByText('Found in 3 pieces of text on 2 pages.')).toBeVisible();
+  const results = page.getByRole('list', { name: 'Find in this PDF' });
+  await expect(results.getByRole('button')).toHaveText([
+    '“Card 4111 2222”, page 1',
+    '“Card 4111 2222”, page 1, hidden text layer',
+    '“Card 4111 2222”, page 2',
+  ]);
+  // A result opens its page with the text picked.
+  await results.getByRole('button', { name: /page 2/ }).click();
+  await expect(page.getByLabel('Page', { exact: true })).toHaveValue('2');
+  await expect(page.locator('#edit-properties h3')).toHaveText('Existing text “Card 4111 2222”');
+
+  await page.getByRole('button', { name: 'Remove all 3' }).click();
+  await expect(page.getByRole('button', { name: 'Nothing left to remove' })).toBeDisabled();
+  await expect(results.getByText('Removing')).toHaveCount(3);
+  await page.getByRole('button', { name: 'Save edited PDF' }).click();
+  await expect(page.getByText(DONE)).toBeVisible();
+  await expect(page.getByText('3 pieces of text were removed.')).toBeVisible();
+  await expect(page.getByText('The same words can still be read elsewhere')).toHaveCount(0);
+  const out = await download(page, /Download find-edited\.pdf/);
+  expect(await pageText(out, 1)).not.toContain('4111');
+  expect(await pageText(out, 2)).not.toContain('4111');
+  expect(await pageText(out, 2)).toContain('Keep me');
+});
+
+test('edit: Find says what it can’t remove, and when nothing matches', async ({ page }) => {
+  // Text used as a clipping shape (7 Tr) can't be removed.
+  const bytes = await rawPdf([
+    'BT /F1 12 Tf 72 700 Td (Locked words) Tj ET',
+    'BT 7 Tr /F1 12 Tf 72 500 Td (Locked words) Tj ET',
+  ]);
+  await openRaw(page, 'locked.pdf', bytes, 2);
+  const find = page.getByRole('search');
+  await find.getByLabel('Words to find').fill('nowhere at all');
+  await find.getByRole('button', { name: 'Find' }).click();
+  await expect(
+    page.getByText('“nowhere at all” was not found in the text of this PDF.'),
+  ).toBeVisible();
+  await find.getByLabel('Words to find').fill('locked words');
+  await find.getByRole('button', { name: 'Find' }).click();
+  await expect(page.getByText('Found in 2 pieces of text on 2 pages.')).toBeVisible();
+  const results = page.getByRole('list', { name: 'Find in this PDF' });
+  await expect(results.getByText('Can’t remove')).toHaveCount(1);
+  await expect(page.getByRole('button', { name: 'Remove all 1' })).toBeVisible();
+});
+
+test('edit: Find says when the words are only inside embedded graphics', async ({ page }) => {
+  // Text inside a form XObject is in the file, but Paperhold can't remove it.
+  const bytes = await rawPdf(['BT /F1 12 Tf 72 700 Td (Plain words) Tj ET /X1 Do']);
+  await openRaw(page, 'graphic.pdf', bytes);
+  const find = page.getByRole('search');
+  await find.getByLabel('Words to find').fill('inside a graphic');
+  await find.getByRole('button', { name: 'Find' }).click();
+  await expect(
+    page.getByText('“inside a graphic” is in this PDF, but not in text Paperhold can remove.'),
+  ).toBeVisible();
+  await expect(page.getByText(/Found on page 1 where it can’t be removed/)).toBeVisible();
+  await expect(page.getByText(/was not found/)).toHaveCount(0);
+});
+
+test('no axe violations on edit with Find results shown', async ({ page, browserName }) => {
+  test.skip(browserName === 'firefox', 'axe is skipped in Firefox, see a11y.spec.ts');
+  await openRaw(page, 'line.pdf', await rawPdf([LINE_PIECES]));
+  await page.getByRole('search').getByLabel('Words to find').fill('number');
+  await page.getByRole('search').getByRole('button', { name: 'Find' }).click();
+  await expect(page.getByText('Found in 1 piece of text on 1 page.')).toBeVisible();
+  await textList(page).getByRole('button', { name: 'Account' }).click();
+  await page.locator('#edit-properties').getByRole('button', { name: 'Whole line' }).click();
+  const results = await new AxeBuilder({ page })
+    .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
+    .options({ resultTypes: ['violations'] })
+    .analyze();
+  expect(results.violations).toEqual([]);
+});
+
+// ---------- Several items at once (v1.5) ----------
+
+const coverOf = (page: Page, i: number) => items(page).nth(i);
+const fieldNum = async (page: Page, label: string) =>
+  Number(await page.getByLabel(label, { exact: true }).inputValue());
+
+test('edit: Shift-click selects two items; dragging one moves both, as one undo step', async ({
+  page,
+}) => {
+  await page.goto('/edit');
+  await page.getByLabel(PICK).setInputFiles(fixture('simple.pdf'));
+  await expect(page.getByRole('img', { name: 'Page 1 of 3' })).toBeVisible();
+  await place(page, 'Cover', { x: 0.3, y: 0.3 });
+  await place(page, 'Cover', { x: 0.6, y: 0.7 });
+  await coverOf(page, 0).click({ modifiers: ['Shift'] });
+  await expect(page.locator('#edit-properties h3')).toHaveText('2 items selected');
+  const before = await Promise.all(
+    [0, 1].map(async (i) => (await coverOf(page, i).boundingBox())!),
+  );
+  const b = await stageBox(page);
+  const a = (await coverOf(page, 0).boundingBox())!;
+  await page.mouse.move(a.x + a.width / 2, a.y + a.height / 2);
+  await page.mouse.down();
+  // Alt: no snapping, so both move exactly by the drag.
+  await page.keyboard.down('Alt');
+  await page.mouse.move(a.x + a.width / 2 + b.width * 0.05, a.y + a.height / 2, { steps: 5 });
+  await page.mouse.up();
+  await page.keyboard.up('Alt');
+  const after = await Promise.all([0, 1].map(async (i) => (await coverOf(page, i).boundingBox())!));
+  for (const i of [0, 1]) expect(after[i]!.x - before[i]!.x).toBeCloseTo(b.width * 0.05, 0);
+
+  await page.locator('.edit-stage').focus();
+  await page.keyboard.press('Control+z');
+  const undone = await Promise.all(
+    [0, 1].map(async (i) => (await coverOf(page, i).boundingBox())!),
+  );
+  for (const i of [0, 1]) expect(undone[i]!.x).toBeCloseTo(before[i]!.x, 0);
+});
+
+test('edit: ticked items move with the arrow keys and delete together', async ({ page }) => {
+  await page.goto('/edit');
+  await page.getByLabel(PICK).setInputFiles(fixture('simple.pdf'));
+  await expect(page.getByRole('img', { name: 'Page 1 of 3' })).toBeVisible();
+  await place(page, 'Rectangle', { x: 0.3, y: 0.3 });
+  await place(page, 'Ellipse', { x: 0.6, y: 0.7 });
+  await page.getByRole('checkbox', { name: 'Select Rectangle' }).check();
+  await page.getByRole('checkbox', { name: 'Select Ellipse' }).check();
+  await expect(page.locator('#edit-properties h3')).toHaveText('2 items selected');
+  const x0 = (await coverOf(page, 0).boundingBox())!.x;
+  const x1 = (await coverOf(page, 1).boundingBox())!.x;
+  await coverOf(page, 1).focus();
+  await expect(page.locator('#edit-properties h3')).toHaveText('2 items selected');
+  await page.keyboard.press('Shift+ArrowRight');
+  expect((await coverOf(page, 0).boundingBox())!.x).toBeGreaterThan(x0 + 5);
+  expect((await coverOf(page, 1).boundingBox())!.x).toBeGreaterThan(x1 + 5);
+  await page.keyboard.press('Delete');
+  await expect(items(page)).toHaveCount(0);
+  await page.locator('.edit-stage').focus();
+  await page.keyboard.press('Control+z');
+  await expect(items(page)).toHaveCount(2);
+});
+
+test('edit: a box dragged on the page selects the items inside it', async ({ page }) => {
+  await page.goto('/edit');
+  await page.getByLabel(PICK).setInputFiles(fixture('simple.pdf'));
+  await expect(page.getByRole('img', { name: 'Page 1 of 3' })).toBeVisible();
+  await place(page, 'Highlight', { x: 0.3, y: 0.3 });
+  await place(page, 'Highlight', { x: 0.3, y: 0.4 });
+  await place(page, 'Highlight', { x: 0.7, y: 0.85 });
+  const b = await stageBox(page);
+  await page.mouse.move(b.x + b.width * 0.02, b.y + b.height * 0.2);
+  await page.mouse.down();
+  await page.mouse.move(b.x + b.width * 0.6, b.y + b.height * 0.5, { steps: 5 });
+  await expect(page.locator('.edit-ghost')).toBeVisible();
+  await page.mouse.up();
+  await expect(page.locator('#edit-properties h3')).toHaveText('2 items selected');
+  await expect(page.getByRole('checkbox', { checked: true })).toHaveCount(2);
+});
+
+test('edit: duplicate, copy and paste onto another page, and repeat on pages', async ({ page }) => {
+  await page.goto('/edit');
+  await page.getByLabel(PICK).setInputFiles(fixture('simple.pdf'));
+  await expect(page.getByRole('img', { name: 'Page 1 of 3' })).toBeVisible();
+  await place(page, 'Rectangle', { x: 0.3, y: 0.3 });
+  await coverOf(page, 0).focus();
+  await page.keyboard.press('Control+d');
+  await expect(items(page)).toHaveCount(2);
+  // The copy is selected, a little lower and to the right.
+  expect(await fieldNum(page, 'From left (%)')).toBeCloseTo(17, 0);
+
+  await page.keyboard.press('Control+c');
+  await page.getByRole('button', { name: 'Next page' }).click();
+  await page.locator('.edit-stage').focus();
+  await page.keyboard.press('Control+v');
+  await expect(items(page)).toHaveCount(1);
+  // Pasted on another page: in the same place.
+  expect(await fieldNum(page, 'From left (%)')).toBeCloseTo(17, 0);
+  await expect(page.getByText('2 items on other pages.')).toBeVisible();
+});
+
+test('edit: Repeat on pages copies text to each page in the same place', async ({ page }) => {
+  await page.goto('/edit');
+  await page.getByLabel(PICK).setInputFiles(fixture('simple.pdf'));
+  await expect(page.getByRole('img', { name: 'Page 1 of 3' })).toBeVisible();
+  await page.getByRole('button', { name: 'Text', exact: true }).focus();
+  await page.keyboard.press('Enter');
+  await page.locator('#edit-text').fill(TYPED);
+  const repeat = page.getByLabel('Repeat on pages');
+  await repeat.fill('9');
+  await page.getByRole('button', { name: 'Repeat', exact: true }).click();
+  await expect(page.getByText('"9" goes past the last page.')).toBeVisible();
+  await repeat.fill('1-3');
+  await page.getByRole('button', { name: 'Repeat', exact: true }).click();
+  await expect(page.getByText('2 items on other pages.')).toBeVisible();
+  await page.getByRole('button', { name: 'Save edited PDF' }).click();
+  await expect(page.getByText(DONE)).toBeVisible();
+  const bytes = await download(page, /Download simple-edited\.pdf/);
+  for (const n of [1, 2, 3]) expect(await pageText(bytes, n)).toContain(TYPED);
+});
+
+test('edit: a moved item snaps to the middle of the page and shows a guide', async ({ page }) => {
+  await page.goto('/edit');
+  await page.getByLabel(PICK).setInputFiles(fixture('simple.pdf'));
+  await expect(page.getByRole('img', { name: 'Page 1 of 3' })).toBeVisible();
+  // 30% wide, its middle at 40%.
+  await place(page, 'Rectangle', { x: 0.4, y: 0.6 });
+  const b = await stageBox(page);
+  const a = (await coverOf(page, 0).boundingBox())!;
+  await page.mouse.move(a.x + a.width / 2, a.y + a.height / 2);
+  await page.mouse.down();
+  // Its middle to 49.6%: within the snap distance of the page's middle.
+  await page.mouse.move(a.x + a.width / 2 + b.width * 0.096, a.y + a.height / 2, { steps: 6 });
+  await expect(page.locator('.edit-guide-x')).toBeVisible();
+  await page.mouse.up();
+  await expect(page.locator('.edit-guide-x')).toHaveCount(0);
+  expect(await fieldNum(page, 'From left (%)')).toBeCloseTo(35, 1);
+});
+
+test('no axe violations on edit with several items selected', async ({ page, browserName }) => {
+  test.skip(browserName === 'firefox', 'axe is skipped in Firefox, see a11y.spec.ts');
+  await page.goto('/edit');
+  await page.getByLabel(PICK).setInputFiles(fixture('simple.pdf'));
+  await expect(page.getByRole('img', { name: 'Page 1 of 3' })).toBeVisible();
+  await place(page, 'Rectangle', { x: 0.3, y: 0.3 });
+  await place(page, 'Ellipse', { x: 0.6, y: 0.7 });
+  await page.getByRole('checkbox', { name: 'Select Rectangle' }).check();
+  await page.getByRole('checkbox', { name: 'Select Ellipse' }).check();
+  await page.getByLabel('Repeat on pages').fill('x');
+  await page.getByRole('button', { name: 'Repeat', exact: true }).click();
+  const results = await new AxeBuilder({ page })
+    .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
+    .options({ resultTypes: ['violations'] })
+    .analyze();
+  expect(results.violations).toEqual([]);
 });

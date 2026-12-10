@@ -484,4 +484,77 @@
     max-height: 24rem;
     overflow-y: auto;
   }
+
+  /* A button that reads as a link inside a sentence (a page in the "copies remain" notice). */
+  .edit-link {
+    display: inline;
+    min-height: 24px;
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--primary);
+    font: inherit;
+    text-decoration: underline;
+    text-underline-offset: 0.2em;
+    cursor: pointer;
+
+    &:hover {
+      color: var(--primary-hover);
+    }
+  }
+
+  .edit-find-form {
+    align-items: end;
+  }
+
+  .edit-find-list {
+    max-height: 18rem;
+    overflow-y: auto;
+
+    li {
+      display: flex;
+      gap: var(--space-2);
+      align-items: baseline;
+      justify-content: space-between;
+    }
+  }
+
+  .edit-fit .button {
+    margin-top: var(--space-1);
+  }
+
+  /* Where a moved item snapped. */
+  .edit-guide {
+    position: absolute;
+    background: var(--focus);
+    pointer-events: none;
+
+    @media (forced-colors: active) {
+      forced-color-adjust: none;
+      background: Highlight;
+    }
+  }
+
+  .edit-guide-x {
+    top: 0;
+    bottom: 0;
+    width: 1px;
+  }
+
+  .edit-guide-y {
+    left: 0;
+    right: 0;
+    height: 1px;
+  }
+
+  .edit-item-check {
+    width: 24px;
+    height: 24px;
+    margin: 0;
+    flex: none;
+  }
+
+  .edit-repeat {
+    align-items: end;
+  }
 }

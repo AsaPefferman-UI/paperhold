@@ -24,6 +24,12 @@ All notable changes to this project are documented here. The format is based on
   fonts can show it, otherwise as 2026-12-09), and Signature, which draws, types or uploads a
   signature (or uses the one saved in Sign) and adds it as a picture. It is not a certified
   digital signature.
+- Edit PDF: Redact area. Draw a box: when only removable text is under it, that text is taken
+  out of the file (whole pieces) and the area painted black; when anything else is (a picture,
+  a drawing, embedded graphics, a form field or comment), the page can be turned into a picture
+  of itself with the box burned in. Core checks the picture is black under every box, and the
+  saved file is checked for anything left of the old page. Not certified redaction; reaches only
+  the page it is on.
 - Edit PDF: after a save, each page in "the same words can still be read elsewhere" goes back to
   editing on that page with the text holding those words picked.
 

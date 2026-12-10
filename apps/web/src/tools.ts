@@ -59,7 +59,8 @@ export const TOOLS: readonly ToolMeta[] = [
     notes: [
       'Removing text takes it out of the page itself. The saved file is read back to check it is gone, and the other pages are searched for copies of the same words.',
       'It does not reach words in pictures (such as scans), embedded graphics, form fields, comments, bookmarks, attachments, the document properties or hidden application data, and the fonts may still hold the letter shapes they used.',
-      'A cover box only hides what is under it: covered text can still be selected, copied or found by search. Neither removal nor a cover is certified redaction.',
+      'A cover box only hides what is under it: covered text can still be selected, copied or found by search.',
+      'Redact area takes out what is under a box: removable text directly, anything else by turning the page into a picture of itself with the box burned in (that page then has no selectable text, links, comments or form fields, and the document loses its accessibility tags). It reaches only that page, and neither removal, redaction nor a cover is certified redaction.',
       'New text uses the standard PDF fonts (Helvetica, Times, Courier): Latin letters, digits and common punctuation only.',
       'Any edit makes an existing digital signature invalid.',
     ],

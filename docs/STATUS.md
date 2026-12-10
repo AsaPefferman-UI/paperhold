@@ -93,6 +93,8 @@ run in CI.
   those tools to make samples, and a 200 MB image-heavy timing.
 - Edit PDF (release 5, 1.6): tick, cross, today's date and a signature picture, for forms
   without fields.
+- Edit PDF (release 6, Redact area, ADR 0009): built, needs an independent review before it is
+  released under that name.
 
 ## Open questions for the owner
 

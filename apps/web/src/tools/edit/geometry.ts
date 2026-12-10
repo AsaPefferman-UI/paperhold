@@ -16,6 +16,7 @@ export const DEFAULT_SIZE: Partial<Record<Kind, { width: number; height: number 
   cover: { width: 0.4, height: 0.1 },
   tick: { width: 0.04, height: 0.03 },
   cross: { width: 0.04, height: 0.03 },
+  redact: { width: 0.3, height: 0.03 },
 };
 /** Length of a new line placed with a click. */
 const LINE_LENGTH = 0.4;

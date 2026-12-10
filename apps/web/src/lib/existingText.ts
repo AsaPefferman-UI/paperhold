@@ -48,6 +48,58 @@ export async function seenText(doc: PDFDocumentProxy, pageNumber: number): Promi
   return out;
 }
 
+/**
+ * pdf.js's text items of one page (1-based) whose boxes reach into any of `boxes` (visual
+ * fractions, top-down): the redaction check's second reader. It uses pdf.js's own geometry, so
+ * text core placed wrongly (fonts, matrices, page boxes it reads differently) is still caught.
+ * An item's box runs from a quarter of its height below the baseline to its full height above.
+ */
+export async function textUnder(
+  doc: PDFDocumentProxy,
+  pageNumber: number,
+  boxes: FractionBox[],
+): Promise<string[]> {
+  const page = await doc.getPage(pageNumber);
+  const viewport = page.getViewport({ scale: 1 });
+  const content = await page.getTextContent();
+  const out: string[] = [];
+  // A box edge may touch text just outside it (about half a point on a letter page).
+  const inset = 0.0008;
+  for (const it of content.items) {
+    if (!('str' in it) || it.str.trim() === '') continue;
+    const [a, b, , , e, f] = it.transform as number[];
+    // An item pdf.js can't place could be anywhere.
+    if (![a, b, e, f, it.width, it.height].every((v) => Number.isFinite(v))) {
+      out.push(it.str);
+      continue;
+    }
+    const len = Math.hypot(a!, b!) || 1;
+    const [dx, dy] = [a! / len, b! / len];
+    const h = it.height || len;
+    const corners = [
+      [0, -0.25 * h],
+      [it.width, -0.25 * h],
+      [it.width, h],
+      [0, h],
+    ].map(([along, up]) =>
+      viewport.convertToViewportPoint(e! + dx * along! - dy * up!, f! + dy * along! + dx * up!),
+    ) as [number, number][];
+    const xs = corners.map((c) => c[0] / viewport.width);
+    const ys = corners.map((c) => c[1] / viewport.height);
+    const [x1, x2, y1, y2] = [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)];
+    const hit = boxes.some(
+      (r) =>
+        x1 < r.x + r.width - inset &&
+        x2 > r.x + inset &&
+        y1 < r.y + r.height - inset &&
+        y2 > r.y + inset,
+    );
+    if (hit) out.push(it.str);
+  }
+  page.cleanup();
+  return out;
+}
+
 /** Slack around a run's box when matching pdf.js items, as a page fraction. */
 const TOLERANCE = 0.004;
 

@@ -205,6 +205,16 @@
     background: var(--fill);
   }
 
+  /* A redaction box: black, as it will be saved. */
+  .edit-redact {
+    background: #000000;
+
+    @media (forced-colors: active) {
+      background: CanvasText;
+      forced-color-adjust: none;
+    }
+  }
+
   .edit-tick svg,
   .edit-cross svg {
     display: block;
@@ -594,4 +604,8 @@
   & > * + * {
     margin-block-start: var(--space-4);
   }
+}
+
+.edit-redact-settings {
+  margin-block-start: var(--space-4);
 }

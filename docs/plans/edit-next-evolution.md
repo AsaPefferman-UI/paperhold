@@ -1,7 +1,7 @@
 # Edit PDF: next evolution (plan)
 
 - Status: v1.4 (A0–A3, C3) shipped. v1.5 built: B1, B2, B3, C1 (stateless, per page), A4; B4 not
-  done (needs LibreOffice, XeTeX and design-tool samples). v1.6 built: A5. Owner decisions, 2026-12-09: no B5
+  done (needs LibreOffice, XeTeX and design-tool samples). v1.6 built: A5. D1 built (ADR 0009), waiting for its independent review. Owner decisions, 2026-12-09: no B5
   fonts for now (question 3), no stored edits, so C2 is dropped (question 5), workers stay
   stateless (question 6), and a Redact tool is wanted (question 4).
 - Written against v1.3.1 (`a0dfd42`), 2026-12-08.

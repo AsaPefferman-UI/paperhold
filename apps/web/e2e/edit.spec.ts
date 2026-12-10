@@ -193,6 +193,8 @@ test('edit: asks before leaving with unsaved edits', async ({ page }) => {
 test('edit: warns when a cover overlaps a link or comment', async ({ page }) => {
   await page.goto('/edit');
   await page.getByLabel(PICK).setInputFiles(fixture('annotations.pdf'));
+  // The page's links and comments are read with its picture: wait for it on a slow machine.
+  await expect(page.getByRole('img', { name: /^Page 1 of / })).toBeVisible();
   await place(page, 'Cover');
   const warning = page.getByText('This cover overlaps a form field, comment or link');
   await expect(warning).toHaveCount(0);
@@ -334,8 +336,11 @@ test('edit: no prompt with nothing to lose', async ({ page }) => {
 test('edit: closing the tab with unsaved edits asks first', async ({ page }) => {
   await page.goto('/edit');
   await page.getByLabel(PICK).setInputFiles(fixture('simple.pdf'));
+  await expect(page.getByRole('img', { name: 'Page 1 of 3' })).toBeVisible();
   await place(page, 'Rectangle');
   await expect(items(page)).toHaveCount(1);
+  // The unsaved-edits guard is set up after the edit shows; give it a frame on a slow machine.
+  await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => setTimeout(r, 0))));
   const dialog = page.waitForEvent('dialog');
   await page.close({ runBeforeUnload: true });
   const d = await dialog;
@@ -1303,6 +1308,8 @@ async function drawRedaction(page: Page, a: { x: number; y: number }, b: { x: nu
   await page.mouse.down();
   await page.mouse.move(s.x + s.width * b.x, s.y + s.height * b.y, { steps: 5 });
   await page.mouse.up();
+  // Wait for the box to be added (and take focus) before anything else is done.
+  await expect(page.locator('.edit-item').last()).toBeFocused();
 }
 
 const SECRET_LINE =
@@ -1336,9 +1343,11 @@ test('edit: text added on a redacted page is saved and the check still passes', 
     .setInputFiles({ name: 'r.pdf', mimeType: 'application/pdf', buffer: bytes });
   await expect(page.getByRole('img', { name: 'Page 1 of 1' })).toBeVisible();
   await drawRedaction(page, { x: 0.1, y: 0.085 }, { x: 0.32, y: 0.13 });
-  await page.getByRole('button', { name: 'Text', exact: true }).focus();
-  await page.keyboard.press('Enter');
-  await page.locator('#edit-text').fill('REDACTED');
+  await place(page, 'Text', { x: 0.5, y: 0.75 });
+  await page.keyboard.press('Escape');
+  const box = page.locator('#edit-text');
+  await expect(box).toHaveValue('Your text');
+  await box.fill('REDACTED');
   await page.getByRole('button', { name: 'Save edited PDF' }).click();
   // Saving makes a second copy for the check and renders it: give it longer on a busy machine.
   await expect(page.getByText(DONE)).toBeVisible({ timeout: 20_000 });

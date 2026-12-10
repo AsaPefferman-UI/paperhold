@@ -319,7 +319,11 @@ export function readFont(ctx: PDFContext, dict: PDFDict): FontInfo {
     }
     width = (code) => widths.get(code) ?? dw;
   } else {
-    if (subtype === 'Type3') refuse = 'type3-font';
+    // Type 3 glyphs are drawn by procedures that may paint anywhere: their extent is unknown.
+    if (subtype === 'Type3') {
+      refuse = 'type3-font';
+      guessed = true;
+    }
     const first = num(ctx, get(dict, 'FirstChar')) ?? 0;
     const arr = lookup(ctx, get(dict, 'Widths'));
     const descriptor = dictOf(ctx, get(dict, 'FontDescriptor'));
@@ -580,20 +584,24 @@ export function pageResources(page: PDFPage): Resources {
     },
     extGState(name) {
       const raw = get(states, name);
-      if (raw === undefined) return { font: false, blends: false };
+      // A name the page's resources don't have: other readers may find it elsewhere.
+      if (raw === undefined) return 'unreadable';
       const d = dictOf(ctx, raw);
       if (!d) return 'unreadable';
       const bm = lookup(ctx, get(d, 'BM'));
       const bmName =
         bm instanceof PDFName ? bm.decodeText() : bm instanceof PDFArray ? '' : 'Normal';
       const smask = lookup(ctx, get(d, 'SMask'));
-      const tr = lookup(ctx, get(d, 'TR')) ?? lookup(ctx, get(d, 'TR2'));
+      const identity = (v: PDFObject | undefined) =>
+        v === undefined || (v instanceof PDFName && v.decodeText() === 'Identity');
+      // pdf.js takes /TR2 over /TR: either one set to something else may change colours.
+      const tr = [lookup(ctx, get(d, 'TR')), lookup(ctx, get(d, 'TR2'))].find((v) => !identity(v));
       return {
         font: d.has(PDFName.of('Font')),
         blends:
           (bmName !== 'Normal' && bmName !== 'Compatible') ||
           (smask !== undefined && !(smask instanceof PDFName && smask.decodeText() === 'None')) ||
-          (tr !== undefined && !(tr instanceof PDFName && tr.decodeText() === 'Identity')),
+          tr !== undefined,
       };
     },
     isImage(name) {

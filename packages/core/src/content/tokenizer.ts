@@ -4,7 +4,7 @@
 
 export type Token =
   | { type: 'number'; start: number; end: number; value: number }
-  | { type: 'name'; start: number; end: number; value: string }
+  | { type: 'name'; start: number; end: number; value: string; cut?: true }
   | { type: 'string'; start: number; end: number; value: Uint8Array; hex: boolean }
   | { type: 'bool'; start: number; end: number; value: boolean }
   | { type: 'null'; start: number; end: number }
@@ -105,7 +105,9 @@ export class Tokenizer {
     const word = latin1(b, start, Math.min(end, start + MAX_WORD));
     const first = word.charCodeAt(0);
     if ((first >= 48 && first <= 57) || first === 43 || first === 45 || first === 46) {
-      return { type: 'number', start, end, value: parseNumber(word) };
+      // A number too long to keep is not read: other readers would read all of it.
+      const value = end - start > MAX_WORD ? NaN : parseNumber(word);
+      return { type: 'number', start, end, value };
     }
     if (word === 'true' || word === 'false') {
       return { type: 'bool', start, end, value: word === 'true' };
@@ -217,6 +219,10 @@ export class Tokenizer {
       i++;
     }
     this.pos = i;
+    // A name too long to keep would be looked up cut short and found missing.
+    if (s.length >= MAX_WORD && i - start - 1 > MAX_WORD - 1) {
+      return { type: 'name', start, end: i, value: s, cut: true };
+    }
     return { type: 'name', start, end: i, value: s };
   }
 

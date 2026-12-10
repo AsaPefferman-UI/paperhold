@@ -427,3 +427,233 @@ describe('redact review: page to picture', () => {
     expect(raw).toContain('Heading');
   });
 });
+
+// ---------- Second review ----------
+
+const secret = (doc: PDFDocument) =>
+  doc.context.register(
+    doc.context.stream(enc.encode('IMGSECRET!!!'.repeat(4)), {
+      Type: 'XObject',
+      Subtype: 'Image',
+      Width: 4,
+      Height: 4,
+      ColorSpace: 'DeviceRGB',
+      BitsPerComponent: 8,
+    }),
+  );
+
+async function refusesText(bytes: Uint8Array, b: ReturnType<typeof box>) {
+  const [info] = await inspect(bytes);
+  await expect(edit(bytes, [{ kind: 'redact', page: 0, hash: info!.hash, ...b }])).rejects.toThrow(
+    /can’t be removed/,
+  );
+}
+
+describe('redact review 2: text-only way', () => {
+  const helv = (_d: PDFDocument, _p: unknown, font: PDFRef) => ({ Font: { F1: font } });
+  const textAt = box(296, 692, 390, 716);
+
+  it('refuses a number too long to read (pdf.js reads all of it)', async () => {
+    const z = '0'.repeat(125);
+    const { bytes } = await build(`q 150 0 0 40 ${z}300 685 cm /Im1 Do Q`, (doc) => ({
+      XObject: { Im1: secret(doc) },
+    }));
+    const b = box(320, 690, 440, 720);
+    expect(await darkest(bytes, b)).toBeLessThan(200);
+    await refusesText(bytes, b);
+  });
+
+  it('refuses a name too long to look up', async () => {
+    const long = 'G' + 'x'.repeat(130);
+    const { bytes } = await build(
+      `BT /F1 1 Tf /${long} gs 72 700 Td (SECRET) Tj ET`,
+      (doc, _p, font) => ({
+        Font: { F1: font },
+        ExtGState: { [long]: doc.context.obj({ Type: 'ExtGState', Font: [font, 40] }) },
+      }),
+    );
+    await refusesText(bytes, box(150, 695, 225, 730));
+  });
+
+  it('refuses an ExtGState name the page does not have', async () => {
+    const { bytes } = await build('BT /F1 14 Tf /GS9 gs 300 700 Td (SECRET 4711) Tj ET', helv);
+    await refusesText(bytes, textAt);
+  });
+
+  for (const content of [
+    '1 g --1 g 100 690 200 30 re f',
+    'BT /F1 14 Tf 14 TL 300 714 Td --1 --1 (SECRET) " ET',
+    'BT /F1 14 Tf 14 TL 300 714 Td /a /b (SECRET) " ET',
+    "BT /F1 14 Tf 14 TL 300 714 Td 5 ' (SECRET) Tj ET",
+    'BT /F1 14 Tf 72 700 Td [(A) --20000 (SECRET)] TJ ET',
+  ]) {
+    it(`refuses operands it can’t read: ${content}`, async () => {
+      const { bytes } = await build(content, helv);
+      const b = content.includes('re f') ? box(120, 695, 280, 715) : textAt;
+      expect(await darkest(bytes, b)).toBeLessThan(60);
+      await refusesText(bytes, b);
+    });
+  }
+
+  it('a white fill counts as paint when /TR2 inverts it, even with /TR /Identity', async () => {
+    const { bytes } = await build('q /GS1 gs 1 g 100 690 200 30 re f Q', (doc) => {
+      const fn = doc.context.obj({ FunctionType: 2, Domain: [0, 1], C0: [1], C1: [0], N: 1 });
+      return {
+        ExtGState: { GS1: doc.context.obj({ Type: 'ExtGState', TR: 'Identity', TR2: fn }) },
+      };
+    });
+    const b = box(120, 695, 280, 715);
+    expect(await darkest(bytes, b)).toBeLessThan(60);
+    await refusesText(bytes, b);
+  });
+
+  it('refuses any page with Type 3 text (its glyphs may be drawn anywhere)', async () => {
+    const { bytes } = await build('BT /T3 1 Tf 72 700 Td (aaaaa) Tj ET', (doc) => ({
+      Font: {
+        T3: doc.context.obj({
+          Type: 'Font',
+          Subtype: 'Type3',
+          FontBBox: [0, 0, 1, 1],
+          FontMatrix: [1, 0, 0, 1, 0, 0],
+          FirstChar: 97,
+          LastChar: 97,
+          Widths: [60],
+          Encoding: { Type: 'Encoding', Differences: [97, 'a'] },
+          CharProcs: {
+            a: doc.context.register(doc.context.stream(enc.encode('60 0 d0 0 0 50 20 re f'))),
+          },
+        }),
+      },
+    }));
+    const b = box(200, 702, 250, 718);
+    expect(await darkest(bytes, b)).toBeLessThan(60);
+    await refusesText(bytes, b);
+  });
+});
+
+describe('redact review 2: page to picture', () => {
+  const B = box(60, 680, 260, 730);
+  async function toPicture(bytes: Uint8Array) {
+    const [info] = await inspect(bytes);
+    return edit(
+      bytes,
+      [{ kind: 'redactPage', page: 0, hash: info!.hash, image: 0, boxes: [B] }],
+      [await picture(bytes, [B])],
+    );
+  }
+  /** Two pages sharing one resource dictionary; page 1 draws `draw`, page 2 has `content2`. */
+  async function sharing(
+    res: (doc: PDFDocument) => Record<string, unknown>,
+    draw: string,
+    content2: (doc: PDFDocument) => PDFRef,
+  ) {
+    const doc = await PDFDocument.create();
+    const ctx = doc.context;
+    const font = (await doc.embedFont(StandardFonts.Helvetica)).ref;
+    const shared = ctx.register(ctx.obj({ Font: { F1: font }, ...res(doc) } as never));
+    const p1 = doc.addPage([612, 792]);
+    p1.node.set(PDFName.of('Contents'), ctx.register(ctx.stream(enc.encode(draw))));
+    p1.node.set(PDFName.of('Resources'), shared);
+    const p2 = doc.addPage([612, 792]);
+    p2.node.set(PDFName.of('Contents'), content2(doc));
+    p2.node.set(PDFName.of('Resources'), shared);
+    return doc.save({ useObjectStreams: false });
+  }
+  const pageTwo = (doc: PDFDocument) =>
+    doc.context.register(doc.context.stream(enc.encode('BT /F1 12 Tf 72 700 Td (Page two) Tj ET')));
+  const drawIm = 'q 150 0 0 40 72 685 cm /Im1 Do Q';
+  const unsafe = /shares images, fonts or other parts/;
+
+  it('refuses when a page sharing its resources can’t be read', async () => {
+    const bytes = await sharing(
+      (doc) => ({ XObject: { Im1: secret(doc) } }),
+      drawIm,
+      (doc) => {
+        const hex = Buffer.from('BT /F1 12 Tf 72 700 Td (Page two) Tj ET').toString('hex') + '>';
+        return doc.context.register(
+          doc.context.stream(enc.encode(hex), { Filter: 'ASCIIHexDecode' }),
+        );
+      },
+    );
+    await expect(toPicture(bytes)).rejects.toThrow(unsafe);
+  });
+
+  it('refuses when a shared name can’t be searched for', async () => {
+    const bytes = await sharing(
+      (doc) => {
+        const xo = doc.context.obj({}) as PDFDict;
+        xo.set(PDFName.of('Im 1'), secret(doc));
+        return { XObject: xo };
+      },
+      'q 150 0 0 40 72 685 cm /Im#201 Do Q',
+      pageTwo,
+    );
+    await expect(toPicture(bytes)).rejects.toThrow(unsafe);
+  });
+
+  it('refuses when another page draws a form that borrows the shared resources', async () => {
+    const bytes = await sharing(
+      (doc) => ({
+        XObject: {
+          Im1: secret(doc),
+          Fm1: doc.context.register(
+            doc.context.stream(enc.encode('q 100 0 0 40 72 600 cm /Im1 Do Q'), {
+              Type: 'XObject',
+              Subtype: 'Form',
+              BBox: [0, 0, 612, 792],
+            }),
+          ),
+        },
+      }),
+      drawIm,
+      (doc) => doc.context.register(doc.context.stream(enc.encode('/Fm1 Do'))),
+    );
+    await expect(toPicture(bytes)).rejects.toThrow(unsafe);
+  });
+
+  it('takes out a direct entry of shared resources (a soft mask drawing the image)', async () => {
+    const bytes = await sharing(
+      (doc) => {
+        const group = doc.context.register(
+          doc.context.stream(enc.encode(drawIm), {
+            Type: 'XObject',
+            Subtype: 'Form',
+            BBox: [0, 0, 612, 792],
+            Group: { S: 'Transparency', CS: 'DeviceRGB' },
+            Resources: { XObject: { Im1: secret(doc) } },
+          }),
+        );
+        return { ExtGState: { GS1: { SMask: { S: 'Luminosity', G: group } } } };
+      },
+      'q /GS1 gs 0 g 72 685 150 40 re f Q',
+      pageTwo,
+    );
+    const out = await toPicture(bytes);
+    expect(await rawText(out.bytes)).not.toContain('IMGSECRET');
+    expect((await pageTexts(out.bytes))[1]).toContain('Page two');
+  });
+
+  it('takes out inherited /Properties that quote the page’s text', async () => {
+    const doc = await PDFDocument.create();
+    const ctx = doc.context;
+    const font = (await doc.embedFont(StandardFonts.Helvetica)).ref;
+    const page = doc.addPage([612, 792]);
+    page.node.set(
+      PDFName.of('Contents'),
+      ctx.register(
+        ctx.stream(enc.encode('/Span /MC0 BDC BT /F1 14 Tf 72 700 Td (SECRET) Tj ET EMC')),
+      ),
+    );
+    page.node.delete(PDFName.of('Resources'));
+    const pagesNode = ctx.lookup(page.node.get(PDFName.of('Parent'))) as PDFDict;
+    pagesNode.set(
+      PDFName.of('Resources'),
+      ctx.obj({
+        Font: { F1: font },
+        Properties: { MC0: ctx.obj({ ActualText: PDFString.of('PROPSECRET') }) },
+      }),
+    );
+    const out = await toPicture(await doc.save({ useObjectStreams: false }));
+    expect(await rawText(out.bytes)).not.toContain('PROPSECRET');
+  });
+});

@@ -165,6 +165,107 @@ export const EVERYWHERE: [number, number, number, number] = [-1e9, -1e9, 1e9, 1e
 
 type Operand = number | string | Uint8Array | boolean | null | Operand[] | Map<string, Operand>;
 /** Names are kept apart from string bytes. */
+/**
+ * The operands each operator takes, last on the stack last: n a finite number, s a string, N a
+ * name, a an array, p a name or dictionary, * any count of numbers (a name may end it).
+ * Extra operands before them are allowed (readers use the last ones).
+ */
+const OPERANDS: Record<string, string> = {
+  w: 'n',
+  J: 'n',
+  j: 'n',
+  M: 'n',
+  d: 'an',
+  ri: 'N',
+  i: 'n',
+  gs: 'N',
+  q: '',
+  Q: '',
+  cm: 'nnnnnn',
+  m: 'nn',
+  l: 'nn',
+  c: 'nnnnnn',
+  v: 'nnnn',
+  y: 'nnnn',
+  h: '',
+  re: 'nnnn',
+  S: '',
+  s: '',
+  f: '',
+  F: '',
+  'f*': '',
+  B: '',
+  'B*': '',
+  b: '',
+  'b*': '',
+  n: '',
+  W: '',
+  'W*': '',
+  CS: 'N',
+  cs: 'N',
+  SC: '*',
+  SCN: '*',
+  sc: '*',
+  scn: '*',
+  G: 'n',
+  g: 'n',
+  RG: 'nnn',
+  rg: 'nnn',
+  K: 'nnnn',
+  k: 'nnnn',
+  sh: 'N',
+  Do: 'N',
+  MP: 'N',
+  DP: 'Np',
+  BMC: 'N',
+  BDC: 'Np',
+  EMC: '',
+  BT: '',
+  ET: '',
+  Tc: 'n',
+  Tw: 'n',
+  Tz: 'n',
+  TL: 'n',
+  Tf: 'Nn',
+  Tr: 'n',
+  Ts: 'n',
+  Td: 'nn',
+  TD: 'nn',
+  Tm: 'nnnnnn',
+  'T*': '',
+  Tj: 's',
+  TJ: 'a',
+  "'": 's',
+  '"': 'nns',
+  d0: 'nn',
+  d1: 'nnnnnn',
+};
+
+function fits(sig: string, stack: Value[]): boolean {
+  const isNum = (v: Value | undefined) => typeof v === 'number' && Number.isFinite(v);
+  if (sig === '*') {
+    const last = stack.length - 1;
+    return stack.every((v, i) => isNum(v) || (i === last && v instanceof Name));
+  }
+  if (stack.length < sig.length) return false;
+  for (let i = 0; i < sig.length; i++) {
+    const v = stack[stack.length - sig.length + i];
+    const want = sig[i];
+    const ok =
+      want === 'n'
+        ? isNum(v)
+        : want === 's'
+          ? v instanceof Uint8Array
+          : want === 'N'
+            ? v instanceof Name
+            : want === 'a'
+              ? Array.isArray(v)
+              : v instanceof Name || v instanceof Map;
+    if (!ok) return false;
+  }
+  return true;
+}
+
 class Name {
   readonly value: string;
   constructor(value: string) {
@@ -527,6 +628,7 @@ export function interpret(content: Uint8Array, res: Resources): Interpretation {
         if (building.length === 0) operandRanges.push([t.start, t.end]);
         continue;
       case 'name':
+        if (t.cut) pageRefuse ??= 'malformed';
         push(new Name(t.value), t.start);
         if (building.length === 0) operandRanges.push([t.start, t.end]);
         continue;
@@ -586,6 +688,10 @@ export function interpret(content: Uint8Array, res: Resources): Interpretation {
       building.length = 0;
     }
     const op = t.value;
+    // Operands of the wrong kind or number: other readers may still act on them (pdf.js reads
+    // --1 as -1, takes a non-string ' as a line move), so nothing after can be placed for sure.
+    const sig = OPERANDS[op];
+    if (sig !== undefined && !fits(sig, stack)) pageRefuse ??= 'malformed';
     const start = stack.length > 0 ? opStart : t.start;
     const end = t.end;
     const n = nums;
@@ -716,6 +822,13 @@ export function interpret(content: Uint8Array, res: Resources): Interpretation {
       case 'TJ': {
         const a = stack[stack.length - 1];
         if (Array.isArray(a)) {
+          if (
+            !a.every(
+              (v) => v instanceof Uint8Array || (typeof v === 'number' && Number.isFinite(v)),
+            )
+          ) {
+            pageRefuse ??= 'malformed';
+          }
           const items = a.filter(
             (v): v is Uint8Array | number =>
               v instanceof Uint8Array || (typeof v === 'number' && Number.isFinite(v)),

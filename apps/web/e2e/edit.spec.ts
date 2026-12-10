@@ -1303,6 +1303,27 @@ test('edit: redacting an area with only text under it removes the text', async (
   expect(text).toContain('Keep this');
 });
 
+test('edit: text added on a redacted page is saved and the check still passes', async ({
+  page,
+}) => {
+  const bytes = await rawPdf([SECRET_LINE]);
+  await page.goto('/edit');
+  await page
+    .getByLabel(PICK)
+    .setInputFiles({ name: 'r.pdf', mimeType: 'application/pdf', buffer: bytes });
+  await expect(page.getByRole('img', { name: 'Page 1 of 1' })).toBeVisible();
+  await drawRedaction(page, { x: 0.1, y: 0.085 }, { x: 0.32, y: 0.13 });
+  await page.getByRole('button', { name: 'Text', exact: true }).focus();
+  await page.keyboard.press('Enter');
+  await page.locator('#edit-text').fill('REDACTED');
+  await page.getByRole('button', { name: 'Save edited PDF' }).click();
+  await expect(page.getByText(DONE)).toBeVisible();
+  const text = await pageText(await download(page, /Download r-edited\.pdf/), 1);
+  expect(text).not.toContain('4711');
+  expect(text).toContain('REDACTED');
+  expect(text).toContain('Keep this');
+});
+
 test('edit: a redaction over a drawing needs the page turned into a picture', async ({ page }) => {
   const bytes = await rawPdf([`${SECRET_LINE} 0 g 70 695 40 20 re f`]);
   await page.goto('/edit');

@@ -364,18 +364,17 @@ export interface PictureRemoval extends Removal {
   leftovers: string[];
 }
 
-/** Resource kinds whose entries hold what a page draws. */
-const DRAWN_KINDS = ['XObject', 'Pattern', 'Shading', 'ExtGState', 'Font'];
-
 const latin = (b: Uint8Array) => {
   let out = '';
   for (let i = 0; i < b.length; i += 8192) out += String.fromCharCode(...b.subarray(i, i + 8192));
   return out;
 };
 
-/** Whether content names a resource (any use counts; a name it can't search for counts too). */
+/** Whether a resource name can be searched for in content as written. */
+const searchable = (name: string) => /^[A-Za-z0-9_.+-]+$/.test(name);
+
+/** Whether content names a resource (any use counts). */
 const names = (content: string, name: string) => {
-  if (!/^[A-Za-z0-9_.+-]+$/.test(name)) return true;
   const token = '/' + name;
   // The name ends where a PDF delimiter or white space starts.
   const ends = (c: string | undefined) => c === undefined || ' \t\r\n\f\0()<>[]{}/%'.includes(c);
@@ -385,8 +384,23 @@ const names = (content: string, name: string) => {
   return false;
 };
 
-/** Every object reachable from `from` (bounded; past the bound everything counts as reached). */
-function reach(doc: PDFDocument, from: PDFObject[], seen: Set<string>): void {
+/** Whether a dictionary is a page or a page-tree node (walks stop there). */
+const pageNode = (d: PDFDict) => {
+  const t = d.get(PDFName.of('Type'));
+  return t instanceof PDFName && (t.decodeText() === 'Page' || t.decodeText() === 'Pages');
+};
+
+/**
+ * Every object reachable from `from`, not going into pages (a link to a page is not a use of
+ * what the page draws). `onStream` sees each stream reached. Past the bound, everything counts
+ * as reached.
+ */
+function reach(
+  doc: PDFDocument,
+  from: PDFObject[],
+  seen: Set<string>,
+  onStream?: (s: PDFStream) => void,
+): void {
   const ctx = doc.context;
   const stack = [...from];
   let steps = 0;
@@ -399,54 +413,124 @@ function reach(doc: PDFDocument, from: PDFObject[], seen: Set<string>): void {
     if (o instanceof PDFRef) {
       const key = String(o);
       if (seen.has(key)) continue;
-      seen.add(key);
       const next = ctx.lookup(o);
+      if (next instanceof PDFDict && pageNode(next)) continue;
+      seen.add(key);
       if (next === undefined) continue;
       o = next;
     }
-    if (o instanceof PDFStream) stack.push(o.dict);
-    else if (o instanceof PDFDict) stack.push(...o.values());
-    else if (o instanceof PDFArray) stack.push(...o.asArray());
+    if (o instanceof PDFStream) {
+      onStream?.(o);
+      stack.push(o.dict);
+    } else if (o instanceof PDFDict) {
+      if (!pageNode(o)) stack.push(...o.values());
+    } else if (o instanceof PDFArray) stack.push(...o.asArray());
   }
 }
 
+const unsafeShare = () =>
+  new PdfToolsError(
+    'invalid_input',
+    'This page shares images, fonts or other parts with a page that can’t be read, so it can’t be turned into a picture safely.',
+  );
+
+/** A form XObject with no resources of its own: it uses those of the page drawing it. */
+const borrows = (s: PDFStream) => {
+  const sub = s.dict.get(PDFName.of('Subtype'));
+  return (
+    sub instanceof PDFName && sub.decodeText() === 'Form' && !s.dict.has(PDFName.of('Resources'))
+  );
+};
+
 /**
  * Take out of the old page's resources (its own, a shared one, or one inherited from the page
- * tree) every entry no other page draws, so it goes from the file. Returns the refs that must
- * not stay. What another page names in its content, and all that reaches, stays.
+ * tree) every entry no other page uses, so it goes from the file, and return the refs of what
+ * those entries reached that must not stay. What another page names in its content, all that
+ * reaches, and whatever the rest of the file links to outside the pages, stays. When it can't
+ * be told whether another page uses something the old page used (its content can't be read, a
+ * name can't be searched for, a form it draws borrows the page's resources), it refuses.
  */
 function pruneResources(doc: PDFDocument, page: PDFPage): string[] {
   const ctx = doc.context;
   const res = page.node.Resources();
   if (!res) return [];
+  const kinds = (r: PDFDict) =>
+    r.entries().flatMap(([, v]) => {
+      const d = ctx.lookup(v);
+      return d instanceof PDFDict ? [d] : [];
+    });
+  // What the old page's entries reach (the dictionaries holding them excepted).
+  const old = new Set<string>();
+  for (const d of kinds(res)) reach(doc, d.values(), old);
+
   const used = new Set<string>();
-  const roots: PDFObject[] = [];
+  const unsure = new Set<string>();
+  /** Per resource sub-dictionary: the names other pages use from it (or might). */
+  const named = new Map<PDFDict, { sure: Set<string>; maybe: Set<string> }>();
+  // The rest of the file: the catalog's entries other than the page tree (bookmarks, names,
+  // optional content groups...).
+  reach(
+    doc,
+    doc.catalog.entries().flatMap(([k, v]) => (k.decodeText() === 'Pages' ? [] : [v])),
+    used,
+  );
   for (const other of doc.getPages()) {
     if (other.node === page.node) continue;
+    // Everything on the page outside its resources (annotations and their appearances...).
+    reach(
+      doc,
+      other.node.entries().flatMap(([k, v]) => {
+        const key = k.decodeText();
+        return key === 'Resources' || key === 'Parent' ? [] : [v];
+      }),
+      used,
+    );
     const r = other.node.Resources();
     if (!r) continue;
     const c = readContent(other);
     const text = c.content ? latin(c.content) : null;
-    for (const kind of DRAWN_KINDS) {
-      const d = ctx.lookup(r.get(PDFName.of(kind)));
-      if (!(d instanceof PDFDict)) continue;
-      for (const [k, v] of d.entries()) {
-        if (text === null || names(text, k.decodeText())) roots.push(v);
+    let borrowed = false;
+    const sure = new Set<string>();
+    const maybe = new Set<string>();
+    const entries = kinds(r).flatMap((d) =>
+      d.entries().map(([k, v]) => [d, k.decodeText(), v] as const),
+    );
+    for (const [d, name, v] of entries) {
+      const use = text === null || !searchable(name) ? 'maybe' : names(text, name) ? 'yes' : 'no';
+      if (use === 'no') continue;
+      const slot = named.get(d) ?? { sure: new Set<string>(), maybe: new Set<string>() };
+      named.set(d, slot);
+      (use === 'yes' ? slot.sure : slot.maybe).add(name);
+      reach(doc, [v], use === 'yes' ? sure : maybe, (st) => {
+        if (borrows(st)) borrowed = true;
+      });
+    }
+    // A form that borrows the page's resources may use any of them.
+    if (borrowed) {
+      for (const [d, name, v] of entries) {
+        const slot = named.get(d) ?? { sure: new Set<string>(), maybe: new Set<string>() };
+        named.set(d, slot);
+        slot.maybe.add(name);
+        reach(doc, [v], maybe);
       }
     }
+    for (const k of sure) used.add(k);
+    for (const k of maybe) unsure.add(k);
   }
-  reach(doc, roots, used);
-  const leftovers: string[] = [];
-  for (const kind of DRAWN_KINDS) {
-    const d = ctx.lookup(res.get(PDFName.of(kind)));
-    if (!(d instanceof PDFDict)) continue;
+
+  // Refuse when something of the old page would stay only because another page might use it.
+  for (const k of old) if (unsure.has(k) && !used.has(k)) throw unsafeShare();
+  for (const d of kinds(res)) {
+    const slot = named.get(d);
     for (const [k, v] of d.entries()) {
-      if (!(v instanceof PDFRef) || used.has(String(v))) continue;
+      const name = k.decodeText();
+      if (slot?.sure.has(name)) continue;
+      if (v instanceof PDFRef && used.has(String(v))) continue;
+      if (slot?.maybe.has(name)) throw unsafeShare();
       d.delete(k);
-      leftovers.push(String(v));
     }
   }
-  return leftovers;
+  return [...old].filter((k) => !used.has(k));
 }
 
 /** A structure element or tree root (its /Type is optional, so its shape counts too). */

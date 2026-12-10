@@ -124,7 +124,32 @@ the editor sending every box. Not tested: odd numbers inside object syntax (a `/
 `/MediaBox` with `--5`), stroked text with a very wide line, and glyphs taller than the font's
 declared ascent against the 1 pt pad.
 
-A second independent review of these fixes is still needed before the gate passes.
+### Second review (2026-12-09)
+
+A second independent agent found that the first fixes were too narrow: nine more ways the same
+kinds of bug came back (other operators, long tokens, Type 3 fonts, `/TR2`, and the picture
+way's pruning keeping what it couldn't judge), a way round the editor's "user's own words"
+exception, and a regression (another page's image removed). The fixes now refuse what can't be
+read instead of listing known-bad cases:
+
+- Every content operator's operands are checked against what it takes; any mismatch makes the
+  page unreadable. A number or name longer than the reader keeps does too, and so does an
+  ExtGState name the page's resources don't have.
+- Any Type 3 text blocks the text-only way on its page (its glyph procedures may draw anywhere).
+  `/TR` or `/TR2` set to anything but `/Identity` makes white fills count as paint.
+- The picture way takes out every entry of the old page's resources (all kinds, direct entries
+  too) that no other page uses, and keeps what the rest of the file links to outside the pages.
+  When it can't tell whether another page uses something (that page's content can't be read, a
+  name can't be searched for, a form it draws borrows the page's resources), it refuses.
+- The editor's pdf.js check no longer excepts words by matching text: when the user added text
+  on a checked page, it reads a second save made without that text.
+
+pdf.js drops text that maps only to blank characters, so its check is blind to it; core's own
+checks are what stop such text. Each attack is a test in `redact-review.test.ts`.
+`/LW` and `/ML` set through an ExtGState, `/DefaultGray`-style colour spaces, and embedded fonts
+whose programs disagree with `/Widths` are still untested.
+
+A further independent review of these fixes is needed before the gate passes.
 
 ## Alternatives rejected
 

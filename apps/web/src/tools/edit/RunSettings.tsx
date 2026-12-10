@@ -9,6 +9,7 @@ export function RunSettings({
   blocked,
   onRemove,
   onKeep,
+  onLine,
 }: {
   choice: LabeledRun;
   removal: RemovalItem | undefined;
@@ -16,8 +17,15 @@ export function RunSettings({
   blocked: TextRun | undefined;
   onRemove: (replace: boolean) => void;
   onKeep: (item: RemovalItem) => void;
+  /** Pick the rest of the line too. */
+  onLine: () => void;
 }) {
   const { run } = choice;
+  const line = (
+    <button type="button" className="button button-quiet" onClick={onLine}>
+      Whole line
+    </button>
+  );
   if (removal) {
     return (
       <div className="edit-fields">
@@ -31,14 +39,22 @@ export function RunSettings({
     );
   }
   if (run.editable !== true) {
-    return <p className="hint">This text can’t be removed: {REASONS[run.editable]}</p>;
+    return (
+      <div className="edit-fields">
+        <p className="hint">This text can’t be removed: {REASONS[run.editable]}</p>
+        <div className="cluster edit-actions">{line}</div>
+      </div>
+    );
   }
   if (blocked && blocked.editable !== true) {
     return (
-      <p className="hint">
-        This text can’t be removed: it is drawn more than once, or shares replacement text, with
-        other text that can’t be removed, because {REASONS[blocked.editable]}
-      </p>
+      <div className="edit-fields">
+        <p className="hint">
+          This text can’t be removed: it is drawn more than once, or shares replacement text, with
+          other text that can’t be removed, because {REASONS[blocked.editable]}
+        </p>
+        <div className="cluster edit-actions">{line}</div>
+      </div>
     );
   }
   // A replacement is drawn level, so offer it for level text only.
@@ -65,10 +81,78 @@ export function RunSettings({
             Replace
           </button>
         )}
+        {line}
       </div>
       {level && (
         <p className="hint">
           Replace removes this text and adds new text in its place, in the closest standard font.
+        </p>
+      )}
+    </div>
+  );
+}
+
+/** Why a picked run can't be removed now, or null when it can. */
+export type RunProblem = 'removed' | 'locked' | null;
+
+/** Settings for several pieces of existing text picked together. */
+export function RunsSettings({
+  choices,
+  problem,
+  onRemove,
+  onLine,
+  onClear,
+}: {
+  choices: LabeledRun[];
+  problem: (run: TextRun) => RunProblem;
+  onRemove: (replace: boolean) => void;
+  onLine: () => void;
+  onClear: () => void;
+}) {
+  const ok = choices.filter((c) => problem(c.run) === null);
+  const locked = choices.filter((c) => problem(c.run) === 'locked');
+  const removed = choices.length - ok.length - locked.length;
+  // One replacement is drawn level, so offer it when every piece is level.
+  const level = ok.length > 0 && ok.every((c) => c.run.replaceable && Math.abs(c.run.angle) < 0.5);
+  const reason = locked[0]?.run.editable;
+  return (
+    <div className="edit-fields">
+      <p className="hint">
+        {ok.length === choices.length
+          ? `All ${choices.length} can be removed.`
+          : `${ok.length} of ${choices.length} can be removed.`}
+        {locked.length > 0 &&
+          ` ${locked.length === 1 ? 'One can’t' : `${locked.length} can’t`}` +
+            (reason && reason !== true
+              ? `, because ${REASONS[reason]}`
+              : ', because it is drawn with, or shares replacement text with, text that can’t be removed.')}
+        {removed > 0 && ` ${removed === 1 ? 'One is' : `${removed} are`} already being removed.`}
+      </p>
+      <div className="cluster edit-actions">
+        <button
+          type="button"
+          className="button"
+          disabled={ok.length === 0}
+          onClick={() => onRemove(false)}
+        >
+          {ok.length === choices.length ? 'Remove all' : `Remove ${ok.length}`}
+        </button>
+        {level && (
+          <button type="button" className="button" onClick={() => onRemove(true)}>
+            Replace with one text box
+          </button>
+        )}
+        <button type="button" className="button button-quiet" onClick={onLine}>
+          Whole lines
+        </button>
+        <button type="button" className="button button-quiet" onClick={onClear}>
+          Clear
+        </button>
+      </div>
+      {level && (
+        <p className="hint">
+          Replace removes them and adds one text box in their place with their words joined, in the
+          closest standard font.
         </p>
       )}
     </div>

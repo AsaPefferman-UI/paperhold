@@ -31,13 +31,15 @@ export function apply(m: Matrix, x: number, y: number): [number, number] {
 export interface FontInfo {
   /** 1 for simple fonts, 2 for Identity-H CID fonts. */
   codeLength: 1 | 2;
-  /** Advance of a character code, in thousandths of the font size. */
+  /** Advance of a character code, in thousandths of the font size; NaN when unknown. */
   width(code: number): number;
   /** Ascent and descent in thousandths of the font size (descent negative). */
   ascent: number;
   descent: number;
   /** Why text in this font can't be edited, if it can't. */
   refuse?: Reason;
+  /** The widths are guesses (a simple font with no /Widths that is not a standard font). */
+  guessed?: boolean;
   family: 'sans' | 'serif' | 'mono';
   bold: boolean;
   italic: boolean;
@@ -67,6 +69,14 @@ export interface Resources {
   mcidAltText?(mcid: number): boolean;
   /** A form XObject's bounding box in its own space and its /Matrix; undefined for others. */
   form(name: string): { bbox: [number, number, number, number]; matrix: Matrix } | undefined;
+  /** Whether an XObject is an image (drawn inside the unit square). */
+  isImage?(name: string): boolean;
+  /**
+   * What an ExtGState changes that the reader must know: a font (/Font), or anything that can
+   * make a white fill show (a blend mode, soft mask or transfer function). 'unreadable' when it
+   * names something that is not a dictionary.
+   */
+  extGState?(name: string): { font: boolean; blends: boolean } | 'unreadable';
 }
 
 /** One show operator inside a chain: the bytes to cut, and what to leave in their place. */
@@ -100,6 +110,8 @@ export interface Run {
   refuse: Reason | null;
   /** Ids of the /ActualText spans the chain draws into (see Span). */
   spans: number[];
+  /** Drawn with guessed widths, so its box may be too small (redaction can't rely on it). */
+  guessed?: boolean;
   /**
    * Chains that share an /ActualText span are removed together: the id of the group's first
    * chain, or null when the chain stands alone.
@@ -126,6 +138,13 @@ export interface Interpretation {
   refuse: Reason | null;
   /** Areas drawn by form XObjects, user space, as [x1, y1, x2, y2]: their text is not reachable. */
   forms: [number, number, number, number][];
+  /**
+   * Areas painted by anything other than text and form XObjects (paths, images, inline images,
+   * shadings), user space, as [x1, y1, x2, y2]. Conservative: a box may be larger than what is
+   * painted, never smaller. Paths filled only with white are left out (they show nothing on
+   * their own). Redaction refuses to treat an area as text-only when one of these touches it.
+   */
+  paints: [number, number, number, number][];
   spans: Span[];
 }
 
@@ -137,10 +156,116 @@ export const CONTENT_LIMITS = {
   runsPerPage: 20_000,
   /** Marked-content entries applied to chains (one per entry each time a chain is re-marked). */
   markWork: 10_000_000,
+  /** Painted areas kept apart per page; past this they are merged into one box (conservative). */
+  paints: 4000,
 } as const;
+
+/** Stands for "the whole page" (a shading paints its whole clip). */
+export const EVERYWHERE: [number, number, number, number] = [-1e9, -1e9, 1e9, 1e9];
 
 type Operand = number | string | Uint8Array | boolean | null | Operand[] | Map<string, Operand>;
 /** Names are kept apart from string bytes. */
+/**
+ * The operands each operator takes, last on the stack last: n a finite number, s a string, N a
+ * name, a an array, p a name or dictionary, * any count of numbers (a name may end it).
+ * Extra operands before them are allowed (readers use the last ones).
+ */
+const OPERANDS: Record<string, string> = {
+  w: 'n',
+  J: 'n',
+  j: 'n',
+  M: 'n',
+  d: 'an',
+  ri: 'N',
+  i: 'n',
+  gs: 'N',
+  q: '',
+  Q: '',
+  cm: 'nnnnnn',
+  m: 'nn',
+  l: 'nn',
+  c: 'nnnnnn',
+  v: 'nnnn',
+  y: 'nnnn',
+  h: '',
+  re: 'nnnn',
+  S: '',
+  s: '',
+  f: '',
+  F: '',
+  'f*': '',
+  B: '',
+  'B*': '',
+  b: '',
+  'b*': '',
+  n: '',
+  W: '',
+  'W*': '',
+  CS: 'N',
+  cs: 'N',
+  SC: '*',
+  SCN: '*',
+  sc: '*',
+  scn: '*',
+  G: 'n',
+  g: 'n',
+  RG: 'nnn',
+  rg: 'nnn',
+  K: 'nnnn',
+  k: 'nnnn',
+  sh: 'N',
+  Do: 'N',
+  MP: 'N',
+  DP: 'Np',
+  BMC: 'N',
+  BDC: 'Np',
+  EMC: '',
+  BT: '',
+  ET: '',
+  Tc: 'n',
+  Tw: 'n',
+  Tz: 'n',
+  TL: 'n',
+  Tf: 'Nn',
+  Tr: 'n',
+  Ts: 'n',
+  Td: 'nn',
+  TD: 'nn',
+  Tm: 'nnnnnn',
+  'T*': '',
+  Tj: 's',
+  TJ: 'a',
+  "'": 's',
+  '"': 'nns',
+  d0: 'nn',
+  d1: 'nnnnnn',
+};
+
+function fits(sig: string, stack: Value[]): boolean {
+  const isNum = (v: Value | undefined) => typeof v === 'number' && Number.isFinite(v);
+  if (sig === '*') {
+    const last = stack.length - 1;
+    return stack.every((v, i) => isNum(v) || (i === last && v instanceof Name));
+  }
+  if (stack.length < sig.length) return false;
+  for (let i = 0; i < sig.length; i++) {
+    const v = stack[stack.length - sig.length + i];
+    const want = sig[i];
+    const ok =
+      want === 'n'
+        ? isNum(v)
+        : want === 's'
+          ? v instanceof Uint8Array
+          : want === 'N'
+            ? v instanceof Name
+            : want === 'a'
+              ? Array.isArray(v)
+              : v instanceof Name || v instanceof Map;
+    if (!ok) return false;
+  }
+  return true;
+}
+
 class Name {
   readonly value: string;
   constructor(value: string) {
@@ -161,6 +286,10 @@ interface State {
   render: number;
   fill: string | null;
   fillSpace: 'gray' | 'rgb' | 'cmyk' | 'other';
+  lineWidth: number;
+  miterLimit: number;
+  /** A blend mode, soft mask or transfer function is set: a white fill may show. */
+  blends: boolean;
 }
 
 const hex2 = (v: number) =>
@@ -203,6 +332,52 @@ export function interpret(content: Uint8Array, res: Resources): Interpretation {
     render: 0,
     fill: '#000000',
     fillSpace: 'gray',
+    lineWidth: 1,
+    miterLimit: 10,
+    blends: false,
+  };
+  const paints: Interpretation['paints'] = [];
+  /** The path being built, in user space, as a box; null when there is none. */
+  let path: [number, number, number, number] | null = null;
+  const addPoint = (x: number, y: number) => {
+    const [ux, uy] = apply(gs.ctm, x, y);
+    if (!Number.isFinite(ux) || !Number.isFinite(uy)) {
+      path = EVERYWHERE;
+      return;
+    }
+    path = path
+      ? [Math.min(path[0], ux), Math.min(path[1], uy), Math.max(path[2], ux), Math.max(path[3], uy)]
+      : [ux, uy, ux, uy];
+  };
+  const paint = (b: [number, number, number, number]) => {
+    if (paints.length >= CONTENT_LIMITS.paints) {
+      const all = paints.splice(0);
+      paints.push([
+        Math.min(...all.map((p) => p[0])),
+        Math.min(...all.map((p) => p[1])),
+        Math.max(...all.map((p) => p[2])),
+        Math.max(...all.map((p) => p[3])),
+      ]);
+    }
+    paints.push(b);
+  };
+  /** The unit square through the CTM: where an image is drawn. */
+  const paintUnitSquare = () => {
+    const pts = [
+      apply(gs.ctm, 0, 0),
+      apply(gs.ctm, 1, 0),
+      apply(gs.ctm, 1, 1),
+      apply(gs.ctm, 0, 1),
+    ];
+    const xs = pts.map((p) => p[0]);
+    const ys = pts.map((p) => p[1]);
+    const b: [number, number, number, number] = [
+      Math.min(...xs),
+      Math.min(...ys),
+      Math.max(...xs),
+      Math.max(...ys),
+    ];
+    paint(b.every(Number.isFinite) ? b : EVERYWHERE);
   };
   const saved: State[] = [];
   let inText = false;
@@ -254,6 +429,13 @@ export function interpret(content: Uint8Array, res: Resources): Interpretation {
     const last = chain;
     endChain();
     if (last && runs[runs.length - 1] === last) last.refuse ??= 'malformed';
+    // Everything drawn after it is placed relative to a position not read: other readers may
+    // read the operand (pdf.js takes --300 as -300), so nothing on the page is where we think.
+    pageRefuse ??= 'malformed';
+  };
+  /** An operator that sets a position or size with operands that can't be read. */
+  const unread = () => {
+    pageRefuse ??= 'malformed';
   };
 
   /** Mark the current chain as not removable (a closure, so the chain is read live). */
@@ -305,19 +487,36 @@ export function interpret(content: Uint8Array, res: Resources): Interpretation {
     return out.every((v) => typeof v === 'number' && Number.isFinite(v)) ? (out as number[]) : null;
   };
 
-  /** Show one string: advance the text matrix and return glyph count and advance. */
-  const show = (bytes: Uint8Array, font: FontInfo): { glyphs: number; adv: number } => {
+  /**
+   * Show one string from `base` (text space, along the baseline): advance, glyph count, and the
+   * lowest and highest point any glyph reaches (spacing can move glyphs backwards).
+   */
+  const show = (
+    bytes: Uint8Array,
+    font: FontInfo,
+    base: number,
+  ): { glyphs: number; adv: number; min: number; max: number; guessed: boolean } => {
     const len = font.codeLength;
+    let guessed = false;
     let adv = 0;
     let glyphs = 0;
+    let min = base;
+    let max = base;
     for (let i = 0; i + len <= bytes.length; i += len) {
       const code = len === 1 ? bytes[i]! : (bytes[i]! << 8) | bytes[i + 1]!;
-      const w = font.width(code) / 1000;
+      const given = font.width(code);
+      // An unknown width counts as 0, as pdf.js does, and makes the run's box unreliable.
+      if (!Number.isFinite(given)) guessed = true;
+      const w = (Number.isFinite(given) ? given : 0) / 1000;
       const space = len === 1 && code === 32 ? gs.wordSpacing : 0;
+      const at = base + adv;
+      const right = at + w * gs.size * gs.scale;
+      min = Math.min(min, at, right);
+      max = Math.max(max, at, right);
       adv += (w * gs.size + gs.charSpacing + space) * gs.scale;
       glyphs++;
     }
-    return { glyphs, adv };
+    return { glyphs, adv, min, max, guessed };
   };
 
   /** Handle a show operator: extend the chain and its box. */
@@ -371,26 +570,36 @@ export function interpret(content: Uint8Array, res: Resources): Interpretation {
     markChain(chain);
     let adv = 0;
     let glyphs = 0;
+    let from = 0;
+    let to = 0;
     for (const item of items) {
       if (typeof item === 'number') {
         adv += (-item / 1000) * gs.size * gs.scale;
       } else {
-        const r = show(item, font ?? FALLBACK_FONT);
+        const r = show(item, font ?? FALLBACK_FONT, adv);
+        if (r.guessed) chain.guessed = true;
+        if (r.glyphs > 0) {
+          from = glyphs === 0 ? r.min : Math.min(from, r.min);
+          to = glyphs === 0 ? r.max : Math.max(to, r.max);
+        }
         adv += r.adv;
         glyphs += r.glyphs;
       }
     }
+    if (font?.guessed) chain.guessed = true;
     chain.glyphs += glyphs;
     if (glyphs > 0) {
       const f = font ?? FALLBACK_FONT;
       const lo = (f.descent / 1000) * gs.size + gs.rise;
       const hi = (f.ascent / 1000) * gs.size + gs.rise;
       const m = multiply(tm, gs.ctm);
+      // Where the glyphs are, not where the operator starts and ends: a big offset in a TJ
+      // array can jump past them.
       const corners: [number, number][] = [
-        apply(m, 0, lo),
-        apply(m, adv, lo),
-        apply(m, adv, hi),
-        apply(m, 0, hi),
+        apply(m, from, lo),
+        apply(m, to, lo),
+        apply(m, to, hi),
+        apply(m, from, hi),
       ];
       chain.quad = chain.quad.length === 0 ? corners : mergeQuad(chain.quad, corners, chain.matrix);
     }
@@ -424,6 +633,7 @@ export function interpret(content: Uint8Array, res: Resources): Interpretation {
         if (building.length === 0) operandRanges.push([t.start, t.end]);
         continue;
       case 'name':
+        if (t.cut) pageRefuse ??= 'malformed';
         push(new Name(t.value), t.start);
         if (building.length === 0) operandRanges.push([t.start, t.end]);
         continue;
@@ -467,6 +677,7 @@ export function interpret(content: Uint8Array, res: Resources): Interpretation {
       }
       case 'inlineImage':
         if (!t.certain) pageRefuse = 'inline-image';
+        paintUnitSquare();
         stack.length = 0;
         operandRanges.length = 0;
         continue;
@@ -482,6 +693,10 @@ export function interpret(content: Uint8Array, res: Resources): Interpretation {
       building.length = 0;
     }
     const op = t.value;
+    // Operands of the wrong kind or number: other readers may still act on them (pdf.js reads
+    // --1 as -1, takes a non-string ' as a line move), so nothing after can be placed for sure.
+    const sig = OPERANDS[op];
+    if (sig !== undefined && !fits(sig, stack)) pageRefuse ??= 'malformed';
     const start = stack.length > 0 ? opStart : t.start;
     const end = t.end;
     const n = nums;
@@ -500,6 +715,16 @@ export function interpret(content: Uint8Array, res: Resources): Interpretation {
       case 'cm': {
         const m = n(6);
         if (m) gs.ctm = multiply(m as Matrix, gs.ctm);
+        else unread();
+        break;
+      }
+      case 'gs': {
+        const name = stack[stack.length - 1];
+        const e = name instanceof Name ? res.extGState?.(name.value) : 'unreadable';
+        // A font set through the graphics state is not read here: its text would be placed
+        // and sized wrongly, so the page's text is not trusted.
+        if (e === 'unreadable' || e?.font) unread();
+        else if (e?.blends) gs.blends = true;
         break;
       }
       case 'BT':
@@ -520,37 +745,45 @@ export function interpret(content: Uint8Array, res: Resources): Interpretation {
         const size = stack[stack.length - 1];
         const name = stack[stack.length - 2];
         if (name instanceof Name) gs.font = name.value;
+        else unread();
         if (typeof size === 'number' && Number.isFinite(size)) gs.size = size;
+        else unread();
         break;
       }
       case 'Tc': {
         const v = n(1);
         if (v) gs.charSpacing = v[0]!;
+        else unread();
         break;
       }
       case 'Tw': {
         const v = n(1);
         if (v) gs.wordSpacing = v[0]!;
+        else unread();
         break;
       }
       case 'Tz': {
         const v = n(1);
         if (v) gs.scale = v[0]! / 100;
+        else unread();
         break;
       }
       case 'TL': {
         const v = n(1);
         if (v) gs.leading = v[0]!;
+        else unread();
         break;
       }
       case 'Ts': {
         const v = n(1);
         if (v) gs.rise = v[0]!;
+        else unread();
         break;
       }
       case 'Tr': {
         const v = n(1);
         if (v) gs.render = v[0]!;
+        else unread();
         break;
       }
       case 'Td':
@@ -594,6 +827,13 @@ export function interpret(content: Uint8Array, res: Resources): Interpretation {
       case 'TJ': {
         const a = stack[stack.length - 1];
         if (Array.isArray(a)) {
+          if (
+            !a.every(
+              (v) => v instanceof Uint8Array || (typeof v === 'number' && Number.isFinite(v)),
+            )
+          ) {
+            pageRefuse ??= 'malformed';
+          }
           const items = a.filter(
             (v): v is Uint8Array | number =>
               v instanceof Uint8Array || (typeof v === 'number' && Number.isFinite(v)),
@@ -658,6 +898,9 @@ export function interpret(content: Uint8Array, res: Resources): Interpretation {
       case 'sc':
       case 'scn': {
         const count = gs.fillSpace === 'gray' ? 1 : gs.fillSpace === 'rgb' ? 3 : 4;
+        // Readers differ on which operands they use when there are more than the colour space
+        // takes (pdf.js the first, we the last): only the exact count is sure.
+        if (gs.fillSpace !== 'other' && stack.length !== count) unread();
         const v = gs.fillSpace === 'other' ? null : n(count);
         if (v) {
           gs.fill =
@@ -705,16 +948,105 @@ export function interpret(content: Uint8Array, res: Resources): Interpretation {
         m?.span?.cuts.push({ start, end, keep: '' });
         break;
       }
+      case 'm':
+      case 'l': {
+        const v = n(2);
+        if (v) addPoint(v[0]!, v[1]!);
+        else path = EVERYWHERE;
+        break;
+      }
+      case 'c':
+      case 'v':
+      case 'y': {
+        // The control points bound the curve.
+        const v = n(op === 'c' ? 6 : 4);
+        if (v) for (let i = 0; i < v.length; i += 2) addPoint(v[i]!, v[i + 1]!);
+        else path = EVERYWHERE;
+        break;
+      }
+      case 're': {
+        const v = n(4);
+        if (v) {
+          const [x, y, w, h] = v as [number, number, number, number];
+          addPoint(x, y);
+          addPoint(x + w, y);
+          addPoint(x + w, y + h);
+          addPoint(x, y + h);
+        } else path = EVERYWHERE;
+        break;
+      }
+      case 'w': {
+        const v = n(1);
+        if (v) gs.lineWidth = Math.abs(v[0]!);
+        else unread();
+        break;
+      }
+      case 'M': {
+        const v = n(1);
+        if (v) gs.miterLimit = Math.abs(v[0]!);
+        else unread();
+        break;
+      }
+      case 'S':
+      case 's':
+      case 'f':
+      case 'F':
+      case 'f*':
+      case 'B':
+      case 'B*':
+      case 'b':
+      case 'b*': {
+        const stroke = op === 'S' || op === 's' || op.startsWith('B') || op.startsWith('b');
+        // Inside marked content with replacement text (/ActualText, /Alt, /E), even a white
+        // fill counts: some readers extract that text from the shape.
+        const white =
+          !gs.blends &&
+          !marked.some((m) => m.kind !== 'plain') &&
+          gs.fillSpace !== 'other' &&
+          gs.fill === '#ffffff';
+        if (path && (stroke || !white)) {
+          let b = path;
+          if (stroke) {
+            // Half the line width, as far as a miter join can reach, scaled to user space.
+            const scale = Math.sqrt(Math.abs(gs.ctm[0] * gs.ctm[3] - gs.ctm[1] * gs.ctm[2]));
+            const pad = ((Math.max(gs.lineWidth, 1) * Math.max(gs.miterLimit, 1)) / 2) * scale + 1;
+            b = [b[0] - pad, b[1] - pad, b[2] + pad, b[3] + pad];
+          }
+          paint(b.every(Number.isFinite) ? b : EVERYWHERE);
+        }
+        path = null;
+        break;
+      }
+      case 'n':
+        path = null;
+        break;
+      case 'sh':
+        paint(EVERYWHERE);
+        break;
       case 'Do': {
         const name = stack[stack.length - 1];
         const form = name instanceof Name ? res.form(name.value) : undefined;
+        // An image fills the unit square; anything else not read as a form (a form whose box
+        // can't be read, a PostScript or unknown XObject) may draw anywhere.
+        if (!form) {
+          if (name instanceof Name && res.isImage?.(name.value)) paintUnitSquare();
+          else paint(EVERYWHERE);
+        }
         if (form) {
           const m = multiply(form.matrix, gs.ctm);
           const [x1, y1, x2, y2] = form.bbox;
           const pts = [apply(m, x1, y1), apply(m, x2, y1), apply(m, x2, y2), apply(m, x1, y2)];
           const xs = pts.map((p) => p[0]);
           const ys = pts.map((p) => p[1]);
-          forms.push([Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)]);
+          const b: [number, number, number, number] = [
+            Math.min(...xs),
+            Math.min(...ys),
+            Math.max(...xs),
+            Math.max(...ys),
+          ];
+          // A box that overflows can't be placed: it may be anywhere.
+          if (b.every(Number.isFinite)) forms.push(b);
+          else paint(EVERYWHERE);
         }
         break;
       }
@@ -733,7 +1065,7 @@ export function interpret(content: Uint8Array, res: Resources): Interpretation {
     }
   }
   groupRuns(runs, spans);
-  return { runs, refuse: pageRefuse, forms, spans };
+  return { runs, refuse: pageRefuse, forms, paints, spans };
 }
 
 /**

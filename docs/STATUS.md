@@ -82,10 +82,19 @@ run in CI.
   file. LibreOffice, XeTeX/LuaTeX, design tools and OCR output are not yet measured (ADR 0008,
   "Coverage gate: partial").
 - Edit PDF (release 3, 1.4): items are placed where you click or drag, text is typed on the
-  page, and a Result view shows the page as it will be saved. Not done yet (see
-  `docs/plans/edit-next-evolution.md`): a bottom sheet for settings on phones, pinch to zoom,
-  selecting several items or runs, find across the document, and large-file work (text is still
-  read for the whole file when it is opened).
+  page, and a Result view shows the page as it will be saved. Not done yet: a bottom sheet for
+  settings on phones and pinch to zoom.
+- Edit PDF (release 4, 1.5): find across the document, several runs or items at once, repeat on
+  pages, snapping, a fit warning for replacement text, and text read per page. Measured locally
+  (Chromium, Windows laptop, Dec 2026): a 1,000-page file shows its first page in 0.6 s and a
+  page's existing text in 0.2 s, and saves one removal with the read-back in 1.4 s; a 500-page
+  text-heavy file (45 lines a page) takes 1.1 s, 0.2 s and 1.9 s, JS heap 37 MB. Not done: the
+  coverage gate for LibreOffice, XeTeX/LuaTeX, design tools and OCR output (B4), which needs
+  those tools to make samples, and a 200 MB image-heavy timing.
+- Edit PDF (release 5, 1.6): tick, cross, today's date and a signature picture, for forms
+  without fields.
+- Edit PDF (release 6, Redact area, ADR 0009): built, needs an independent review before it is
+  released under that name.
 
 ## Open questions for the owner
 

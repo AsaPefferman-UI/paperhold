@@ -6,6 +6,41 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Added
+
+- Edit PDF: Find in this PDF (with Existing text shown) searches the text of every page, lists
+  each piece of text holding the words by page (hidden text layers labelled, and why any can't
+  be removed), opens a match on its page, and removes every removable match in one step.
+- Edit PDF: pick several pieces of existing text (Shift-click, or drag a box over them), or a
+  whole line, then remove them all or replace them with one text box.
+- Edit PDF: when replacement text is wider than the text it replaces, the settings say so and
+  offer Shrink to fit.
+- Edit PDF: select several items (Shift-click, a box dragged on the page, or the new checkboxes
+  in "Items on this page") to move or delete them together; Duplicate (Ctrl+D), copy and paste
+  onto another page (Ctrl+C, Ctrl+V), and Repeat on pages (for example 2-5, 8).
+- Edit PDF: a moved item snaps to the middle of the page, other items and existing text, with a
+  guide line; hold Alt to place it freely.
+- Edit PDF: Tick and Cross marks, Today's date (in the browser's language when the standard
+  fonts can show it, otherwise as 2026-12-09), and Signature, which draws, types or uploads a
+  signature (or uses the one saved in Sign) and adds it as a picture. It is not a certified
+  digital signature.
+- Edit PDF: Redact area. Draw a box: when only removable text is under it, that text is taken
+  out of the file (whole pieces) and the area painted black; when anything else is (a picture,
+  a drawing, embedded graphics, a form field or comment), the page can be turned into a picture
+  of itself with the box burned in. Core checks the picture is black under every box, and the
+  saved file is checked for anything left of the old page. Not certified redaction; reaches only
+  the page it is on.
+- Edit PDF: after a save, each page in "the same words can still be read elsewhere" goes back to
+  editing on that page with the text holding those words picked.
+
+### Changed
+
+- Edit PDF: the text already on a page is read only when Existing text is shown, and only for the
+  pages looked at, instead of the whole file when it is opened. On a 1,000-page file a page's
+  text shows in about 0.2 s.
+- Edit PDF: reading the saved file back after a removal shows progress, can be cancelled, and
+  reads each page once.
+
 ### Fixed
 
 - Edit PDF: in a text item's settings the font menu no longer runs into the size field. Font, size

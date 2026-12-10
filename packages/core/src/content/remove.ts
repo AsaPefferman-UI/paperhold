@@ -239,9 +239,12 @@ export async function verifyRemovals(
   }
   const forbidden = new Set<string>();
   let longest = 0;
+  const empty = await sha256(new Uint8Array(0));
   for (const removal of removals.values()) {
     forbidden.add(await sha256(removal.original));
     for (const h of removal.oldStreams) forbidden.add(h);
+    // An empty stream is no copy of anything (a page with no content, or none readable).
+    forbidden.delete(empty);
     longest = Math.max(longest, removal.original.length);
   }
   for (const h of allowed) forbidden.delete(h);

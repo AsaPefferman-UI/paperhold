@@ -224,6 +224,42 @@ UI only: no change to the edit op, the removal checks or the limits, and no new 
 - **Kept as it was.** The permanent notice, word for word (the threat model's answer to a
   cover box being mistaken for redaction).
 
+### Release 4 (1.5): existing text at scale
+
+No change to the removal mechanism or its checks; core gains `measureText` (a width table for
+the standard fonts, generated from pdf-lib's metrics and checked against it in a unit test,
+UI-safe so pdf-lib stays out of the page bundle).
+
+- **Reading text per page.** `inspectText` is called for the pages looked at, once Existing text
+  is shown, each call a stateless worker op that loads the file again. The file-wide checks (two
+  versions of an object, content shared between pages) still run in every call. A stateful
+  worker that keeps the parsed file was considered and not taken: the per-page call is already
+  fast (0.2 s on a 1,000-page file), and every op stays stateless.
+- **Several runs.** A pick of several runs becomes one removal item per page, each run with its
+  removal set (groups and copies drawn over it). A run that can't be removed, or that goes with
+  one that can't, is left out and counted. "Whole line" takes the runs at the same angle, on the
+  same baseline (within a third of the smaller size), no more than two ems apart.
+- **Find.** pdf.js reads every page (up to `SEARCH_PAGES`); core is asked about the pages that
+  matched, and a match is the whole run that holds the words (the list shows that run's text
+  before anything is removed). Nothing is removed until the user chooses "Remove all"; the saved
+  file is checked exactly as for any removal.
+- **Fit warning.** Replacement text is measured with the standard font's widths (without kerning,
+  as the op draws it) against the width of the text it replaces. It only warns; Shrink to fit
+  lowers the size, not below the minimum.
+
+### Release 5 (1.6): filling in forms without fields
+
+- **Tick and cross** are a new item kind each (`tick`, `cross`): two round-capped strokes inside
+  a box, at fixed fractions of it (`MARK_STROKES` in core's UI-safe limits, shared with the
+  editor's preview so both draw the same shape). Vector, so they print sharply and turn with
+  the page through the same mapping as every other item.
+- **Today's date** is a text item, not a new kind: the date in the browser's language, or
+  `yyyy-mm-dd` when that has characters the standard fonts can't show. It is fixed when added;
+  nothing in the file updates it.
+- **Signature** reuses Sign's maker in a dialog and adds the result as an image item. A
+  signature saved in Sign can be used; nothing is saved from Edit. It is a picture, stated as
+  not being a certified digital signature, as in Sign.
+
 ## Alternatives rejected
 
 - **White box over the old text, new text on top** (what some tools call editing): leaves the

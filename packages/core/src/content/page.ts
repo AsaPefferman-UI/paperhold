@@ -175,6 +175,15 @@ export function readContent(page: PDFPage): PageContent {
     ) {
       return { content: null, refs, streams: parts, refuse: 'malformed' };
     }
+    // pdf-lib cuts a stream whose /Length is not a direct number at the first "endstream";
+    // other readers read /Length bytes. If that is more than pdf-lib read, they see content we
+    // don't (a fake "endstream" in a comment hides the rest from us).
+    if (stream instanceof PDFRawStream) {
+      const len = num(ctx, get(stream.dict, 'Length'));
+      if (len !== undefined && len > stream.contents.length) {
+        return { content: null, refs, streams: parts, refuse: 'malformed' };
+      }
+    }
     const bytes = decodeStream(ctx, stream, MAX_CONTENT_BYTES - total);
     if (typeof bytes === 'string') return { content: null, refs, streams: parts, refuse: bytes };
     parts.push(bytes);
@@ -277,6 +286,7 @@ export function readFont(ctx: PDFContext, dict: PDFDict): FontInfo {
   let descriptorOwner = dict;
   let codeLength: 1 | 2 = 1;
   let refuse: Reason | undefined;
+  let guessed = false;
   let width: (code: number) => number;
 
   if (subtype === 'Type0') {
@@ -292,7 +302,8 @@ export function readFont(ctx: PDFContext, dict: PDFDict): FontInfo {
     const descendants = lookup(ctx, get(dict, 'DescendantFonts'));
     const cid = descendants instanceof PDFArray ? dictOf(ctx, descendants.get(0)) : undefined;
     if (cid) descriptorOwner = cid;
-    const dw = num(ctx, get(cid, 'DW')) ?? 1000;
+    // Read as pdf.js reads it (rounded up), so both place the text alike.
+    const dw = Math.ceil(num(ctx, get(cid, 'DW')) ?? 1000);
     const widths = new Map<number, number>();
     const w = lookup(ctx, get(cid, 'W'));
     if (w instanceof PDFArray) {
@@ -300,7 +311,8 @@ export function readFont(ctx: PDFContext, dict: PDFDict): FontInfo {
       while (i < w.size() && widths.size < MAX_WIDTH_ENTRIES) {
         const first = num(ctx, w.get(i));
         const next = lookup(ctx, w.get(i + 1));
-        if (first === undefined) break;
+        // pdf.js stops at the first start code that is not a whole number.
+        if (first === undefined || !Number.isInteger(first)) break;
         if (next instanceof PDFArray) {
           for (let k = 0; k < next.size() && widths.size < MAX_WIDTH_ENTRIES; k++) {
             const v = num(ctx, next.get(k));
@@ -318,7 +330,11 @@ export function readFont(ctx: PDFContext, dict: PDFDict): FontInfo {
     }
     width = (code) => widths.get(code) ?? dw;
   } else {
-    if (subtype === 'Type3') refuse = 'type3-font';
+    // Type 3 glyphs are drawn by procedures that may paint anywhere: their extent is unknown.
+    if (subtype === 'Type3') {
+      refuse = 'type3-font';
+      guessed = true;
+    }
     const first = num(ctx, get(dict, 'FirstChar')) ?? 0;
     const arr = lookup(ctx, get(dict, 'Widths'));
     const descriptor = dictOf(ctx, get(dict, 'FontDescriptor'));
@@ -330,10 +346,15 @@ export function readFont(ctx: PDFContext, dict: PDFDict): FontInfo {
       for (let i = 0; i < Math.min(arr.size(), 256); i++) widths.push(num(ctx, arr.get(i)) ?? NaN);
       width = (code) => {
         const v = widths[code - first];
-        return v !== undefined && Number.isFinite(v) ? v : (missing ?? fallback(code));
+        // A code /Widths doesn't give: pdf.js uses /MissingWidth, else 0. With no
+        // /MissingWidth the width is unknown (NaN): the run is placed as pdf.js places it but
+        // can't be relied on for redaction.
+        return v !== undefined && Number.isFinite(v) ? v : (missing ?? NaN);
       };
     } else {
       width = fallback;
+      // pdf.js and other readers then use the font program's own widths, which may be wider.
+      if (!standard && subtype !== 'Type3') guessed = true;
     }
   }
 
@@ -350,7 +371,15 @@ export function readFont(ctx: PDFContext, dict: PDFDict): FontInfo {
     num(ctx, get(descriptor, 'FontWeight')),
     num(ctx, get(descriptor, 'ItalicAngle')) ?? 0,
   );
-  return { codeLength, width, ascent, descent, ...(refuse ? { refuse } : {}), ...s };
+  return {
+    codeLength,
+    width,
+    ascent,
+    descent,
+    ...(refuse ? { refuse } : {}),
+    ...(guessed ? { guessed } : {}),
+    ...s,
+  };
 }
 
 /**
@@ -535,6 +564,7 @@ export function pageResources(page: PDFPage): Resources {
   const sub = (key: string) => dictOf(ctx, get(resources, key));
   const fonts = sub('Font');
   const props = sub('Properties');
+  const states = sub('ExtGState');
   const xobjects = sub('XObject');
   const cache = new Map<string, FontInfo | undefined>();
   return {
@@ -566,6 +596,32 @@ export function pageResources(page: PDFPage): Resources {
         !!described.get(ANY_PAGE)?.has(mcid)
       );
     },
+    extGState(name) {
+      const raw = get(states, name);
+      // A name the page's resources don't have: other readers may find it elsewhere.
+      if (raw === undefined) return 'unreadable';
+      const d = dictOf(ctx, raw);
+      if (!d) return 'unreadable';
+      const bm = lookup(ctx, get(d, 'BM'));
+      const bmName =
+        bm instanceof PDFName ? bm.decodeText() : bm instanceof PDFArray ? '' : 'Normal';
+      const smask = lookup(ctx, get(d, 'SMask'));
+      const identity = (v: PDFObject | undefined) =>
+        v === undefined || (v instanceof PDFName && v.decodeText() === 'Identity');
+      // pdf.js takes /TR2 over /TR: either one set to something else may change colours.
+      const tr = [lookup(ctx, get(d, 'TR')), lookup(ctx, get(d, 'TR2'))].find((v) => !identity(v));
+      return {
+        font: d.has(PDFName.of('Font')),
+        blends:
+          (bmName !== 'Normal' && bmName !== 'Compatible') ||
+          (smask !== undefined && !(smask instanceof PDFName && smask.decodeText() === 'None')) ||
+          tr !== undefined,
+      };
+    },
+    isImage(name) {
+      const x = lookup(ctx, get(xobjects, name));
+      return x instanceof PDFStream && nameOf(ctx, get(x.dict, 'Subtype')) === 'Image';
+    },
     form(name) {
       const x = lookup(ctx, get(xobjects, name));
       if (!(x instanceof PDFStream) || nameOf(ctx, get(x.dict, 'Subtype')) !== 'Form') {
@@ -592,7 +648,7 @@ export interface PageText extends PageContent {
 /** Decode and interpret one page. Never throws for malformed content. */
 export function readPageText(page: PDFPage): PageText {
   const content = readContent(page);
-  const empty: Interpretation = { runs: [], refuse: null, forms: [], spans: [] };
+  const empty: Interpretation = { runs: [], refuse: null, forms: [], paints: [], spans: [] };
   if (!content.content) return { ...content, interpretation: empty };
   let interpretation: Interpretation;
   try {

@@ -94,16 +94,19 @@ describe('Tokenizer', () => {
     ]);
   });
 
-  it('reads an unfiltered inline image of exact length even when data looks like EI', () => {
-    // 2 data bytes: 'E' 'I'. Then whitespace, the real EI, then Q.
-    const t = tokenize('q BI /W 2 /H 1 /BPC 8 /CS /G ID EI EI Q');
+  it('reads an unfiltered inline image of exact length', () => {
+    const t = tokenize('q BI /W 2 /H 1 /BPC 8 /CS /G ID \x01\x02 EI Q');
     expect(t.map((x) => x.type)).toEqual(['op', 'inlineImage', 'op']);
     expect(t[1]).toMatchObject({ type: 'inlineImage', certain: true });
     expect(t[2]).toMatchObject({ type: 'op', value: 'Q' });
-    // Same with bytes that are not printable.
-    const u = tokenize('q BI /W 3 /H 1 /BPC 8 /CS /G ID \x00\x45\x49 EI Q');
-    expect(u[1]).toMatchObject({ type: 'inlineImage', certain: true });
-    expect(u[2]).toMatchObject({ type: 'op', value: 'Q' });
+  });
+
+  it('is not sure of an inline image whose data holds an EI a searching reader would stop at', () => {
+    // pdf.js searches for EI: it would end these images early and read the rest as content.
+    for (const data of ['EI', '\x00EI', '\x01 EI \x02']) {
+      const t = tokenize(`q BI /W ${data.length} /H 1 /BPC 8 /CS /G ID ${data} EI Q`);
+      expect(t[1]).toMatchObject({ type: 'inlineImage', certain: false });
+    }
   });
 
   it('finds the end of a filtered inline image', () => {

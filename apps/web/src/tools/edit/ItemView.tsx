@@ -10,7 +10,7 @@ import {
   type ReactNode,
 } from 'react';
 import { BOX_HANDLES, type DragMode } from './geometry.ts';
-import { baselineShift, describe, FAMILIES, type DrawnItem } from './model.ts';
+import { baselineShift, describe, FAMILIES, type DrawnItem, routeOf } from './model.ts';
 
 type TextItem = Extract<DrawnItem, { kind: 'text' }>;
 
@@ -27,7 +27,8 @@ function textStyle(item: TextItem): Record<string, string> {
     fontWeight: item.bold ? '700' : '400',
     fontStyle: item.italic ? 'italic' : 'normal',
     // Squeeze to fit (Edit text in the line's own font) narrows the words, not the place.
-    ...(item.squeeze
+    // Only while the box is saved in that font: a standard-font box is never squeezed.
+    ...(item.squeeze && routeOf(item)?.route === 'original'
       ? { transform: `scaleX(${item.squeeze / 100})`, transformOrigin: 'left' }
       : {}),
   };

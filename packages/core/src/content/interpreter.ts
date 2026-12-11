@@ -121,6 +121,9 @@ export interface Run {
   font: string | null;
   /** Horizontal scaling (Tz / 100) where the chain starts. */
   scale: number;
+  /** Character and word spacing (Tc, Tw, unscaled text space units) where the chain starts. */
+  charSpacing: number;
+  wordSpacing: number;
   /**
    * Font, size, rise, character and word spacing and scaling are the same for every operator of
    * the chain: it can be rewritten as one string (Edit text, ADR 0010).
@@ -155,6 +158,11 @@ export interface Interpretation {
    */
   paints: [number, number, number, number][];
   spans: Span[];
+  /**
+   * Codes shown on the page, by font resource name: in a subset font whose glyphs can't be
+   * checked, only these are known to have a glyph (Edit text, ADR 0010).
+   */
+  used: Map<string, Set<number>>;
 }
 
 export const CONTENT_LIMITS = {
@@ -401,6 +409,7 @@ export function interpret(content: Uint8Array, res: Resources): Interpretation {
   }
   const marked: Marked[] = [];
   const spans: Span[] = [];
+  const used = new Map<string, Set<number>>();
   let chain: Run | null = null;
   /**
    * The chain a text object ended on (no positioning since). Text shown after ET without a new
@@ -508,6 +517,11 @@ export function interpret(content: Uint8Array, res: Resources): Interpretation {
     base: number,
   ): { glyphs: number; adv: number; min: number; max: number; guessed: boolean } => {
     const len = font.codeLength;
+    let seen: Set<number> | undefined;
+    if (gs.font !== null) {
+      seen = used.get(gs.font);
+      if (!seen) used.set(gs.font, (seen = new Set()));
+    }
     let guessed = false;
     let adv = 0;
     let glyphs = 0;
@@ -515,6 +529,7 @@ export function interpret(content: Uint8Array, res: Resources): Interpretation {
     let max = base;
     for (let i = 0; i + len <= bytes.length; i += len) {
       const code = len === 1 ? bytes[i]! : (bytes[i]! << 8) | bytes[i + 1]!;
+      seen?.add(code);
       const given = font.width(code);
       // An unknown width counts as 0, as pdf.js does, and makes the run's box unreliable.
       if (!Number.isFinite(given)) guessed = true;
@@ -546,7 +561,8 @@ export function interpret(content: Uint8Array, res: Resources): Interpretation {
     }
     const font = gs.font === null ? undefined : res.font(gs.font);
     const trm = multiply(tm, gs.ctm);
-    const look = `${gs.font}|${gs.size}|${gs.rise}|${gs.charSpacing}|${gs.wordSpacing}|${gs.scale}`;
+    const look = `${gs.font}|${gs.size}|${gs.rise}|${gs.charSpacing}|${gs.wordSpacing}|${gs.scale}|${gs.render}|${gs.fill ?? `unknown@${start}`}`;
+    // An unknown colour (a pattern, say) never matches another, so such a line is not one look.
     if (!inText && !newLine && flowsOut) flowsOut.refuse ??= 'outside-text-object';
     if (!chain) {
       const reason: Reason | null = !inText
@@ -572,6 +588,8 @@ export function interpret(content: Uint8Array, res: Resources): Interpretation {
         group: null,
         font: gs.font,
         scale: gs.scale,
+        charSpacing: gs.charSpacing,
+        wordSpacing: gs.wordSpacing,
         uniform: true,
       };
       chainLook.set(chain, look);
@@ -1082,7 +1100,7 @@ export function interpret(content: Uint8Array, res: Resources): Interpretation {
     }
   }
   groupRuns(runs, spans);
-  return { runs, refuse: pageRefuse, forms, paints, spans };
+  return { runs, refuse: pageRefuse, forms, paints, spans, used };
 }
 
 /**

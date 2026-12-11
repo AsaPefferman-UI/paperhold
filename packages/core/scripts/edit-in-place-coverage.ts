@@ -71,7 +71,8 @@ for (const name of readdirSync(dir)
         const raw = fonts instanceof PDFDict ? fonts.get(PDFName.of(n)) : undefined;
         const d = raw instanceof PDFRef ? doc.context.lookup(raw) : raw;
         const info = res.font(n);
-        if (d instanceof PDFDict && info) f = fontFacts(doc.context, d, info);
+        if (d instanceof PDFDict && info)
+          f = fontFacts(doc.context, d, info, text.interpretation.used.get(n));
         cache.set(n, f);
         return f;
       };

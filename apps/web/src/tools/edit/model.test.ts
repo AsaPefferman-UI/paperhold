@@ -3,9 +3,11 @@ import {
   type DrawnItem,
   type InPlace,
   type Item,
+  keepRoutes,
   ownFontSaves,
   routeOf,
   widthInFont,
+  withoutRoute,
 } from './model.ts';
 
 const made = {
@@ -27,6 +29,8 @@ const inPlace: InPlace = {
   widths: [600, 500, 300, 500, 250, 250, 500, 500, 1000],
   ptSize: 10,
   scale: 1,
+  charSpacing: 0,
+  wordSpacing: 0,
   made,
 };
 const box = (over: Partial<Extract<DrawnItem, { kind: 'text' }>> = {}): Item => ({
@@ -73,6 +77,11 @@ describe('widthInFont', () => {
     expect(widthInFont(inPlace, 'To')).toBeCloseTo(((600 + 500) / 1000) * 10);
     expect(widthInFont(inPlace, '😀')).toBeCloseTo(10);
   });
+  it('adds character spacing to every character and word spacing to spaces', () => {
+    const spaced = { ...inPlace, charSpacing: 0.1, wordSpacing: 0.2 };
+    // T, space and l: 0.6 + 0.25 + 0.25 em, plus 0.1 em each and 0.2 em for the space.
+    expect(widthInFont(spaced, 'T l')).toBeCloseTo(16);
+  });
 });
 
 describe('ownFontSaves', () => {
@@ -94,5 +103,24 @@ describe('ownFontSaves', () => {
     const pictured = ownFontSaves([removal, box()], new Set([0]));
     expect(pictured.rewrites).toEqual([]);
     expect(pictured.replaced(removal)).toBe(false);
+  });
+});
+
+describe('keepRoutes', () => {
+  it('keeps the tie while the removal is there', () => {
+    const items = [removal, box()];
+    expect(keepRoutes(items)).toBe(items);
+  });
+  it('drops it, and any squeeze, when the line is kept', () => {
+    const [b] = keepRoutes([box({ squeeze: 95 })]);
+    expect(b).not.toHaveProperty('inPlace');
+    expect(b).not.toHaveProperty('squeeze');
+  });
+  it('drops it from a copy on another page, and from a second box for the same line', () => {
+    const out = keepRoutes([removal, box(), box({ id: 3, page: 1 }), box({ id: 4 })]);
+    expect(out.map((it) => 'inPlace' in it)).toEqual([false, true, false, false]);
+  });
+  it('withoutRoute strips the tie from a pasted copy', () => {
+    expect(withoutRoute(box({ squeeze: 95 }) as DrawnItem)).not.toHaveProperty('inPlace');
   });
 });

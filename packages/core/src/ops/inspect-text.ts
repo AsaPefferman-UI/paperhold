@@ -57,7 +57,16 @@ export interface TextRun {
    * Edit text, route 1 (ADR 0010): the page font (`PageTextInfo.fonts` key) and horizontal
    * scaling to write new words with, or why this line can't take new words in its own font.
    */
-  inPlace: { font: string; scale: number } | InPlaceRunReason | InPlaceReason;
+  inPlace:
+    | {
+        font: string;
+        scale: number;
+        /** Character and word spacing, as fractions of the font size (em). */
+        charSpacing: number;
+        wordSpacing: number;
+      }
+    | InPlaceRunReason
+    | InPlaceReason;
 }
 
 /** A font the page uses, as Edit text needs it in the editor. */
@@ -69,6 +78,8 @@ export interface PageFont {
   /** Every character it can show (at most 4,096), and each one's width in 1/1000 em. */
   chars: string;
   widths: number[];
+  /** Word spacing (Tw) applies to its space: a one-byte font whose space is code 32. */
+  wordSpacing: boolean;
 }
 
 export interface PageTextInfo {
@@ -216,7 +227,7 @@ export async function inspectPage(
     if (why) return why;
     const key = run.font!;
     if (!facts.has(key)) {
-      const f = pageFontFacts(page, key);
+      const f = pageFontFacts(page, key, text.interpretation.used.get(key));
       facts.set(key, f);
       if (f && !f.refuse) {
         const chars = [...f.codes.keys()];
@@ -225,12 +236,21 @@ export async function inspectPage(
           name: f.name,
           chars: chars.join(''),
           widths: chars.map((c) => round(f.width(f.codes.get(c)!))),
+          wordSpacing: f.codeLength === 1 && f.codes.get(' ') === 32,
         });
       }
     }
     const f = facts.get(key);
     if (!f) return 'font-unreadable';
-    return f.refuse ?? { font: key, scale: run.scale };
+    const em = (v: number) => (run.fontSize === 0 ? 0 : v / run.fontSize);
+    return (
+      f.refuse ?? {
+        font: key,
+        scale: run.scale,
+        charSpacing: em(run.charSpacing),
+        wordSpacing: em(run.wordSpacing),
+      }
+    );
   }
   const area = ([x1, y1, x2, y2]: number[]) =>
     boxOf([toFractions(page, x1!, y1!), toFractions(page, x2!, y2!)]);

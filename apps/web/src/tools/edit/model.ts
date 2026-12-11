@@ -49,6 +49,9 @@ export interface InPlace {
   /** The line's size as drawn (pt) and horizontal scaling. */
   ptSize: number;
   scale: number;
+  /** Character spacing, and word spacing where it applies to the space, in em. */
+  charSpacing: number;
+  wordSpacing: number;
   /** The text box as made: route 1 needs it unchanged. */
   made: {
     x: number;
@@ -128,12 +131,55 @@ export function ownFontSaves(items: Item[], picturePages: Set<number>) {
   return { replaced, rewrites, unchanged };
 }
 
+/** A copy of a drawn item without its tie to a line in the file (pasted or duplicated). */
+export function withoutRoute<T extends DrawnItem>(item: T): T {
+  if (item.kind !== 'text' || (!item.inPlace && item.squeeze === undefined)) return item;
+  const copy = { ...item };
+  delete copy.inPlace;
+  delete copy.squeeze;
+  return copy;
+}
+
+/**
+ * Edit text boxes keep their tie to a line only while that line's removal is still there, on the
+ * same page, and no earlier box claims it: Keep, delete or paste otherwise turn the box into a
+ * plain standard-font box. Returns `items` itself when nothing changes.
+ */
+export function keepRoutes(items: Item[]): Item[] {
+  const removals = new Map(
+    items.flatMap((it) => (it.kind === 'removeText' ? [[it.id, it] as const] : [])),
+  );
+  const claimed = new Set<number>();
+  let changed = false;
+  const out = items.map((it) => {
+    if (it.kind !== 'text' || (!it.inPlace && it.squeeze === undefined)) return it;
+    const r = it.inPlace ? removals.get(it.inPlace.removal) : undefined;
+    if (
+      it.inPlace &&
+      r &&
+      r.page === it.page &&
+      r.runs.length === 1 &&
+      r.runs[0] === it.inPlace.run &&
+      !claimed.has(r.id)
+    ) {
+      claimed.add(r.id);
+      return it;
+    }
+    changed = true;
+    return withoutRoute(it);
+  });
+  return changed ? out : items;
+}
+
 /** Width of `text` in the line's own font, in points (before any squeeze). */
 export function widthInFont(inPlace: InPlace, text: string): number {
   let w = 0;
   const list = [...inPlace.chars];
-  for (const c of text) w += inPlace.widths[list.indexOf(c)] ?? 0;
-  return (w / 1000) * inPlace.ptSize * inPlace.scale;
+  for (const c of text) {
+    w += (inPlace.widths[list.indexOf(c)] ?? 0) / 1000 + inPlace.charSpacing;
+    if (c === ' ') w += inPlace.wordSpacing;
+  }
+  return w * inPlace.ptSize * inPlace.scale;
 }
 /** Text already on the page, marked for removal (one run, or a group removed together). */
 export type RemovalItem = Removal & { id: number; label: string; removed: TextRun[] };

@@ -1,7 +1,9 @@
 // Edit text, route 1 (ADR 0010): which characters a font already in the file can show, and
 // with which code. A character is available only when exactly one code maps to it, that code
-// maps to exactly that one character, and its width is known and non-zero. For an embedded
-// subset this is conservative: /ToUnicode lists the glyphs the document used.
+// maps to exactly that one character, its width is known and non-zero, and, in an embedded
+// subset, the glyph is known to be there: checked in a TrueType program's glyph table, or
+// otherwise the code is shown on the page itself (a /ToUnicode map or /Widths array may list
+// glyphs the subset left out).
 import {
   type PDFContext,
   PDFArray,
@@ -34,6 +36,8 @@ export interface FontFacts {
   codeLength: 1 | 2;
   /** Advance of a code in thousandths of the font size. */
   width(code: number): number;
+  /** A subset whose glyphs couldn't be checked: only codes shown on the page count. */
+  pageOnly?: boolean;
 }
 
 /** Bytes read from a /ToUnicode CMap or a font program, at most. */
@@ -177,8 +181,169 @@ const usable = (s: string) => {
   return true;
 };
 
-/** Facts about a font dictionary for Edit text in place. Never throws. */
-export function fontFacts(ctx: PDFContext, dict: PDFDict, info: FontInfo): FontFacts {
+/** An sfnt's tables, by tag. */
+function sfntTables(p: Uint8Array): Map<string, { offset: number; length: number }> {
+  const view = new DataView(p.buffer, p.byteOffset, p.byteLength);
+  const out = new Map<string, { offset: number; length: number }>();
+  const count = view.getUint16(4);
+  for (let i = 0; i < count; i++) {
+    const at = 12 + i * 16;
+    const tag = String.fromCharCode(...p.subarray(at, at + 4));
+    const offset = view.getUint32(at + 8);
+    const length = view.getUint32(at + 12);
+    if (offset + length > p.length) throw new RangeError('table outside the program');
+    out.set(tag, { offset, length });
+  }
+  return out;
+}
+
+/**
+ * Whether a TrueType program has an outline (or an empty glyph) for each glyph id, from its
+ * loca table: a subset keeps the ids of glyphs it left out, with no data. Throws if unreadable.
+ */
+function glyphTable(p: Uint8Array): (gid: number) => 'outline' | 'empty' | 'none' {
+  const view = new DataView(p.buffer, p.byteOffset, p.byteLength);
+  const t = sfntTables(p);
+  const head = t.get('head');
+  const maxp = t.get('maxp');
+  const loca = t.get('loca');
+  if (!head || !maxp || !loca || !t.get('glyf')) throw new RangeError('not a glyf font');
+  const long = view.getInt16(head.offset + 50) === 1;
+  const glyphs = view.getUint16(maxp.offset + 4);
+  const at = (g: number) =>
+    long ? view.getUint32(loca.offset + g * 4) : view.getUint16(loca.offset + g * 2) * 2;
+  return (gid) => {
+    if (gid <= 0 || gid >= glyphs) return 'none';
+    return at(gid + 1) > at(gid) ? 'outline' : 'empty';
+  };
+}
+
+/** Glyph id for a code in a TrueType cmap subtable (formats 0, 4, 6 and 12); 0 when none. */
+function cmapLookup(p: Uint8Array): (platform: number, encoding: number, code: number) => number {
+  const view = new DataView(p.buffer, p.byteOffset, p.byteLength);
+  const cmap = sfntTables(p).get('cmap');
+  const subtables = new Map<string, number>();
+  if (cmap) {
+    const count = view.getUint16(cmap.offset + 2);
+    for (let i = 0; i < count; i++) {
+      const at = cmap.offset + 4 + i * 8;
+      subtables.set(
+        `${view.getUint16(at)}/${view.getUint16(at + 2)}`,
+        cmap.offset + view.getUint32(at + 4),
+      );
+    }
+  }
+  return (platform, encoding, code) => {
+    const at = subtables.get(`${platform}/${encoding}`);
+    if (at === undefined) return 0;
+    const format = view.getUint16(at);
+    if (format === 0) return code < 256 ? p[at + 6 + code]! : 0;
+    if (format === 6) {
+      const first = view.getUint16(at + 6);
+      const count = view.getUint16(at + 8);
+      return code >= first && code < first + count
+        ? view.getUint16(at + 10 + (code - first) * 2)
+        : 0;
+    }
+    if (format === 4) {
+      const seg2 = view.getUint16(at + 6);
+      const ends = at + 14;
+      const starts = ends + seg2 + 2;
+      const deltas = starts + seg2;
+      const ranges = deltas + seg2;
+      for (let i = 0; i < seg2; i += 2) {
+        if (view.getUint16(ends + i) < code) continue;
+        const start = view.getUint16(starts + i);
+        if (start > code) return 0;
+        const delta = view.getUint16(deltas + i);
+        const range = view.getUint16(ranges + i);
+        if (range === 0) return (code + delta) & 0xffff;
+        const g = view.getUint16(ranges + i + range + (code - start) * 2);
+        return g === 0 ? 0 : (g + delta) & 0xffff;
+      }
+      return 0;
+    }
+    if (format === 12) {
+      const groups = view.getUint32(at + 12);
+      for (let i = 0; i < groups; i++) {
+        const g = at + 16 + i * 12;
+        const start = view.getUint32(g);
+        if (code >= start && code <= view.getUint32(g + 4)) {
+          return view.getUint32(g + 8) + (code - start);
+        }
+      }
+    }
+    return 0;
+  };
+}
+
+/**
+ * For an embedded TrueType program: whether the glyph a code draws is in it, or null when that
+ * can't be told (then only codes shown on the page are trusted).
+ */
+function trueTypeHas(
+  ctx: PDFContext,
+  program: Uint8Array,
+  subtype: string | undefined,
+  owner: PDFDict,
+): ((code: number, ch: string) => boolean) | null {
+  try {
+    const glyph = glyphTable(program);
+    let gidOf: (code: number, ch: string) => number;
+    if (subtype === 'Type0') {
+      const map = lookup(ctx, get(owner, 'CIDToGIDMap'));
+      if (map === undefined || (map instanceof PDFName && map.decodeText() === 'Identity')) {
+        gidOf = (code) => code;
+      } else if (map instanceof PDFStream) {
+        const bytes = decodeStream(ctx, map, MAX_MAP_BYTES);
+        if (typeof bytes === 'string') return null;
+        gidOf = (code) =>
+          2 * code + 1 < bytes.length ? (bytes[2 * code]! << 8) | bytes[2 * code + 1]! : 0;
+      } else return null;
+    } else {
+      const cmap = cmapLookup(program);
+      // As viewers look a simple TrueType font's codes up: the symbol cmap (either code range),
+      // the Mac Roman one, then Unicode.
+      gidOf = (code, ch) =>
+        cmap(3, 0, code) ||
+        cmap(3, 0, 0xf000 + code) ||
+        cmap(1, 0, code) ||
+        cmap(3, 1, ch.codePointAt(0)!);
+    }
+    return (code, ch) => {
+      const g = glyph(gidOf(code, ch));
+      return g === 'outline' || (g === 'empty' && /^\s$/u.test(ch));
+    };
+  } catch {
+    return null;
+  }
+}
+
+/** Font facts by font dictionary, so a font used on many pages is read once. */
+const factsCache = new WeakMap<PDFDict, FontFacts>();
+
+/**
+ * Facts about a font dictionary for Edit text in place, given the codes shown with it on the
+ * page (`used`). Never throws.
+ */
+export function fontFacts(
+  ctx: PDFContext,
+  dict: PDFDict,
+  info: FontInfo,
+  used?: ReadonlySet<number>,
+): FontFacts {
+  let facts = factsCache.get(dict);
+  if (!facts) {
+    facts = readFacts(ctx, dict, info);
+    factsCache.set(dict, facts);
+  }
+  if (facts.refuse || !facts.pageOnly) return facts;
+  const codes = new Map([...facts.codes].filter(([, code]) => used?.has(code)));
+  return codes.size > 0 ? { ...facts, codes } : { ...facts, codes, refuse: 'no-characters' };
+}
+
+/** Facts about a font dictionary, before the page's own codes are applied. */
+function readFacts(ctx: PDFContext, dict: PDFDict, info: FontInfo): FontFacts {
   const base = nameOf(ctx, get(dict, 'BaseFont')) ?? '';
   const name = base.replace(/^[A-Z]{6}\+/, '');
   const facts: FontFacts = {
@@ -213,9 +378,11 @@ export function fontFacts(ctx: PDFContext, dict: PDFDict, info: FontInfo): FontF
       }
     }
     if (info.refuse) return { ...facts, refuse: 'font-encoding' };
+    let sfnt: Uint8Array | undefined;
     if (facts.embedded === 'truetype' || facts.embedded === 'opentype') {
       const bytes = decodeStream(ctx, program!, MAX_PROGRAM_BYTES);
       if (typeof bytes === 'string') return { ...facts, refuse: 'font-unreadable' };
+      sfnt = bytes;
       const fsType = readFsType(bytes);
       if (fsType !== undefined) {
         facts.fsType = fsType;
@@ -245,9 +412,16 @@ export function fontFacts(ctx: PDFContext, dict: PDFDict, info: FontInfo): FontF
       return { ...facts, refuse: 'no-unicode-map' };
     }
 
+    // A subset may list glyphs it left out: check each in the program, or trust the page.
+    let has: ((code: number, ch: string) => boolean) | null = null;
+    if (facts.embedded !== 'none' && /^[A-Z]{6}\+/.test(base)) {
+      if (facts.embedded === 'truetype' && sfnt) has = trueTypeHas(ctx, sfnt, subtype, owner);
+      if (!has) facts.pageOnly = true;
+    }
     const byChar = new Map<string, number[]>();
     for (const [code, s] of forward) {
       if (!usable(s)) continue;
+      if (has && !has(code, s)) continue;
       const w = info.width(code);
       if (!Number.isFinite(w) || w <= 0) continue;
       const list = byChar.get(s) ?? [];

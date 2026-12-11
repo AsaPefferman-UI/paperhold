@@ -64,7 +64,12 @@ const TWO_LINES =
 describe('inspectText: route 1 facts', () => {
   it('says which lines can take new words in their own font, and what the font can show', async () => {
     const [page] = await inspect(await onePage(TWO_LINES));
-    expect(page!.runs[0]!.inPlace).toEqual({ font: 'F1', scale: 1 });
+    expect(page!.runs[0]!.inPlace).toEqual({
+      font: 'F1',
+      scale: 1,
+      charSpacing: 0,
+      wordSpacing: 0,
+    });
     const font = page!.fonts.find((f) => f.key === 'F1')!;
     expect(font.name).toBe('Helvetica');
     expect(font.chars).toContain('$');

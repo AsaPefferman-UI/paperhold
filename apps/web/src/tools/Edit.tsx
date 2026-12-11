@@ -68,6 +68,7 @@ import {
   round,
   short,
   withoutId,
+  withoutRoute,
   type InPlace,
   ownFontSaves,
   routeOf,
@@ -619,6 +620,8 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
               widths: font.widths,
               ptSize: first.size,
               scale: own.scale,
+              charSpacing: own.charSpacing,
+              wordSpacing: font.wordSpacing ? own.wordSpacing : 0,
               made,
             }
           : undefined;
@@ -962,7 +965,12 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
     const dx = Math.min(0.02, Math.max(0, maxX));
     const dy = Math.min(0.02, Math.max(0, maxY));
     const copies = group.map(
-      (o) => ({ ...o, ...dragPatch(o, 'move', dx, dy), id: nextId.current++ }) as DrawnItem,
+      (o) =>
+        ({
+          ...withoutRoute(o),
+          ...dragPatch(o, 'move', dx, dy),
+          id: nextId.current++,
+        }) as DrawnItem,
     );
     addCopies(
       copies,
@@ -984,7 +992,12 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
       : [0, 0];
     const copies = from.map(
       (o) =>
-        ({ ...o, ...dragPatch(o, 'move', d[0]!, d[1]!), page, id: nextId.current++ }) as DrawnItem,
+        ({
+          ...withoutRoute(o),
+          ...dragPatch(o, 'move', d[0]!, d[1]!),
+          page,
+          id: nextId.current++,
+        }) as DrawnItem,
     );
     // Pasting again goes a little further.
     if (same) clipboard.current = copies.map((c) => ({ ...c }));
@@ -1000,7 +1013,7 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
   /** Copies of the items in the same place on each of the given pages. */
   const repeatOn = (group: DrawnItem[], pages: number[]) => {
     const copies = pages.flatMap((p) =>
-      group.map((o) => ({ ...o, page: p, id: nextId.current++ }) as DrawnItem),
+      group.map((o) => ({ ...withoutRoute(o), page: p, id: nextId.current++ }) as DrawnItem),
     );
     addCopies(
       copies,
@@ -1405,6 +1418,7 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
   const otherPages = items.length - onPage.length;
   const saved = state.status === 'done' ? (state.data as SavedResult | undefined) : undefined;
   const removedAfterSave = (saved?.removed ?? []).reduce((n, r) => n + r.runs, 0);
+  const rewrittenAfterSave = (saved?.rewritten ?? []).reduce((n, r) => n + r.runs, 0);
   const copiesAfterSave = saved?.check?.remaining ?? [];
   const covering = (item: DrawnItem) =>
     item.kind === 'cover' && item.page === page && view.annotations.some((a) => overlaps(a, item));
@@ -2163,6 +2177,15 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
                 : `${removedAfterSave} pieces of text were`}{' '}
               removed. The saved file was read back twice, by Paperhold and by a second PDF reader,
               to check the selected text is gone from where it was.
+            </p>
+          )}
+          {rewrittenAfterSave > 0 && (
+            <p className="notice" role="note">
+              {rewrittenAfterSave === 1
+                ? 'One line was edited in its own font.'
+                : `${rewrittenAfterSave} lines were edited in their own font.`}{' '}
+              The saved file was read back by Paperhold, to check the new words are exactly as
+              written, and by a second PDF reader, to check the old words are gone.
             </p>
           )}
           {copiesAfterSave.length > 0 && (

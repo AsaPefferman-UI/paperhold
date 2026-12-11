@@ -152,7 +152,7 @@ export async function removeRuns(
       cuts.push(...run.ops);
       continue;
     }
-    const { show, scale, glyphs } = rewriteShow(page, run, want);
+    const { show, scale, glyphs } = rewriteShow(page, run, want, interp.used.get(run.font!));
     const [first, ...rest] = run.ops;
     // The chain's own line step (' and ") stays; then the new words; then the chain's Tz back.
     const keep = [first!.keep, scale !== run.scale ? `${num(scale * 100)} Tz` : '', show]
@@ -226,15 +226,27 @@ function pageFont(page: PDFPage, name: string): PDFDict | undefined {
   return d instanceof PDFDict ? d : undefined;
 }
 
-/** Facts about the font a page names `name`, read as the interpreter reads it. */
-export function pageFontFacts(page: PDFPage, name: string): FontFacts | undefined {
+/**
+ * Facts about the font a page names `name`, read as the interpreter reads it, given the codes
+ * the page shows with it.
+ */
+export function pageFontFacts(
+  page: PDFPage,
+  name: string,
+  used: ReadonlySet<number> | undefined,
+): FontFacts | undefined {
   const dict = pageFont(page, name);
   const info = dict ? pageResources(page).font(name) : undefined;
-  return dict && info ? fontFacts(page.doc.context, dict, info) : undefined;
+  return dict && info ? fontFacts(page.doc.context, dict, info, used) : undefined;
 }
 
 /** Route 1 for one chain: its new show operator, or `invalid_input` saying why not. */
-export function rewriteShow(page: PDFPage, run: Run, want: RewriteRequest) {
+export function rewriteShow(
+  page: PDFPage,
+  run: Run,
+  want: RewriteRequest,
+  used: ReadonlySet<number> | undefined,
+) {
   const no = (why: string) => new PdfToolsError('invalid_input', why);
   const text = want.text;
   if (typeof text !== 'string' || text.length === 0 || text.length > 1000 || /[\r\n]/.test(text)) {
@@ -248,7 +260,7 @@ export function rewriteShow(page: PDFPage, run: Run, want: RewriteRequest) {
     throw no('A change is not valid.');
   }
   if (inPlaceRun(run) !== null) throw no('This line can’t be edited in its own font.');
-  const facts = pageFontFacts(page, run.font!);
+  const facts = pageFontFacts(page, run.font!, used);
   if (!facts || facts.refuse) throw no('This line can’t be edited in its own font.');
   const encoded = encodeInFont(facts, text);
   if ('missing' in encoded) {

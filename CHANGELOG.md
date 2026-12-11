@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+## [1.5.0] - 2026-12-11
+
 ### Added
 
 - Edit PDF: **Edit text** (in place of Replace) changes a line's words in the font already in the
@@ -309,7 +311,8 @@ First public release.
 - Landing hero screenshot regenerated with the new header, now `merge-tool.webp` (67 KB; the
   grain made the PNG 323 KB).
 
-[Unreleased]: https://github.com/AsaPefferman-UI/paperhold/compare/v1.4.0...HEAD
+[Unreleased]: https://github.com/AsaPefferman-UI/paperhold/compare/v1.5.0...HEAD
+[1.5.0]: https://github.com/AsaPefferman-UI/paperhold/compare/v1.4.0...v1.5.0
 [1.4.0]: https://github.com/AsaPefferman-UI/paperhold/compare/v1.3.1...v1.4.0
 [1.3.1]: https://github.com/AsaPefferman-UI/paperhold/compare/v1.3.0...v1.3.1
 [1.3.0]: https://github.com/AsaPefferman-UI/paperhold/compare/v1.2.1...v1.3.0

@@ -38,6 +38,7 @@ const run = (
   color: '#000000',
   hidden: false,
   editable: true,
+  inPlace: 'mixed-line',
   replaceable: true,
   group: null,
   ...over,

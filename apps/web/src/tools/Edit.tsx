@@ -68,6 +68,10 @@ import {
   round,
   short,
   withoutId,
+  withoutRoute,
+  type InPlace,
+  ownFontSaves,
+  routeOf,
   type DrawnItem,
   type Item,
   type Kind,
@@ -129,7 +133,7 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
   const drawWidth = Math.min(MAX_DRAW, Math.round(800 * zoom));
   const view = usePage(file?.file ?? null, page, drawWidth);
   const { state, runLocal, cancel, reset } = useOperation('edit');
-  /** Showing the text already on the page, to remove or replace it. */
+  /** Showing the text already on the page, to remove or edit it. */
   const [textMode, setTextMode] = useState(false);
   /** Existing text picked on the page (run ids), in the order picked. */
   const [selectedRuns, setSelectedRuns] = useState<number[]>([]);
@@ -480,11 +484,13 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
     setSelectedRuns([]);
     changed();
     say(
-      before.length > 0
-        ? `${describe(before[0]!)} will be removed, and ${describe(item)} added in its place. Change the text in the settings.`
-        : inPlace
-          ? `${describe(item)} added to page ${page + 1}. Type your text, then press Escape.`
-          : `${describe(item)} added to page ${page + 1}. Use the arrow keys to move it.`,
+      item.kind === 'text' && item.inPlace
+        ? `Editing “${short(item.inPlace.label)}”. Change the words in the settings.`
+        : before.length > 0
+          ? `${describe(before[0]!)} will be removed, and ${describe(item)} added in its place. Change the text in the settings.`
+          : inPlace
+            ? `${describe(item)} added to page ${page + 1}. Type your text, then press Escape.`
+            : `${describe(item)} added to page ${page + 1}. Use the arrow keys to move it.`,
     );
     if (kind === 'text' && inPlace) {
       setInline(id);
@@ -586,23 +592,47 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
       const weight = new Map<TextRun, number>();
       for (const r of picked) weight.set(r, (labeledById.get(r.id)?.label.length ?? 0) + 1);
       const main = [...weight].sort((a, b) => b[1] - a[1])[0]![0];
+      const made = {
+        x: round(clamp(first.box.x, 0, 0.99)),
+        y: round(clamp(Math.min(...picked.map((r) => r.box.y)), 0, 0.99)),
+        font: main.family,
+        bold: main.bold,
+        italic: main.italic,
+        size: clamp(
+          Math.round(main.size * 2) / 2,
+          EDIT_LIMITS.minFontSize,
+          EDIT_LIMITS.maxFontSize,
+        ),
+        color: main.color ?? '#000000',
+      };
+      // One line on its own, in a font that can take new words: Edit text writes it in place.
+      const own = runs.length === 1 && typeof first.inPlace === 'object' ? first.inPlace : null;
+      const font = own && pageText.fonts.find((f) => f.key === own.font);
+      const inPlace: InPlace | undefined =
+        own && font
+          ? {
+              run: first.id,
+              hash: pageText.hash,
+              removal: removal.id,
+              label: removal.label,
+              fontName: font.name,
+              chars: font.chars,
+              widths: font.widths,
+              ptSize: first.size,
+              scale: own.scale,
+              charSpacing: own.charSpacing,
+              wordSpacing: font.wordSpacing ? own.wordSpacing : 0,
+              made,
+            }
+          : undefined;
       add(
         'text',
         undefined,
         {
-          x: round(clamp(first.box.x, 0, 0.99)),
-          y: round(clamp(Math.min(...picked.map((r) => r.box.y)), 0, 0.99)),
+          ...made,
           text: removal.label,
-          font: main.family,
-          bold: main.bold,
-          italic: main.italic,
-          size: clamp(
-            Math.round(main.size * 2) / 2,
-            EDIT_LIMITS.minFontSize,
-            EDIT_LIMITS.maxFontSize,
-          ),
-          color: main.color ?? '#000000',
           fit: round(Math.max(...picked.map((r) => r.box.x + r.box.width)) - first.box.x),
+          ...(inPlace ? { inPlace } : {}),
         },
         [removal],
       );
@@ -935,7 +965,12 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
     const dx = Math.min(0.02, Math.max(0, maxX));
     const dy = Math.min(0.02, Math.max(0, maxY));
     const copies = group.map(
-      (o) => ({ ...o, ...dragPatch(o, 'move', dx, dy), id: nextId.current++ }) as DrawnItem,
+      (o) =>
+        ({
+          ...withoutRoute(o),
+          ...dragPatch(o, 'move', dx, dy),
+          id: nextId.current++,
+        }) as DrawnItem,
     );
     addCopies(
       copies,
@@ -957,7 +992,12 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
       : [0, 0];
     const copies = from.map(
       (o) =>
-        ({ ...o, ...dragPatch(o, 'move', d[0]!, d[1]!), page, id: nextId.current++ }) as DrawnItem,
+        ({
+          ...withoutRoute(o),
+          ...dragPatch(o, 'move', d[0]!, d[1]!),
+          page,
+          id: nextId.current++,
+        }) as DrawnItem,
     );
     // Pasting again goes a little further.
     if (same) clipboard.current = copies.map((c) => ({ ...c }));
@@ -973,7 +1013,7 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
   /** Copies of the items in the same place on each of the given pages. */
   const repeatOn = (group: DrawnItem[], pages: number[]) => {
     const copies = pages.flatMap((p) =>
-      group.map((o) => ({ ...o, page: p, id: nextId.current++ }) as DrawnItem),
+      group.map((o) => ({ ...withoutRoute(o), page: p, id: nextId.current++ }) as DrawnItem),
     );
     addCopies(
       copies,
@@ -1125,13 +1165,15 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
     const buffers = await Promise.all(used.map((i) => images[i]!.blob.arrayBuffer()));
     const onPicture = (it: Item) =>
       picturePages.has(it.page) && (it.kind === 'removeText' || it.kind === 'redact');
+    const own = ownFontSaves(items, picturePages);
     const edits: EditItem[] = items
-      .filter((it) => !onPicture(it))
+      .filter((it) => !onPicture(it) && !own.replaced(it))
       .map((it) =>
         it.kind === 'redact' ? { ...it, hash: text.pages.get(it.page)?.hash ?? '' } : it,
       )
       .map(withoutId)
       .map((it) => (it.kind === 'image' ? { ...it, image: used.indexOf(it.image) } : it));
+    edits.push(...own.rewrites);
     const { renderPicture } = picturePages.size > 0 ? await import('../lib/thumbnails.ts') : {};
     for (const p of [...picturePages].sort((a, b) => a - b)) {
       // Drawn from the page with its text removals already made, so removed text can't come
@@ -1180,8 +1222,9 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
           all: text.pages.get(page)?.runs ?? runs,
         });
       };
+      const unchanged = ownFontSaves(items, picturePages).unchanged;
       for (const it of items) {
-        if (it.kind === 'removeText') mark(it.page, it.removed);
+        if (it.kind === 'removeText' && !unchanged.has(it.id)) mark(it.page, it.removed);
         // A redaction's text goes too, and is looked for elsewhere in the file.
         if (it.kind === 'redact') mark(it.page, underOf(it)?.runs ?? []);
       }
@@ -1232,6 +1275,7 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
             !checked(e.page) ||
             e.kind === 'redact' ||
             e.kind === 'removeText' ||
+            e.kind === 'rewriteText' ||
             e.kind === 'redactPage',
         );
         const proof = await pool().run(
@@ -1276,7 +1320,10 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
     });
 
   const badText = items.find(
-    (it) => it.kind === 'text' && unsupportedCharacters(it.text).length > 0,
+    (it) =>
+      it.kind === 'text' &&
+      routeOf(it)?.route !== 'original' &&
+      unsupportedCharacters(it.text).length > 0,
   );
   const emptyText = items.find((it) => it.kind === 'text' && it.text.trim() === '');
   const showResult =
@@ -1371,6 +1418,7 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
   const otherPages = items.length - onPage.length;
   const saved = state.status === 'done' ? (state.data as SavedResult | undefined) : undefined;
   const removedAfterSave = (saved?.removed ?? []).reduce((n, r) => n + r.runs, 0);
+  const rewrittenAfterSave = (saved?.rewritten ?? []).reduce((n, r) => n + r.runs, 0);
   const copiesAfterSave = saved?.check?.remaining ?? [];
   const covering = (item: DrawnItem) =>
     item.kind === 'cover' && item.page === page && view.annotations.some((a) => overlaps(a, item));
@@ -1400,7 +1448,7 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
           accept={tool.accept}
           isAccepted={isPdf}
           label="Choose a PDF or drop it here"
-          hint="Then add text, images and shapes, or remove or replace text already on the pages."
+          hint="Then add text, images and shapes, or remove or edit text already on the pages."
           file={file}
           onChange={open}
         />
@@ -1481,7 +1529,7 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
                     say(
                       textMode
                         ? 'Existing text hidden.'
-                        : 'Existing text shown. Pick a piece of text on the page or in “Text on this page” to remove or replace it.',
+                        : 'Existing text shown. Pick a piece of text on the page or in “Text on this page” to remove or edit it.',
                     );
                   }}
                 >
@@ -1939,7 +1987,7 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
                 ) : (
                   <p className="hint">
                     Add something with the buttons above, or select an item to change it. To remove
-                    or replace text already on the page, choose “Existing text”.
+                    or edit text already on the page, choose “Existing text”.
                   </p>
                 )}
               </div>
@@ -2129,6 +2177,15 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
                 : `${removedAfterSave} pieces of text were`}{' '}
               removed. The saved file was read back twice, by Paperhold and by a second PDF reader,
               to check the selected text is gone from where it was.
+            </p>
+          )}
+          {rewrittenAfterSave > 0 && (
+            <p className="notice" role="note">
+              {rewrittenAfterSave === 1
+                ? 'One line was edited in its own font.'
+                : `${rewrittenAfterSave} lines were edited in their own font.`}{' '}
+              The saved file was read back by Paperhold, to check the new words are exactly as
+              written, and by a second PDF reader, to check the old words are gone.
             </p>
           )}
           {copiesAfterSave.length > 0 && (

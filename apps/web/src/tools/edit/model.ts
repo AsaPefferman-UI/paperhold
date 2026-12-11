@@ -12,13 +12,175 @@ import type { PageBox } from '../../lib/thumbnails.ts';
 export type Removal = Extract<EditItem, { kind: 'removeText' }>;
 /** Made when saving, from the page's redaction boxes; never an item in the editor. */
 type PagePicture = Extract<EditItem, { kind: 'redactPage' }>;
-export type Drawn = Exclude<EditItem, Removal | PagePicture>;
+/** Made when saving, from an Edit text box (see `ownFontSaves`); never an item in the editor. */
+type Rewrite = Extract<EditItem, { kind: 'rewriteText' }>;
+export type Drawn = Exclude<EditItem, Removal | PagePicture | Rewrite>;
 /**
  * Something drawn on the page. Editor only, not sent to the op: `fit`, for text replacing
  * existing text, how wide the replaced text was, as a fraction of the page width; `picture`, on
  * a redaction box, that its page is turned into a picture when saved.
  */
-export type DrawnItem = Drawn & { id: number; fit?: number; picture?: boolean };
+export type DrawnItem = Drawn & {
+  id: number;
+  fit?: number;
+  picture?: boolean;
+  /** Edit text (ADR 0010): the line this text box was made from, and its font in the file. */
+  inPlace?: InPlace;
+  /** Horizontal scaling in percent, when the user chose Squeeze to fit (route 1 only). */
+  squeeze?: number;
+};
+
+/**
+ * A text box made by Edit text from one line. While it keeps the line's place and style and
+ * the line's own font can show every character, it is saved by rewriting that line in its font
+ * (route 1); otherwise by removing the line and drawing the box in a standard font (route 3).
+ */
+export interface InPlace {
+  run: number;
+  hash: string;
+  /** Id of the removal item made with it. */
+  removal: number;
+  /** The words the line had, as pdf.js read them. */
+  label: string;
+  /** The font's name in the file, and what it can show (each character's width in 1/1000 em). */
+  fontName: string;
+  chars: string;
+  widths: number[];
+  /** The line's size as drawn (pt) and horizontal scaling. */
+  ptSize: number;
+  scale: number;
+  /** Character spacing, and word spacing where it applies to the space, in em. */
+  charSpacing: number;
+  wordSpacing: number;
+  /** The text box as made: route 1 needs it unchanged. */
+  made: {
+    x: number;
+    y: number;
+    size: number;
+    font: FontFamily;
+    bold: boolean;
+    italic: boolean;
+    color: string;
+  };
+}
+
+type TextItem = Extract<DrawnItem, { kind: 'text' }>;
+
+/** Characters of `text` the line's own font can't show. */
+export function missingInFont(inPlace: InPlace, text: string): string[] {
+  const have = new Set(inPlace.chars);
+  return [...new Set([...text].filter((c) => !have.has(c)))];
+}
+
+/** Whether the box still has the place and style it was made with. */
+const untouched = (item: TextItem, m: InPlace['made']) =>
+  item.x === m.x &&
+  item.y === m.y &&
+  item.size === m.size &&
+  item.font === m.font &&
+  item.bold === m.bold &&
+  item.italic === m.italic &&
+  item.color === m.color;
+
+/**
+ * How an Edit text box will be saved: in the line's own font ('original'), or as a standard-font
+ * box with the line removed ('standard'), and why. Null for other text boxes.
+ */
+export function routeOf(
+  item: Item,
+):
+  | { route: 'original' }
+  | { route: 'standard'; why: 'moved' | 'lines' | 'missing'; missing: string[] }
+  | null {
+  if (item.kind !== 'text' || !item.inPlace) return null;
+  if (!untouched(item, item.inPlace.made)) return { route: 'standard', why: 'moved', missing: [] };
+  if (item.text.includes('\n')) return { route: 'standard', why: 'lines', missing: [] };
+  const missing = missingInFont(item.inPlace, item.text);
+  if (missing.length > 0) return { route: 'standard', why: 'missing', missing };
+  return { route: 'original' };
+}
+
+/**
+ * The Edit text boxes that will be saved in their line's own font, by the id of the removal
+ * made with each: those become one rewriteText item, sent in place of the box and the removal.
+ * `unchanged` boxes still have the line's words, so neither is sent and the line stays as it is.
+ */
+export function ownFontSaves(items: Item[], picturePages: Set<number>) {
+  const boxes = new Map<number, TextItem & { inPlace: InPlace }>();
+  const unchanged = new Set<number>();
+  for (const it of items) {
+    if (it.kind !== 'text' || !it.inPlace || picturePages.has(it.page)) continue;
+    if (routeOf(it)?.route !== 'original') continue;
+    boxes.set(it.inPlace.removal, it as TextItem & { inPlace: InPlace });
+    if (it.text === it.inPlace.label && !it.squeeze) unchanged.add(it.inPlace.removal);
+  }
+  const ids = new Set([...boxes.values()].map((b) => b.id));
+  /** Whether an item is replaced by a rewrite (or by nothing, when unchanged). */
+  const replaced = (it: Item) =>
+    (it.kind === 'removeText' && boxes.has(it.id)) || (it.kind === 'text' && ids.has(it.id));
+  const rewrites: EditItem[] = [...boxes]
+    .filter(([removal]) => !unchanged.has(removal))
+    .map(([, b]) => ({
+      kind: 'rewriteText',
+      page: b.page,
+      hash: b.inPlace.hash,
+      run: b.inPlace.run,
+      text: b.text,
+      ...(b.squeeze ? { squeeze: b.squeeze } : {}),
+    }));
+  return { replaced, rewrites, unchanged };
+}
+
+/** A copy of a drawn item without its tie to a line in the file (pasted or duplicated). */
+export function withoutRoute<T extends DrawnItem>(item: T): T {
+  if (item.kind !== 'text' || (!item.inPlace && item.squeeze === undefined)) return item;
+  const copy = { ...item };
+  delete copy.inPlace;
+  delete copy.squeeze;
+  return copy;
+}
+
+/**
+ * Edit text boxes keep their tie to a line only while that line's removal is still there, on the
+ * same page, and no earlier box claims it: Keep, delete or paste otherwise turn the box into a
+ * plain standard-font box. Returns `items` itself when nothing changes.
+ */
+export function keepRoutes(items: Item[]): Item[] {
+  const removals = new Map(
+    items.flatMap((it) => (it.kind === 'removeText' ? [[it.id, it] as const] : [])),
+  );
+  const claimed = new Set<number>();
+  let changed = false;
+  const out = items.map((it) => {
+    if (it.kind !== 'text' || (!it.inPlace && it.squeeze === undefined)) return it;
+    const r = it.inPlace ? removals.get(it.inPlace.removal) : undefined;
+    if (
+      it.inPlace &&
+      r &&
+      r.page === it.page &&
+      r.runs.length === 1 &&
+      r.runs[0] === it.inPlace.run &&
+      !claimed.has(r.id)
+    ) {
+      claimed.add(r.id);
+      return it;
+    }
+    changed = true;
+    return withoutRoute(it);
+  });
+  return changed ? out : items;
+}
+
+/** Width of `text` in the line's own font, in points (before any squeeze). */
+export function widthInFont(inPlace: InPlace, text: string): number {
+  let w = 0;
+  const list = [...inPlace.chars];
+  for (const c of text) {
+    w += (inPlace.widths[list.indexOf(c)] ?? 0) / 1000 + inPlace.charSpacing;
+    if (c === ' ') w += inPlace.wordSpacing;
+  }
+  return w * inPlace.ptSize * inPlace.scale;
+}
 /** Text already on the page, marked for removal (one run, or a group removed together). */
 export type RemovalItem = Removal & { id: number; label: string; removed: TextRun[] };
 export type Item = DrawnItem | RemovalItem;
@@ -109,6 +271,8 @@ export function withoutId(item: Item): EditItem {
   delete copy.id;
   delete copy.fit;
   delete copy.picture;
+  delete copy.inPlace;
+  delete copy.squeeze;
   return copy as EditItem;
 }
 

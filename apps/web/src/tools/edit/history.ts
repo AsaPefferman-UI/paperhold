@@ -1,6 +1,6 @@
 // Edit history: every change to the item list is one undo step (up to 200), except live updates
 // while typing or dragging, which follow a checkpoint.
-import type { Item, Patch } from './model.ts';
+import { type Item, keepRoutes, type Patch } from './model.ts';
 
 export interface History {
   past: Item[][];
@@ -23,6 +23,12 @@ export type Action =
 export const EMPTY_HISTORY: History = { past: [], present: [], future: [] };
 
 export function reducer(h: History, a: Action): History {
+  const next = step(h, a);
+  const present = keepRoutes(next.present);
+  return present === next.present ? next : { ...next, present };
+}
+
+function step(h: History, a: Action): History {
   const commit = (present: Item[]): History => ({
     past: [...h.past, h.present].slice(-200),
     present,

@@ -17,9 +17,10 @@ import { visualPage } from '../src/stamp.ts';
  * the page's removable runs (whole groups). 'stale': the same with a wrong page hash, which
  * must fail with invalid_input. 'redact': a redaction box at a random place on the first page
  * (refused with a typed error, or applied and verified). 'picture': the first page turned into
- * a white picture of the right shape, black under a random box.
+ * a white picture of the right shape, black under a random box. 'rewrite': a line that can take
+ * new words in its own font gets random characters that font can show (sometimes squeezed).
  */
-export type Auto = 'remove' | 'stale' | 'redact' | 'picture';
+export type Auto = 'remove' | 'stale' | 'redact' | 'picture' | 'rewrite';
 
 export type CaseResult =
   | { outcome: 'ok' }
@@ -85,6 +86,34 @@ async function prepare(args: EditArgs, auto: Auto, pick: number): Promise<EditAr
   {
     const all = await runOp('inspectText', { file: args.file }, ctx);
     pages.splice(0, pages.length, ...(all.data as InspectTextResult).pages);
+  }
+  if (auto === 'rewrite') {
+    const random = rng(Math.floor(pick * 2 ** 31));
+    const target = pages.find((p) => p.runs.some((r) => typeof r.inPlace === 'object'));
+    if (!target) return null;
+    const lines = target.runs.filter((r) => typeof r.inPlace === 'object');
+    const run = lines[Math.floor(random() * lines.length)]!;
+    const key = (run.inPlace as { font: string }).font;
+    const chars = [...(target.fonts.find((f) => f.key === key)?.chars ?? '')];
+    if (chars.length === 0) return null;
+    const text = Array.from(
+      { length: 1 + Math.floor(random() * 24) },
+      () => chars[Math.floor(random() * chars.length)]!,
+    ).join('');
+    const squeeze = random() < 0.3 ? 90 + Math.floor(random() * 11) : undefined;
+    return {
+      ...args,
+      edits: [
+        {
+          kind: 'rewriteText',
+          page: target.index,
+          hash: target.hash,
+          run: run.id,
+          text,
+          ...(squeeze !== undefined ? { squeeze } : {}),
+        },
+      ],
+    };
   }
   const page = pages.find((p) => p.runs.some((r) => r.editable === true));
   if (!page) return null;

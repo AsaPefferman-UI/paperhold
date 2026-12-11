@@ -1,4 +1,4 @@
-// Settings for a piece of text already on the page: remove it, replace it, or why it can't be.
+// Settings for a piece of text already on the page: remove it, edit it, or why it can't be.
 import type { TextRun } from '@pdf-tools/core';
 import type { LabeledRun } from '../../lib/existingText.ts';
 import { REASONS, type RemovalItem } from './model.ts';
@@ -78,14 +78,16 @@ export function RunSettings({
         </button>
         {level && (
           <button type="button" className="button" onClick={() => onRemove(true)}>
-            Replace
+            Edit text
           </button>
         )}
         {line}
       </div>
       {level && (
         <p className="hint">
-          Replace removes this text and adds new text in its place, in the closest standard font.
+          {typeof run.inPlace === 'object'
+            ? 'Edit text changes the words in this line’s own font, kept in the file, when it has every character you type; otherwise in the closest standard font.'
+            : 'Edit text removes this text and adds your words in its place, in the closest standard font.'}
         </p>
       )}
     </div>

@@ -16,7 +16,15 @@ import {
 } from 'pdf-lib';
 import { PdfToolsError } from '../errors.ts';
 import type { Run, ShowOp } from './interpreter.ts';
-import { decodeStream, MAX_CONTENT_BYTES, readContent, readPageText, sha256 } from './page.ts';
+import { encodeInFont, type FontFacts, fontFacts } from './fontmap.ts';
+import {
+  decodeStream,
+  MAX_CONTENT_BYTES,
+  pageResources,
+  readContent,
+  readPageText,
+  sha256,
+} from './page.ts';
 
 /** Cut the ops' byte ranges out of `content`, leaving their `keep` text in their place. */
 export function splice(content: Uint8Array, ops: ShowOp[]): Uint8Array {
@@ -54,7 +62,48 @@ export interface Removal {
   oldStreams: string[];
   /** The page's old /Contents references: none may survive unless an unedited page uses it. */
   oldRefs: string[];
+  /** Chains rewritten in place (Edit text, route 1): each must read back exactly as written. */
+  rewrites?: Rewrite[];
 }
+
+/** What a chain rewritten in place must read back as. */
+export interface Rewrite {
+  /** The original chain's id: the new chain stands where it stood among the kept chains. */
+  id: number;
+  /** The new show operator, exactly as written (`<codes> Tj`). */
+  show: string;
+  glyphs: number;
+  font: string;
+  fontSize: number;
+  matrix: Run['matrix'];
+  /** Tz / 100 the new chain is drawn with. */
+  scale: number;
+}
+
+/** New words for a chain, drawn in the chain's own font (ADR 0010, route 1). */
+export interface RewriteRequest {
+  text: string;
+  /** Horizontal scaling in percent (90 to 100), only when the user chose Squeeze to fit. */
+  squeeze?: number;
+}
+
+/** Whether a chain is level, upright text (no rotation or skew). */
+const isLevel = (m: Run['matrix']) =>
+  Math.abs(m[1]) <= 1e-9 * Math.abs(m[0]) &&
+  Math.abs(m[2]) <= 1e-9 * Math.abs(m[3]) &&
+  m[0] > 0 &&
+  m[3] > 0;
+
+const hex = (codes: number[], length: 1 | 2) =>
+  codes
+    .map((c) =>
+      c
+        .toString(16)
+        .toUpperCase()
+        .padStart(length * 2, '0'),
+    )
+    .join('');
+const num = (n: number) => String(Math.round(n * 10_000) / 10_000);
 
 /**
  * Remove chains (by id) from a page, after checking the page's content still has `hash`.
@@ -67,6 +116,7 @@ export async function removeRuns(
   page: PDFPage,
   hash: string,
   ids: number[],
+  rewrite: Map<number, RewriteRequest> = new Map(),
 ): Promise<Removal> {
   const text = readPageText(page);
   if (!text.content) throw new PdfToolsError('invalid_input', 'This page’s text can’t be edited.');
@@ -82,7 +132,7 @@ export async function removeRuns(
   }
   const byId = new Map(interp.runs.map((r) => [r.id, r]));
   const removed: Run[] = [];
-  for (const id of new Set(ids)) {
+  for (const id of new Set([...ids, ...rewrite.keys()])) {
     const run = byId.get(id);
     if (!run) throw new PdfToolsError('invalid_input', 'Some text to remove was not found.');
     if (run.refuse) {
@@ -90,9 +140,37 @@ export async function removeRuns(
     }
     removed.push(run);
   }
+  if (ids.some((id) => rewrite.has(id))) {
+    throw new PdfToolsError('invalid_input', 'The same text can’t be both removed and edited.');
+  }
   const gone = new Set(removed.map((r) => r.id));
+  const rewrites: Rewrite[] = [];
+  const cuts: ShowOp[] = [];
+  for (const run of removed) {
+    const want = rewrite.get(run.id);
+    if (!want) {
+      cuts.push(...run.ops);
+      continue;
+    }
+    const { show, scale, glyphs } = rewriteShow(page, run, want, interp.used.get(run.font!));
+    const [first, ...rest] = run.ops;
+    // The chain's own line step (' and ") stays; then the new words; then the chain's Tz back.
+    const keep = [first!.keep, scale !== run.scale ? `${num(scale * 100)} Tz` : '', show]
+      .concat(scale !== run.scale ? [`${num(run.scale * 100)} Tz`] : [])
+      .filter(Boolean)
+      .join(' ');
+    cuts.push({ ...first!, keep }, ...rest);
+    rewrites.push({
+      id: run.id,
+      show,
+      glyphs,
+      font: run.font!,
+      fontSize: run.fontSize,
+      matrix: run.matrix,
+      scale,
+    });
+  }
   // A span of replacement text goes only with all of its text, and then its BDC/EMC go too.
-  const cuts: ShowOp[] = removed.flatMap((r) => r.ops);
   for (const span of interp.spans) {
     if (!span.runs.some((id) => gone.has(id))) continue;
     if (!span.runs.every((id) => gone.has(id)) || span.cuts.length !== 2) {
@@ -112,7 +190,88 @@ export async function removeRuns(
   page.node.set(PDFName.of('Contents'), ctx.register(ctx.flateStream(splice(text.content, cuts))));
   page.node.delete(PDFName.of('Thumb'));
   page.node.delete(PDFName.of('PieceInfo'));
-  return { removed, kept, original: text.content, oldStreams, oldRefs };
+  return {
+    removed,
+    kept,
+    original: text.content,
+    oldStreams,
+    oldRefs,
+    ...(rewrites.length > 0 ? { rewrites } : {}),
+  };
+}
+
+/** Why a chain can't be rewritten in its own font, apart from its font (null when it can). */
+export type InPlaceRunReason = 'mixed-line' | 'not-level' | 'hidden' | 'replacement-text';
+
+export function inPlaceRun(run: Run): InPlaceRunReason | null {
+  if (!run.uniform || run.font === null) return 'mixed-line';
+  if (run.hidden) return 'hidden';
+  if (run.spans.length > 0 || run.group !== null) return 'replacement-text';
+  if (!isLevel(run.matrix)) return 'not-level';
+  return null;
+}
+
+/** The font dictionary a page's resources name `name`, if any. */
+function pageFont(page: PDFPage, name: string): PDFDict | undefined {
+  let resources: PDFDict | undefined;
+  try {
+    resources = page.node.Resources();
+  } catch {
+    return undefined;
+  }
+  const ctx = page.doc.context;
+  const deref = (v: PDFObject | undefined) => (v instanceof PDFRef ? ctx.lookup(v) : v);
+  const fonts = deref(resources?.get(PDFName.of('Font')));
+  const d = fonts instanceof PDFDict ? deref(fonts.get(PDFName.of(name))) : undefined;
+  return d instanceof PDFDict ? d : undefined;
+}
+
+/**
+ * Facts about the font a page names `name`, read as the interpreter reads it, given the codes
+ * the page shows with it.
+ */
+export function pageFontFacts(
+  page: PDFPage,
+  name: string,
+  used: ReadonlySet<number> | undefined,
+): FontFacts | undefined {
+  const dict = pageFont(page, name);
+  const info = dict ? pageResources(page).font(name) : undefined;
+  return dict && info ? fontFacts(page.doc.context, dict, info, used) : undefined;
+}
+
+/** Route 1 for one chain: its new show operator, or `invalid_input` saying why not. */
+export function rewriteShow(
+  page: PDFPage,
+  run: Run,
+  want: RewriteRequest,
+  used: ReadonlySet<number> | undefined,
+) {
+  const no = (why: string) => new PdfToolsError('invalid_input', why);
+  const text = want.text;
+  if (typeof text !== 'string' || text.length === 0 || text.length > 1000 || /[\r\n]/.test(text)) {
+    throw no('Edited text must be one line of 1 to 1,000 characters.');
+  }
+  const squeeze = want.squeeze;
+  if (
+    squeeze !== undefined &&
+    (typeof squeeze !== 'number' || !Number.isInteger(squeeze) || squeeze < 90 || squeeze > 100)
+  ) {
+    throw no('A change is not valid.');
+  }
+  if (inPlaceRun(run) !== null) throw no('This line can’t be edited in its own font.');
+  const facts = pageFontFacts(page, run.font!, used);
+  if (!facts || facts.refuse) throw no('This line can’t be edited in its own font.');
+  const encoded = encodeInFont(facts, text);
+  if ('missing' in encoded) {
+    throw no(`These characters aren’t in this line’s font: ${encoded.missing.join(' ')}`);
+  }
+  const scale = squeeze === undefined ? run.scale : (run.scale * squeeze) / 100;
+  return {
+    show: `<${hex(encoded.codes, facts.codeLength)}> Tj`,
+    scale,
+    glyphs: encoded.codes.length,
+  };
 }
 
 /** Children of a PDF object: the refs it points to, and direct containers to walk. */
@@ -251,9 +410,28 @@ export async function verifyRemovals(
     const text = readPageText(page!);
     if (!text.content || text.refuse || text.interpretation.refuse) fail('a page can’t be read');
     const now = text.interpretation.runs;
-    if (now.length < removal.kept.length) fail('some text that should stay is gone');
-    for (const [k, before] of removal.kept.entries()) {
+    // Kept chains and rewritten ones, in the order they were on the page.
+    const expected: (Run | Rewrite)[] = [...removal.kept, ...(removal.rewrites ?? [])].sort(
+      (x, y) => x.id - y.id,
+    );
+    if (now.length < expected.length) fail('some text that should stay is gone');
+    for (const [k, before] of expected.entries()) {
       const after = now[k]!;
+      if ('show' in before) {
+        const ops = opBytes(text.content!, after);
+        if (
+          ops.length !== 1 ||
+          new TextDecoder('latin1').decode(ops[0]) !== before.show ||
+          after.glyphs !== before.glyphs ||
+          after.font !== before.font ||
+          after.fontSize !== before.fontSize ||
+          Math.abs(after.scale - before.scale) > 1e-6 ||
+          !sameMatrix(before.matrix, after.matrix)
+        ) {
+          fail('edited text did not read back as written');
+        }
+        continue;
+      }
       const a = opBytes(removal.original, before);
       const b = opBytes(text.content!, after);
       if (

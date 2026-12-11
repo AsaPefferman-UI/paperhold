@@ -2,7 +2,9 @@
 // only authority on what can be removed; the editor labels runs from pdf.js and only offers a
 // run that pdf.js also sees there.
 import { PDFArray, PDFName, type PDFPage, PDFRef } from 'pdf-lib';
+import { type FontFacts, type InPlaceReason } from '../content/fontmap.ts';
 import { apply, type Run } from '../content/interpreter.ts';
+import { inPlaceRun, type InPlaceRunReason, pageFontFacts } from '../content/remove.ts';
 import { type PageReason, readPageText, sha256 } from '../content/page.ts';
 import { PdfToolsError } from '../errors.ts';
 import { forFile, loadPdf } from '../pdf.ts';
@@ -51,6 +53,33 @@ export interface TextRun {
    * the group's first run id, or null.
    */
   group: number | null;
+  /**
+   * Edit text, route 1 (ADR 0010): the page font (`PageTextInfo.fonts` key) and horizontal
+   * scaling to write new words with, or why this line can't take new words in its own font.
+   */
+  inPlace:
+    | {
+        font: string;
+        scale: number;
+        /** Character and word spacing, as fractions of the font size (em). */
+        charSpacing: number;
+        wordSpacing: number;
+      }
+    | InPlaceRunReason
+    | InPlaceReason;
+}
+
+/** A font the page uses, as Edit text needs it in the editor. */
+export interface PageFont {
+  /** The page's resource name for it. */
+  key: string;
+  /** Its name without a subset prefix, e.g. "Georgia" or "ArialMT". */
+  name: string;
+  /** Every character it can show (at most 4,096), and each one's width in 1/1000 em. */
+  chars: string;
+  widths: number[];
+  /** Word spacing (Tw) applies to its space: a one-byte font whose space is code 32. */
+  wordSpacing: boolean;
 }
 
 export interface PageTextInfo {
@@ -74,6 +103,8 @@ export interface PageTextInfo {
    * new stream for this page only, so the text stays on those pages.
    */
   sharedWith: number[];
+  /** Fonts that lines on this page can be edited in (see `TextRun.inPlace`). */
+  fonts: PageFont[];
 }
 
 export interface InspectTextResult {
@@ -115,7 +146,11 @@ function isSimilarity(m: Run['matrix']): boolean {
   return Math.abs(m[0] - m[3]) <= eps && Math.abs(m[1] + m[2]) <= eps;
 }
 
-export function describeRun(page: PDFPage, run: Run, pageRefuse: TextRunReason | null): TextRun {
+export function describeRun(
+  page: PDFPage,
+  run: Run,
+  pageRefuse: TextRunReason | null,
+): Omit<TextRun, 'inPlace'> {
   const quad = run.quad.map(([x, y]) => toFractions(page, x, y));
   const m = run.matrix;
   const [ox, oy] = apply(m, 0, 0);
@@ -180,7 +215,43 @@ export async function inspectPage(
 ): Promise<PageTextInfo & { content: Uint8Array | null }> {
   const text = readPageText(page);
   const refuse = fileRefuse ?? text.refuse ?? text.interpretation.refuse;
-  const runs = text.interpretation.runs.map((r) => describeRun(page, r, refuse));
+  const facts = new Map<string, FontFacts | undefined>();
+  const fonts: PageFont[] = [];
+  const runs = text.interpretation.runs.map((r) => {
+    const described = describeRun(page, r, refuse);
+    return { ...described, inPlace: inPlaceOf(r, described.editable === true) };
+  });
+  function inPlaceOf(run: Run, editable: boolean): TextRun['inPlace'] {
+    if (!editable) return 'mixed-line';
+    const why = inPlaceRun(run);
+    if (why) return why;
+    const key = run.font!;
+    if (!facts.has(key)) {
+      const f = pageFontFacts(page, key, text.interpretation.used.get(key));
+      facts.set(key, f);
+      if (f && !f.refuse) {
+        const chars = [...f.codes.keys()];
+        fonts.push({
+          key,
+          name: f.name,
+          chars: chars.join(''),
+          widths: chars.map((c) => round(f.width(f.codes.get(c)!))),
+          wordSpacing: f.codeLength === 1 && f.codes.get(' ') === 32,
+        });
+      }
+    }
+    const f = facts.get(key);
+    if (!f) return 'font-unreadable';
+    const em = (v: number) => (run.fontSize === 0 ? 0 : v / run.fontSize);
+    return (
+      f.refuse ?? {
+        font: key,
+        scale: run.scale,
+        charSpacing: em(run.charSpacing),
+        wordSpacing: em(run.wordSpacing),
+      }
+    );
+  }
   const area = ([x1, y1, x2, y2]: number[]) =>
     boxOf([toFractions(page, x1!, y1!), toFractions(page, x2!, y2!)]);
   const graphics = text.interpretation.forms.map(area);
@@ -199,6 +270,7 @@ export async function inspectPage(
     drawn,
     annotations,
     sharedWith,
+    fonts,
     content: text.content,
   };
 }
@@ -226,8 +298,9 @@ export async function inspectText(args: InspectTextArgs, ctx: OpContext): Promis
       if (total > INSPECT_LIMITS.runsPerFile) {
         throw new PdfToolsError('too_large', 'This PDF has too much text to edit at once.');
       }
-      const { index, hash, refuse, runs, graphics, drawn, annotations, sharedWith } = info;
-      pages.push({ index, hash, refuse, runs, graphics, drawn, annotations, sharedWith });
+      const page: PageTextInfo & { content?: Uint8Array | null } = { ...info };
+      delete page.content;
+      pages.push(page);
       ctx.progress((i + 1) / wanted.length);
     }
     const data: InspectTextResult = { pages };

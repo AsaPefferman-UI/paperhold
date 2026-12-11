@@ -1,5 +1,5 @@
 # Self-host image: static build served by unprivileged nginx with the production CSP.
-FROM node:26-slim AS build
+FROM node:26.15.0-slim AS build
 WORKDIR /app
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml .npmrc ./
 # Node 25+ no longer ships corepack: install the pnpm version pinned in package.json.

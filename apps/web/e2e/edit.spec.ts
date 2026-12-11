@@ -1375,6 +1375,9 @@ async function drawRedaction(page: Page, a: { x: number; y: number }, b: { x: nu
   await page.mouse.up();
   // Wait for the box to be added (and take focus) before anything else is done.
   await expect(page.locator('.edit-item').last()).toBeFocused();
+  // And for the check of what is under it: its result is longer than "Checking…" and moves the
+  // settings below it, so a click aimed while it runs can land where a control used to be.
+  await expect(page.getByText('Checking what is under the box…')).toHaveCount(0);
 }
 
 const SECRET_LINE =

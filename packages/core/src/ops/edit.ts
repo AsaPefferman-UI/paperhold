@@ -770,10 +770,14 @@ export async function edit(args: EditArgs, ctx: OpContext): Promise<OpOutput> {
       const checked = new Map<number, Removal>([...removals, ...pictured]);
       // Something other than a page's /Contents still uses an edited page's old content (a
       // comment's appearance, a font entry...): saving would keep a copy of the removed text.
-      if (oldContentKept(doc, checked)) {
+      const kept = oldContentKept(doc, checked);
+      if (kept.length > 0) {
+        const list = kept.map((i) => i + 1).join(', ');
+        const which =
+          kept.length === 1 ? `Page ${list}’s content is` : `The content of pages ${list} is`;
         throw new PdfToolsError(
           'unsupported',
-          'This page’s text is also used by another part of the file, such as a comment, so it can’t be removed without leaving a copy. No file was made.',
+          `${which} also used by another part of the file, such as a comment, so it can’t be changed without leaving a copy of what was removed. No file was made.`,
         );
       }
       bytes = await savePdf(doc);

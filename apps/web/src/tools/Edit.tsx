@@ -1973,7 +1973,7 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
                 ) : (
                   <p className="hint">
                     Add something with the buttons above, or select an item to change it. To remove
-                    or replace text already on the page, choose “Existing text”.
+                    or edit text already on the page, choose “Existing text”.
                   </p>
                 )}
               </div>

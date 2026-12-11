@@ -156,8 +156,9 @@ export function Properties({
           {pct('x', 'From left', item.x, 99)}
           {pct('y', 'From top', item.y, 99)}
           <p className="hint field-wide" id="edit-text-help">
-            Latin letters, digits and common punctuation only. The saved text uses the standard PDF
-            font chosen above.
+            {route?.route === 'original'
+              ? 'Saved in this line’s own font, so only the characters it already has can be used. Moving or restyling the text uses the standard PDF font chosen above.'
+              : 'Latin letters, digits and common punctuation only. The saved text uses the standard PDF font chosen above.'}
           </p>
         </>
       );

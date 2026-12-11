@@ -196,5 +196,6 @@ lexer, inline images), `interpreter.ts` (text state, chains, marked-content span
 (capped decoding, fonts, structure-tree alt text) and `remove.ts` (byte splicing, the
 reachability sweep and the re-read verification). `ops/inspect-text.ts` exposes what can be
 removed; `ops/edit.ts` applies `removeText` items before drawing. The editor re-checks the saved
-file with pdf.js (`apps/web/src/lib/existingText.ts`). Design and limits: ADR 0008.
+file with pdf.js (`apps/web/src/lib/existingText.ts`). Design and limits: ADR 0008. Redact area (text-only removal under a box, or the page replaced by a
+picture core checks): `packages/core/src/content/redact.ts`, ADR 0009.
 

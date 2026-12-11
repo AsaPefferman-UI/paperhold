@@ -1,7 +1,15 @@
 // Edit PDF release 2: removing text that is already on a page. Every test checks the removed
 // words are gone from the saved bytes themselves (qpdf, streams uncompressed), not only from
 // what a viewer shows.
-import { PDFDict, PDFDocument, PDFName, PDFNumber, PDFString, StandardFonts } from 'pdf-lib';
+import {
+  PDFDict,
+  PDFDocument,
+  PDFName,
+  PDFNumber,
+  PDFRef,
+  PDFString,
+  StandardFonts,
+} from 'pdf-lib';
 import { describe, expect, it } from 'vitest';
 import { interpret, type Resources } from '../src/content/interpreter.ts';
 import { removeRuns, splice, sweepUnreachable, verifyRemovals } from '../src/content/remove.ts';
@@ -260,6 +268,26 @@ describe('removeText', () => {
     const [q1, q2] = await inspect(bytes);
     expect(q1!.sharedWith).toEqual([]);
     expect(q2!.sharedWith).toEqual([]);
+  });
+
+  it('refuses, before saving, when a comment’s appearance is the page’s content', async () => {
+    const input = await build([{ contents: ['BT /F1 12 Tf 72 700 Td (INAPPEARANCE) Tj ET'] }]);
+    const doc = await PDFDocument.load(input);
+    const page = doc.getPage(0);
+    const contents = page.node.get(PDFName.of('Contents'))!;
+    const annot = doc.context.obj({
+      Type: 'Annot',
+      Subtype: 'Square',
+      Rect: [0, 0, 10, 10],
+      AP: { N: contents },
+    });
+    page.node.set(PDFName.of('Annots'), doc.context.obj([doc.context.register(annot)]));
+    const shared = await doc.save();
+    const [p1] = await inspect(shared);
+    // Saving would keep a copy of the removed text in the comment: refused, typed, no file.
+    await expect(edit(shared, [remove(p1!, p1!.runs)])).rejects.toMatchObject({
+      code: 'unsupported',
+    });
   });
 
   it("keeps the next line in place when a run started by ' is removed", async () => {
@@ -709,9 +737,11 @@ describe('old content kept elsewhere', () => {
   it('refuses when the old content object is still referenced elsewhere', async () => {
     const input = await make({ stash: 'same' });
     const [page] = await inspect(input);
-    await expect(edit(input, [remove(page!, [page!.runs[0]!])])).rejects.toThrow(
-      /old content is also used elsewhere/,
-    );
+    // Refused by the op before saving (typed), not left to the save-time verification.
+    await expect(edit(input, [remove(page!, [page!.runs[0]!])])).rejects.toMatchObject({
+      code: 'unsupported',
+      message: expect.stringMatching(/also used by another part of the file/),
+    });
   });
 
   it('refuses when a copy of the old content is kept as an image stream', async () => {
@@ -746,6 +776,18 @@ describe('verifyRemovals', () => {
   it('passes the real result', async () => {
     const { removals, out } = await prepared();
     await expect(verifyRemovals(await out(), removals)).resolves.toBeUndefined();
+  });
+
+  it('fails when the old content object is still in the file', async () => {
+    const { removals, out, removal } = await prepared();
+    const doc = await out();
+    // The backstop for the op's own check: an old content object kept under /Info.
+    const [num, gen] = removal.oldRefs[0]!.split(' ').map(Number);
+    doc.context.assign(
+      PDFRef.of(num!, gen!),
+      doc.context.flateStream(enc.encode('BT /F1 12 Tf 72 700 Td (OLD) Tj ET')),
+    );
+    await expect(verifyRemovals(doc, removals)).rejects.toThrow(/old content is also used/);
   });
 
   it('fails when text that should stay changed', async () => {

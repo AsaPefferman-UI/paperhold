@@ -1,5 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import { boxFrom, dragPatch, placement } from './geometry.ts';
+import {
+  boxFrom,
+  dragPatch,
+  placement,
+  guides,
+  itemBox,
+  moveLimits,
+  snapMove,
+} from './geometry.ts';
 import type { DrawnItem } from './model.ts';
 
 const rect: DrawnItem = {
@@ -104,5 +112,59 @@ describe('dragPatch', () => {
     };
     // Dragging down by the text's own height doubles it.
     expect(dragPatch(text, 'size', 0, 0.02, 0.02)).toEqual({ size: 24 });
+  });
+});
+
+describe('group moves and snapping', () => {
+  const box = (id: number, x: number, y: number, width = 0.2, height = 0.1): DrawnItem => ({
+    id,
+    page: 0,
+    kind: 'cover',
+    x,
+    y,
+    width,
+    height,
+    color: '#ffffff',
+  });
+
+  it('limits a group move so every item stays on the page', () => {
+    const l = moveLimits([box(1, 0.1, 0.2), box(2, 0.7, 0.5)]);
+    expect(l.minX).toBeCloseTo(-0.1);
+    expect(l.maxX).toBeCloseTo(0.1);
+    expect(l.minY).toBeCloseTo(-0.2);
+    expect(l.maxY).toBeCloseTo(0.4);
+  });
+
+  it('snaps the nearest edge or middle within the tolerance, and says where', () => {
+    const b = { x: 0.1, y: 0.1, width: 0.2, height: 0.1 };
+    // Middle at 0.2 + 0.297 → 0.497: snaps to the page middle.
+    const s = snapMove(b, 0.297, 0, [0.5], [0.5]);
+    expect(s.dx).toBeCloseTo(0.3);
+    expect(s.gx).toBe(0.5);
+    expect(s.gy).toBeNull();
+    // Too far: no snap.
+    expect(snapMove(b, 0.28, 0, [0.5], [0.5]).gx).toBeNull();
+  });
+
+  it('offers the page middle and the edges and middles of other boxes', () => {
+    const g = guides([{ x: 0.1, y: 0.2, width: 0.2, height: 0.1 }]);
+    expect(g.xs).toEqual([0.5, 0.1, 0.2, 0.30000000000000004]);
+    expect(g.ys).toEqual([0.5, 0.2, 0.25, 0.30000000000000004]);
+  });
+
+  it('gives the box of each kind', () => {
+    const line: DrawnItem = {
+      id: 1,
+      page: 0,
+      kind: 'line',
+      x1: 0.5,
+      y1: 0.4,
+      x2: 0.2,
+      y2: 0.6,
+      stroke: '#000000',
+      strokeWidth: 1,
+    };
+    expect(itemBox(line).x).toBe(0.2);
+    expect(itemBox(line).width).toBeCloseTo(0.3);
   });
 });

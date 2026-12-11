@@ -48,6 +48,58 @@ export async function seenText(doc: PDFDocumentProxy, pageNumber: number): Promi
   return out;
 }
 
+/**
+ * pdf.js's text items of one page (1-based) whose boxes reach into any of `boxes` (visual
+ * fractions, top-down): the redaction check's second reader. It uses pdf.js's own geometry, so
+ * text core placed wrongly (fonts, matrices, page boxes it reads differently) is still caught.
+ * An item's box runs from a quarter of its height below the baseline to its full height above.
+ */
+export async function textUnder(
+  doc: PDFDocumentProxy,
+  pageNumber: number,
+  boxes: FractionBox[],
+): Promise<string[]> {
+  const page = await doc.getPage(pageNumber);
+  const viewport = page.getViewport({ scale: 1 });
+  const content = await page.getTextContent();
+  const out: string[] = [];
+  // A box edge may touch text just outside it (about half a point on a letter page).
+  const inset = 0.0008;
+  for (const it of content.items) {
+    if (!('str' in it) || it.str.trim() === '') continue;
+    const [a, b, , , e, f] = it.transform as number[];
+    // An item pdf.js can't place could be anywhere.
+    if (![a, b, e, f, it.width, it.height].every((v) => Number.isFinite(v))) {
+      out.push(it.str);
+      continue;
+    }
+    const len = Math.hypot(a!, b!) || 1;
+    const [dx, dy] = [a! / len, b! / len];
+    const h = it.height || len;
+    const corners = [
+      [0, -0.25 * h],
+      [it.width, -0.25 * h],
+      [it.width, h],
+      [0, h],
+    ].map(([along, up]) =>
+      viewport.convertToViewportPoint(e! + dx * along! - dy * up!, f! + dy * along! + dx * up!),
+    ) as [number, number][];
+    const xs = corners.map((c) => c[0] / viewport.width);
+    const ys = corners.map((c) => c[1] / viewport.height);
+    const [x1, x2, y1, y2] = [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)];
+    const hit = boxes.some(
+      (r) =>
+        x1 < r.x + r.width - inset &&
+        x2 > r.x + inset &&
+        y1 < r.y + r.height - inset &&
+        y2 > r.y + inset,
+    );
+    if (hit) out.push(it.str);
+  }
+  page.cleanup();
+  return out;
+}
+
 /** Slack around a run's box when matching pdf.js items, as a page fraction. */
 const TOLERANCE = 0.004;
 
@@ -59,7 +111,7 @@ export const contains = (b: FractionBox, x: number, y: number, slack = TOLERANCE
  * that holds it with a little slack (a copy drawn just below must not be taken by the line
  * above).
  */
-function owners(runs: TextRun[], items: SeenText[]): number[] {
+export function owners(runs: TextRun[], items: SeenText[]): number[] {
   const order = runs
     .map((r, i) => [i, r.box.width * r.box.height] as const)
     .sort((p, q) => p[1] - q[1])
@@ -130,6 +182,67 @@ export const isDuplicate = (a: TextRun, b: TextRun) =>
   a.id !== b.id &&
   overlapShare(a.box, b.box) >= 0.5 &&
   Math.min(a.box.height, b.box.height) >= 0.7 * Math.max(a.box.height, b.box.height);
+
+/** A page's size in points, for measuring runs in the same units across and down. */
+export interface PagePt {
+  width: number;
+  height: number;
+}
+
+/** A run's baseline in points: its start and its length along the baseline. */
+function baseline(r: TextRun, pt: PagePt) {
+  const [a, b] =
+    r.quad.length >= 2
+      ? [r.quad[0]!, r.quad[1]!]
+      : [
+          [r.box.x, r.box.y + r.box.height] as [number, number],
+          [r.box.x + r.box.width, r.box.y + r.box.height] as [number, number],
+        ];
+  const start = { x: a[0] * pt.width, y: a[1] * pt.height };
+  return { start, length: Math.hypot(b[0] * pt.width - start.x, b[1] * pt.height - start.y) };
+}
+
+/**
+ * The runs on the same line as `start`, in reading order: drawn at the same angle, on the same
+ * baseline (within a third of the smaller size), and each no more than two ems after the one
+ * before, so a second column or a superscript is not taken.
+ */
+export function lineOf(runs: TextRun[], start: TextRun, pt: PagePt): TextRun[] {
+  const rad = (start.angle * Math.PI) / 180;
+  // Pages are drawn with y going down, so a counter-clockwise angle points up the screen.
+  const dir = { x: Math.cos(rad), y: -Math.sin(rad) };
+  const o = baseline(start, pt).start;
+  const along = runs
+    .filter((r) => Math.abs(((r.angle - start.angle + 540) % 360) - 180) < 0.5)
+    .flatMap((r) => {
+      const b = baseline(r, pt);
+      const dx = b.start.x - o.x;
+      const dy = b.start.y - o.y;
+      const off = Math.abs(dx * dir.y - dy * dir.x);
+      if (off > Math.min(r.size, start.size) / 3) return [];
+      return [{ r, t: dx * dir.x + dy * dir.y, len: b.length }];
+    })
+    .sort((p, q) => p.t - q.t);
+  const i = along.findIndex((a) => a.r.id === start.id);
+  if (i < 0) return [start];
+  const gap = (p: (typeof along)[number], q: (typeof along)[number]) =>
+    q.t - (p.t + p.len) <= 2 * Math.max(p.r.size, q.r.size);
+  let lo = i;
+  let hi = i;
+  while (lo > 0 && gap(along[lo - 1]!, along[lo]!)) lo--;
+  while (hi < along.length - 1 && gap(along[hi]!, along[hi + 1]!)) hi++;
+  return along.slice(lo, hi + 1).map((a) => a.r);
+}
+
+/** Runs in reading order: top to bottom by line, then left to right. */
+export function readingOrder(runs: TextRun[]): TextRun[] {
+  const line = (r: TextRun) => r.box.y + r.box.height;
+  return [...runs].sort((a, b) =>
+    Math.abs(line(a) - line(b)) > Math.min(a.box.height, b.box.height) / 2
+      ? line(a) - line(b)
+      : a.box.x - b.box.x,
+  );
+}
 
 export interface RemovalSet {
   runs: TextRun[];
@@ -345,42 +458,71 @@ export function remainingCopies(
   after: SeenText[],
   phrases: string[][],
 ): number {
-  if (phrases.length === 0) return 0;
+  return copiesOf(before, after, phrases).length;
+}
+
+/** The removed phrases that can still be read on a page (see remainingCopies). */
+export function copiesOf(before: SeenText[], after: SeenText[], phrases: string[][]): string[][] {
+  if (phrases.length === 0) return [];
   const old = new Set(before.map((it) => it.key));
   const words = new Set(
     after.filter((it) => old.has(it.key)).flatMap((it) => significantWords(it.str)),
   );
-  return phrases.filter((p) => p.every((w) => words.has(w))).length;
+  return phrases.filter((p) => p.every((w) => words.has(w)));
 }
 
 /** Pages searched for other copies of removed words, at most. */
 export const SEARCH_PAGES = 2000;
 
 export interface RemovalCheck {
-  /** Pages (1-based) where removed phrases can still be read, with how many of them. */
-  remaining: { page: number; count: number }[];
+  /**
+   * Pages (1-based) where removed phrases can still be read, with how many of them and which
+   * (their significant words).
+   */
+  remaining: { page: number; count: number; phrases: string[][] }[];
   /** Whether the document had more pages than were searched. */
   truncated: boolean;
 }
 
 /**
  * Check a saved file with pdf.js. Throws when words that were in a removed run can still be
- * read there; reports other copies of those words anywhere in the file.
+ * read there; reports other copies of those words anywhere in the file. Each page of each file
+ * is read once.
  */
 export async function checkRemoved(
   original: ArrayBuffer,
   saved: Uint8Array,
   /** Per page index: the runs removed, and every run on that page. */
   removed: Map<number, { removed: TextRun[]; all: TextRun[] }>,
+  options: { signal?: AbortSignal; onProgress?: (f: number) => void } = {},
 ): Promise<RemovalCheck> {
   const { openDocument } = await import('./thumbnails.ts');
   const a = await openDocument(original);
   const b = await openDocument(saved.slice().buffer as ArrayBuffer);
+  const stop = () => {
+    if (options.signal?.aborted) throw new PdfToolsError('cancelled');
+  };
   try {
+    const pages = Math.min(b.doc.numPages, SEARCH_PAGES);
+    const steps = removed.size + pages;
+    let done = 0;
+    const step = () => options.onProgress?.(++done / steps);
+    /** Pages already read, by index, so the copies search doesn't read them again. */
+    const read = new Map<number, [SeenText[], SeenText[]]>();
+    const both = async (index: number) => {
+      const hit = read.get(index);
+      if (hit) return hit;
+      stop();
+      const pair: [SeenText[], SeenText[]] = [
+        await seenText(a.doc, index + 1),
+        await seenText(b.doc, index + 1),
+      ];
+      read.set(index, pair);
+      return pair;
+    };
     const phrases = new Map<string, string[]>();
     for (const [index, { removed: runs, all }] of removed) {
-      const before = await seenText(a.doc, index + 1);
-      const after = await seenText(b.doc, index + 1);
+      const [before, after] = await both(index);
       if (!removedText(before, after, runs, all).ok) {
         throw new PdfToolsError(
           'internal',
@@ -388,18 +530,100 @@ export async function checkRemoved(
         );
       }
       for (const p of removedWords(before, runs, all)) phrases.set(p.join(' '), p);
+      step();
     }
-    const pages = Math.min(b.doc.numPages, SEARCH_PAGES);
     const remaining: RemovalCheck['remaining'] = [];
     for (let n = 1; n <= pages; n++) {
-      const count = remainingCopies(await seenText(a.doc, n), await seenText(b.doc, n), [
-        ...phrases.values(),
-      ]);
-      if (count > 0) remaining.push({ page: n, count });
+      const [before, after] = await both(n - 1);
+      // Pages not edited were read for this search only.
+      if (!removed.has(n - 1)) read.delete(n - 1);
+      const found = copiesOf(before, after, [...phrases.values()]);
+      if (found.length > 0) remaining.push({ page: n, count: found.length, phrases: found });
+      step();
     }
     return { remaining, truncated: b.doc.numPages > SEARCH_PAGES };
   } finally {
     await a.destroy();
     await b.destroy();
   }
+}
+
+/** Text compared for Find: lower case, runs of white space as one space. */
+export const normalize = (s: string) => s.toLowerCase().replace(/\s+/g, ' ').trim();
+
+/**
+ * The items of a page that hold `query` (normalised): an item that contains it, or the shortest
+ * run of consecutive items whose words, joined with spaces, contain it (a hidden OCR layer often
+ * has one item per word). Returns item indexes, each once, in order.
+ */
+export function matchItems(items: SeenText[], query: string): number[] {
+  const q = normalize(query);
+  if (!q) return [];
+  const words = q.split(' ').length;
+  const hits = new Set<number>();
+  const norm = items.map((it) => normalize(it.str));
+  for (let i = 0; i < norm.length; i++) {
+    if (norm[i]!.includes(q)) {
+      hits.add(i);
+      continue;
+    }
+    let joined = norm[i]!;
+    for (let j = i + 1; j < norm.length && j <= i + words + 1; j++) {
+      joined += ` ${norm[j]!}`;
+      if (joined.includes(q)) {
+        // Shortest only: if it still matches without item i, a later start finds it.
+        const rest = norm.slice(i + 1, j + 1).join(' ');
+        if (!rest.includes(q)) for (let k = i; k <= j; k++) hits.add(k);
+        break;
+      }
+    }
+  }
+  return [...hits].sort((a, b) => a - b);
+}
+
+/** A page where Find matched: its pdf.js items and which of them hold the words. */
+export interface PageMatches {
+  /** 0-based. */
+  page: number;
+  seen: SeenText[];
+  hits: number[];
+}
+
+/** Search the whole file's text with pdf.js, page by page, up to SEARCH_PAGES pages. */
+export async function findText(
+  data: ArrayBuffer,
+  query: string,
+  options: { signal?: AbortSignal; onProgress?: (done: number, total: number) => void } = {},
+): Promise<{ pages: PageMatches[]; truncated: boolean }> {
+  const { openDocument } = await import('./thumbnails.ts');
+  const d = await openDocument(data);
+  try {
+    const total = Math.min(d.doc.numPages, SEARCH_PAGES);
+    const pages: PageMatches[] = [];
+    for (let n = 1; n <= total; n++) {
+      if (options.signal?.aborted) throw new PdfToolsError('cancelled');
+      const seen = await seenText(d.doc, n);
+      const hits = matchItems(seen, query);
+      if (hits.length > 0) pages.push({ page: n - 1, seen, hits });
+      options.onProgress?.(n, total);
+    }
+    return { pages, truncated: d.doc.numPages > SEARCH_PAGES };
+  } finally {
+    await d.destroy();
+  }
+}
+
+/** The runs holding the matched items (by owner, each once), in reading order. */
+export function matchedRuns(runs: TextRun[], m: PageMatches): TextRun[] {
+  const own = owners(runs, m.seen);
+  const ids = new Set(m.hits.map((i) => own[i]!).filter((o) => o >= 0));
+  return readingOrder([...ids].map((i) => runs[i]!));
+}
+
+/** The labelled runs that hold any of the phrases (all of a phrase's significant words). */
+export function phraseRuns(labeled: LabeledRun[], phrases: string[][]): LabeledRun[] {
+  return labeled.filter((l) => {
+    const words = new Set(significantWords(l.label));
+    return phrases.some((p) => p.length > 0 && p.every((w) => words.has(w)));
+  });
 }

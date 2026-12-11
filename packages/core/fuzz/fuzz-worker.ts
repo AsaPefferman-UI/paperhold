@@ -8,13 +8,18 @@ import type { InspectTextResult, TextRun } from '../src/ops/inspect-text.ts';
 import type { OpContext, OpName } from '../src/protocol.ts';
 import { nodeServices } from '../test/services.ts';
 import { rng } from './mutate.ts';
+import { encodePng } from './png.ts';
+import { loadPdf } from '../src/pdf.ts';
+import { visualPage } from '../src/stamp.ts';
 
 /**
  * 'remove': before the edit, inspect the file and add a removeText item for a random choice of
  * the page's removable runs (whole groups). 'stale': the same with a wrong page hash, which
- * must fail with invalid_input.
+ * must fail with invalid_input. 'redact': a redaction box at a random place on the first page
+ * (refused with a typed error, or applied and verified). 'picture': the first page turned into
+ * a white picture of the right shape, black under a random box.
  */
-export type Auto = 'remove' | 'stale';
+export type Auto = 'remove' | 'stale' | 'redact' | 'picture';
 
 export type CaseResult =
   | { outcome: 'ok' }
@@ -39,8 +44,48 @@ function choose(runs: TextRun[], pick: number): number[] {
 }
 
 async function prepare(args: EditArgs, auto: Auto, pick: number): Promise<EditArgs | null> {
-  const out = await runOp('inspectText', { file: args.file }, ctx);
+  const out = await runOp('inspectText', { file: args.file, pages: [0] }, ctx);
   const pages = (out.data as InspectTextResult).pages;
+  if (auto === 'redact' || auto === 'picture') {
+    const first = pages[0];
+    if (!first) return null;
+    const random = rng(Math.floor(pick * 2 ** 31));
+    const w = 0.05 + random() * 0.4;
+    const h = 0.02 + random() * 0.2;
+    const box = { x: random() * (1 - w), y: random() * (1 - h), width: w, height: h };
+    if (auto === 'redact') {
+      return { ...args, edits: [{ kind: 'redact', page: 0, hash: first.hash, ...box }] };
+    }
+    // The harness's own read of the page size must not count as the op's failure: a mutated
+    // page may have no usable MediaBox (pdf-lib then throws a plain Error). Use a stand-in size;
+    // the op still gets the case, and must refuse it with a typed error.
+    let W = 612;
+    let H = 792;
+    try {
+      ({ width: W, height: H } = visualPage((await loadPdf(args.file.bytes.slice(0))).getPage(0)));
+    } catch {
+      // keep the stand-in size
+    }
+    const pw = Math.max(1, Math.round((W / 72) * 100));
+    const ph = Math.max(1, Math.round((H / 72) * 100));
+    if (pw * ph > 36_000_000) return null;
+    const rgb = new Uint8Array(pw * ph * 3).fill(255);
+    for (let y = Math.floor(box.y * ph); y < Math.ceil((box.y + h) * ph); y++) {
+      for (let x = Math.floor(box.x * pw); x < Math.ceil((box.x + w) * pw); x++) {
+        rgb.fill(0, (y * pw + x) * 3, (y * pw + x) * 3 + 3);
+      }
+    }
+    const png = encodePng(pw, ph, rgb);
+    return {
+      ...args,
+      images: [png.buffer as ArrayBuffer],
+      edits: [{ kind: 'redactPage', page: 0, hash: first.hash, image: 0, boxes: [box] }],
+    };
+  }
+  {
+    const all = await runOp('inspectText', { file: args.file }, ctx);
+    pages.splice(0, pages.length, ...(all.data as InspectTextResult).pages);
+  }
   const page = pages.find((p) => p.runs.some((r) => r.editable === true));
   if (!page) return null;
   const hash = auto === 'stale' ? (page.hash[0] === '0' ? '1' : '0').repeat(64) : page.hash;

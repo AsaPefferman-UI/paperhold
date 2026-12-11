@@ -1,11 +1,12 @@
 // Settings for the selected drawn item: its text, colours, position and size.
-import { EDIT_LIMITS, listCharacters, unsupportedCharacters } from '@pdf-tools/core';
+import { EDIT_LIMITS, listCharacters, measureText, unsupportedCharacters } from '@pdf-tools/core';
 import type { ReactNode } from 'react';
 import { clamp, type DrawnItem, type Patch } from './model.ts';
 
 export function Properties({
   item,
   covering,
+  pageWidth,
   onChange,
   onCheckpoint,
   onDelete,
@@ -13,6 +14,8 @@ export function Properties({
 }: {
   item: DrawnItem;
   covering: boolean;
+  /** The page's width in points. */
+  pageWidth: number;
   onChange: (patch: Patch, record: boolean) => void;
   onCheckpoint: () => void;
   onDelete: () => void;
@@ -93,33 +96,38 @@ export function Properties({
               {unsupported.length === 1 ? 'it' : 'them'} to save.
             </p>
           )}
-          <label className="field">
-            <span>Font</span>
-            <select value={item.font} onChange={(e) => onChange({ font: e.target.value }, true)}>
-              <option value="sans">Sans serif (Helvetica)</option>
-              <option value="serif">Serif (Times)</option>
-              <option value="mono">Monospace (Courier)</option>
-            </select>
-          </label>
-          <label className="field">
-            <span>Size (pt)</span>
-            <input
-              type="number"
-              min={EDIT_LIMITS.minFontSize}
-              max={EDIT_LIMITS.maxFontSize}
-              value={item.size}
-              {...live}
-              onChange={(e) => {
-                const v = Number(e.target.value);
-                if (v > 0)
-                  onChange(
-                    { size: clamp(v, EDIT_LIMITS.minFontSize, EDIT_LIMITS.maxFontSize) },
-                    false,
-                  );
-              }}
-            />
-          </label>
-          {colour('color', 'Colour', item.color)}
+          <FitWarning item={item} pageWidth={pageWidth} onChange={onChange} />
+          {/* Font, size and colour share a row: the size field is sized to three digits so the
+              font name gets the room. */}
+          <div className="edit-type-row field-wide">
+            <label className="field edit-font">
+              <span>Font</span>
+              <select value={item.font} onChange={(e) => onChange({ font: e.target.value }, true)}>
+                <option value="sans">Sans serif (Helvetica)</option>
+                <option value="serif">Serif (Times)</option>
+                <option value="mono">Monospace (Courier)</option>
+              </select>
+            </label>
+            <label className="field edit-size">
+              <span>Size (pt)</span>
+              <input
+                type="number"
+                min={EDIT_LIMITS.minFontSize}
+                max={EDIT_LIMITS.maxFontSize}
+                value={item.size}
+                {...live}
+                onChange={(e) => {
+                  const v = Number(e.target.value);
+                  if (v > 0)
+                    onChange(
+                      { size: clamp(v, EDIT_LIMITS.minFontSize, EDIT_LIMITS.maxFontSize) },
+                      false,
+                    );
+                }}
+              />
+            </label>
+            {colour('color', 'Colour', item.color)}
+          </div>
           <div className="field">
             <label className="check">
               <input
@@ -216,12 +224,13 @@ export function Properties({
             {geometry}
           </>
         );
-      } else if (item.kind === 'image') {
+      } else if (item.kind === 'image' || item.kind === 'redact') {
         fields = geometry;
       } else if ('color' in item) {
         fields = (
           <>
             {colour('color', 'Colour', item.color)}
+            {(item.kind === 'tick' || item.kind === 'cross') && width(item.strokeWidth)}
             {item.kind === 'cover' && (
               <p className="hint field-wide">
                 A cover hides page content under it when viewed or printed, but not form fields,
@@ -254,6 +263,52 @@ export function Properties({
           Delete
         </button>
       </div>
+    </div>
+  );
+}
+
+/** Slack before replacement text counts as wider than what it replaces (page fraction). */
+const FIT_SLACK = 0.002;
+
+/** How wide text is drawn, as a fraction of the page width. */
+export const textWidth = (item: Extract<DrawnItem, { kind: 'text' }>, pageWidth: number) =>
+  measureText(item.font, item.bold, item.italic, item.size, item.text) / pageWidth;
+
+/** The size at which text fits the width it replaces (half points, within the limits). */
+export function sizeToFit(item: Extract<DrawnItem, { kind: 'text' }>, pageWidth: number): number {
+  const wide = textWidth(item, pageWidth);
+  if (!item.fit || wide <= item.fit + FIT_SLACK) return item.size;
+  const size = Math.floor(((item.size * item.fit) / wide) * 2) / 2;
+  return clamp(size, EDIT_LIMITS.minFontSize, EDIT_LIMITS.maxFontSize);
+}
+
+/** Replacement text wider than the text it replaces may run into what follows it. */
+function FitWarning({
+  item,
+  pageWidth,
+  onChange,
+}: {
+  item: Extract<DrawnItem, { kind: 'text' }>;
+  pageWidth: number;
+  onChange: (patch: Patch, record: boolean) => void;
+}) {
+  if (!item.fit || textWidth(item, pageWidth) <= item.fit + FIT_SLACK) return null;
+  const smaller = sizeToFit(item, pageWidth);
+  return (
+    <div className="field-wide edit-fit" role="status">
+      <p className="hint">
+        This is wider than the text it replaces and may overlap what follows it.
+        {smaller >= item.size && ' It is already at the smallest size.'}
+      </p>
+      {smaller < item.size && (
+        <button
+          type="button"
+          className="button button-quiet"
+          onClick={() => onChange({ size: smaller }, true)}
+        >
+          Shrink to fit ({smaller} pt)
+        </button>
+      )}
     </div>
   );
 }

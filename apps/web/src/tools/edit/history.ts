@@ -11,6 +11,9 @@ export type Action =
   | { type: 'add'; items: Item[] }
   | { type: 'update'; id: number; patch: Patch; record: boolean }
   | { type: 'remove'; id: number }
+  /** Several items changed (or removed) as one step. */
+  | { type: 'patchMany'; patches: { id: number; patch: Patch }[]; record: boolean }
+  | { type: 'removeMany'; ids: number[] }
   | { type: 'order'; id: number; to: 'front' | 'back' }
   | { type: 'checkpoint' }
   | { type: 'undo' }
@@ -36,6 +39,17 @@ export function reducer(h: History, a: Action): History {
     }
     case 'remove':
       return commit(h.present.filter((it) => it.id !== a.id));
+    case 'patchMany': {
+      const by = new Map(a.patches.map((p) => [p.id, p.patch]));
+      const present = h.present.map((it) =>
+        by.has(it.id) ? ({ ...it, ...by.get(it.id) } as Item) : it,
+      );
+      return a.record ? commit(present) : { ...h, present };
+    }
+    case 'removeMany': {
+      const ids = new Set(a.ids);
+      return commit(h.present.filter((it) => !ids.has(it.id)));
+    }
     case 'order': {
       const item = h.present.find((it) => it.id === a.id);
       if (!item) return h;

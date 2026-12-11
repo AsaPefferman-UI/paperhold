@@ -52,6 +52,24 @@ export const EDIT_LIMITS = {
   removeRuns: 20_000,
 } as const;
 
+/**
+ * Strokes of Edit PDF's tick and cross, as fractions of their box from the top-left
+ * (x1, y1, x2, y2), shared with the editor's preview.
+ */
+export const MARK_STROKES: Record<
+  'tick' | 'cross',
+  readonly (readonly [number, number, number, number])[]
+> = {
+  tick: [
+    [0.12, 0.55, 0.4, 0.85],
+    [0.4, 0.85, 0.88, 0.15],
+  ],
+  cross: [
+    [0.15, 0.15, 0.85, 0.85],
+    [0.85, 0.15, 0.15, 0.85],
+  ],
+};
+
 /** Edit PDF line height as a multiple of the font size, shared with the editor's preview. */
 export const LINE_HEIGHT = 1.2;
 

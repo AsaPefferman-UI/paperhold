@@ -9,6 +9,7 @@ import { forFile, loadPdf } from '../pdf.ts';
 import type { OpContext, OpOutput } from '../protocol.ts';
 import { fromUserSpace, visualPage } from '../stamp.ts';
 import { versionsDisagree } from '../content/versions.ts';
+import { allAnnotationRects } from '../content/redact.ts';
 
 export interface InspectTextArgs {
   file: { name: string; bytes: ArrayBuffer };
@@ -62,6 +63,13 @@ export interface PageTextInfo {
   /** Areas drawn by embedded graphics (form XObjects), whose text can't be edited. */
   graphics: FractionBox[];
   /**
+   * Areas painted by pictures, drawings and shadings (not white-only fills), clamped to the
+   * page. A redaction box over one needs the page turned into a picture.
+   */
+  drawn: FractionBox[];
+  /** Every annotation (form field, comment, link), shown or not; the whole page if unreadable. */
+  annotations: FractionBox[];
+  /**
    * Other pages (0-based) that draw some of the same content streams. Removing text writes a
    * new stream for this page only, so the text stays on those pages.
    */
@@ -88,6 +96,15 @@ function boxOf(points: [number, number][]): FractionBox {
   const x = Math.min(...xs);
   const y = Math.min(...ys);
   return { x, y, width: round(Math.max(...xs) - x), height: round(Math.max(...ys) - y) };
+}
+
+/** A box cut to the page (an area may reach far past it, as a shading does). */
+function clampBox(b: FractionBox): FractionBox {
+  const x1 = Math.min(1, Math.max(0, b.x));
+  const y1 = Math.min(1, Math.max(0, b.y));
+  const x2 = Math.min(1, Math.max(0, b.x + b.width));
+  const y2 = Math.min(1, Math.max(0, b.y + b.height));
+  return { x: x1, y: y1, width: round(x2 - x1), height: round(y2 - y1) };
 }
 
 /** Whether a text-to-user matrix is a rotation with uniform scale and no mirror or skew. */
@@ -164,15 +181,23 @@ export async function inspectPage(
   const text = readPageText(page);
   const refuse = fileRefuse ?? text.refuse ?? text.interpretation.refuse;
   const runs = text.interpretation.runs.map((r) => describeRun(page, r, refuse));
-  const graphics = text.interpretation.forms.map(([x1, y1, x2, y2]) =>
-    boxOf([toFractions(page, x1, y1), toFractions(page, x2, y2)]),
-  );
+  const area = ([x1, y1, x2, y2]: number[]) =>
+    boxOf([toFractions(page, x1!, y1!), toFractions(page, x2!, y2!)]);
+  const graphics = text.interpretation.forms.map(area);
+  const drawn = text.interpretation.paints.map((p) => clampBox(area(p)));
+  const rects = allAnnotationRects(page);
+  const annotations =
+    rects === 'unreadable'
+      ? [{ x: 0, y: 0, width: 1, height: 1 }]
+      : rects.map((r) => clampBox(area(r)));
   return {
     index,
     hash: await sha256(text.content ?? new Uint8Array(0)),
     refuse,
     runs,
     graphics,
+    drawn,
+    annotations,
     sharedWith,
     content: text.content,
   };
@@ -201,8 +226,8 @@ export async function inspectText(args: InspectTextArgs, ctx: OpContext): Promis
       if (total > INSPECT_LIMITS.runsPerFile) {
         throw new PdfToolsError('too_large', 'This PDF has too much text to edit at once.');
       }
-      const { index, hash, refuse, runs, graphics, sharedWith } = info;
-      pages.push({ index, hash, refuse, runs, graphics, sharedWith });
+      const { index, hash, refuse, runs, graphics, drawn, annotations, sharedWith } = info;
+      pages.push({ index, hash, refuse, runs, graphics, drawn, annotations, sharedWith });
       ctx.progress((i + 1) / wanted.length);
     }
     const data: InspectTextResult = { pages };

@@ -82,6 +82,19 @@ const imageItem = (over: Record<string, unknown> = {}): EditItem =>
     ...over,
   }) as EditItem;
 
+const mark = (kind: 'tick' | 'cross', over: Record<string, unknown> = {}): EditItem =>
+  ({
+    kind,
+    page: 0,
+    x: 0.1,
+    y: 0.1,
+    width: 0.06,
+    height: 0.05,
+    color: '#000000',
+    strokeWidth: 3,
+    ...over,
+  }) as EditItem;
+
 async function run(
   edits: EditItem[],
   images: ArrayBuffer[] = [],
@@ -225,6 +238,10 @@ describe('edit', () => {
       ['missing image', [imageItem({ image: 3 })], [png]],
       ['non-image bytes', [imageItem()], [fixtureBuffer('simple.pdf')]],
       ['unknown kind', [{ kind: 'blur', page: 0 } as unknown as EditItem], []],
+      ['tick outside the page', [mark('tick', { x: 1.2 })], []],
+      ['cross with no size', [mark('cross', { height: 0 })], []],
+      ['tick with a bad colour', [mark('tick', { color: 'black' })], []],
+      ['cross with strokeWidth 0', [mark('cross', { strokeWidth: 0 })], []],
       ['unknown font', [text({ font: 'comic' as never })], []],
     ];
     for (const [label, edits, images] of cases) {
@@ -314,6 +331,49 @@ describe('edit geometry', () => {
     const r = await renderPage(out.bytes, 1);
     expect(near(pixelAt(r, 0.2, 0.15), [255, 0, 0])).toBe(true);
     expect(near(pixelAt(r, 0.2, 0.85), [255, 0, 0])).toBe(false);
+  });
+});
+
+describe('edit marks', () => {
+  it('draws a tick and a cross inside their boxes', async () => {
+    const out = await run([
+      mark('tick', { x: 0.1, y: 0.1, width: 0.2, height: 0.15, color: '#1b5e20', strokeWidth: 8 }),
+      mark('cross', { x: 0.5, y: 0.1, width: 0.2, height: 0.15, color: '#b71c1c', strokeWidth: 8 }),
+    ]);
+    const r = await renderPage(out.bytes, 1);
+    // The tick's corner (40% across, 85% down its box) is inked; its top-left is not.
+    expect(near(pixelAt(r, 0.1 + 0.4 * 0.2, 0.1 + 0.85 * 0.15), [0x1b, 0x5e, 0x20], 40)).toBe(true);
+    expect(near(pixelAt(r, 0.11, 0.11), [255, 255, 255])).toBe(true);
+    // The cross's middle is inked; the middle of its top edge is not.
+    expect(near(pixelAt(r, 0.6, 0.175), [0xb7, 0x1c, 0x1c], 40)).toBe(true);
+    expect(near(pixelAt(r, 0.6, 0.105), [255, 255, 255])).toBe(true);
+    // Nothing outside the boxes.
+    expect(near(pixelAt(r, 0.4, 0.4), [255, 255, 255])).toBe(true);
+    await expectMatchesGolden(r, 'edit-marks');
+  });
+
+  it('turns a mark with the page', async () => {
+    const src = await PDFDocument.create();
+    src.addPage([612, 792]).setRotation(degrees(90));
+    const out = await run(
+      [
+        mark('cross', {
+          x: 0.4,
+          y: 0.4,
+          width: 0.2,
+          height: 0.2,
+          color: '#0d47a1',
+          strokeWidth: 8,
+        }),
+      ],
+      [],
+      'turned.pdf',
+      await src.save(),
+    );
+    const r = await renderPage(out.bytes, 1);
+    expect(r.width).toBeGreaterThan(r.height);
+    expect(near(pixelAt(r, 0.5, 0.5), [0x0d, 0x47, 0xa1], 40)).toBe(true);
+    expect(near(pixelAt(r, 0.5, 0.41), [255, 255, 255])).toBe(true);
   });
 });
 

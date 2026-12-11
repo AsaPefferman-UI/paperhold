@@ -64,9 +64,15 @@
   }
 
   .edit-add,
+  .edit-left,
   .edit-history,
   .edit-view {
     --gap: var(--space-2);
+  }
+
+  /* Twelve tools: narrower buttons keep the sticky bar short. */
+  .edit-add .button {
+    padding-inline: var(--space-3);
   }
 
   /* "Existing text" is a toggle: show when it is on. */
@@ -197,6 +203,24 @@
 
   .edit-cover {
     background: var(--fill);
+  }
+
+  /* A redaction box: black, as it will be saved. */
+  .edit-redact {
+    background: #000000;
+
+    @media (forced-colors: active) {
+      background: CanvasText;
+      forced-color-adjust: none;
+    }
+  }
+
+  .edit-tick svg,
+  .edit-cross svg {
+    display: block;
+    width: 100%;
+    height: 100%;
+    overflow: visible;
   }
 
   /* A line's box can be flat; keep it grabbable. */
@@ -365,6 +389,22 @@
     grid-template-columns: repeat(auto-fill, minmax(8rem, 1fr));
   }
 
+  .edit-type-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-4);
+
+    & .edit-font {
+      flex: 1 1 10rem;
+      min-width: 0;
+    }
+
+    /* Up to 200 pt: three digits and the spin buttons. */
+    & .edit-size input {
+      width: 5.5rem;
+    }
+  }
+
   .edit-fields input[type='color'] {
     min-width: 3rem;
     min-height: 2.75rem;
@@ -484,4 +524,104 @@
     max-height: 24rem;
     overflow-y: auto;
   }
+
+  /* A button that reads as a link inside a sentence (a page in the "copies remain" notice). */
+  .edit-link {
+    display: inline;
+    min-height: 24px;
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--primary);
+    font: inherit;
+    text-decoration: underline;
+    text-underline-offset: 0.2em;
+    cursor: pointer;
+
+    &:hover {
+      color: var(--primary-hover);
+    }
+  }
+
+  .edit-find-form {
+    align-items: end;
+  }
+
+  .edit-find-list {
+    max-height: 18rem;
+    overflow-y: auto;
+
+    li {
+      display: flex;
+      gap: var(--space-2);
+      align-items: baseline;
+      justify-content: space-between;
+    }
+  }
+
+  .edit-fit .button {
+    margin-top: var(--space-1);
+  }
+
+  /* Where a moved item snapped. */
+  .edit-guide {
+    position: absolute;
+    background: var(--focus);
+    pointer-events: none;
+
+    @media (forced-colors: active) {
+      forced-color-adjust: none;
+      background: Highlight;
+    }
+  }
+
+  .edit-guide-x {
+    top: 0;
+    bottom: 0;
+    width: 1px;
+  }
+
+  .edit-guide-y {
+    left: 0;
+    right: 0;
+    height: 1px;
+  }
+
+  .edit-item-check {
+    width: 24px;
+    height: 24px;
+    margin: 0;
+    flex: none;
+  }
+
+  .edit-repeat {
+    align-items: end;
+  }
+}
+
+.edit-dialog {
+  width: min(40rem, calc(100vw - 2 * var(--space-4)));
+  max-height: calc(100dvh - 2 * var(--space-4));
+  padding: var(--space-5);
+  border: 1px solid var(--paper-edge);
+  border-radius: var(--radius);
+  background: var(--paper);
+  color: var(--ink);
+  box-shadow: var(--shadow);
+
+  &::backdrop {
+    background: rgb(27 33 48 / 0.45);
+  }
+
+  & h3 {
+    margin-block: 0 var(--space-2);
+  }
+
+  & > * + * {
+    margin-block-start: var(--space-4);
+  }
+}
+
+.edit-redact-settings {
+  margin-block-start: var(--space-4);
 }

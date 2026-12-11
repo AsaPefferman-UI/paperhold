@@ -10,9 +10,15 @@ import {
 import type { PageBox } from '../../lib/thumbnails.ts';
 
 export type Removal = Extract<EditItem, { kind: 'removeText' }>;
-export type Drawn = Exclude<EditItem, Removal>;
-/** Something drawn on the page. */
-export type DrawnItem = Drawn & { id: number };
+/** Made when saving, from the page's redaction boxes; never an item in the editor. */
+type PagePicture = Extract<EditItem, { kind: 'redactPage' }>;
+export type Drawn = Exclude<EditItem, Removal | PagePicture>;
+/**
+ * Something drawn on the page. Editor only, not sent to the op: `fit`, for text replacing
+ * existing text, how wide the replaced text was, as a fraction of the page width; `picture`, on
+ * a redaction box, that its page is turned into a picture when saved.
+ */
+export type DrawnItem = Drawn & { id: number; fit?: number; picture?: boolean };
 /** Text already on the page, marked for removal (one run, or a group removed together). */
 export type RemovalItem = Removal & { id: number; label: string; removed: TextRun[] };
 export type Item = DrawnItem | RemovalItem;
@@ -28,6 +34,9 @@ export const KINDS: { kind: Kind; label: string }[] = [
   { kind: 'line', label: 'Line' },
   { kind: 'highlight', label: 'Highlight' },
   { kind: 'cover', label: 'Cover' },
+  { kind: 'tick', label: 'Tick' },
+  { kind: 'cross', label: 'Cross' },
+  { kind: 'redact', label: 'Redact area' },
 ];
 /** Close screen stand-ins for the standard PDF fonts, for the preview only. */
 export const FAMILIES = {
@@ -98,6 +107,8 @@ export function withoutId(item: Item): EditItem {
   }
   const copy: Partial<DrawnItem> = { ...item };
   delete copy.id;
+  delete copy.fit;
+  delete copy.picture;
   return copy as EditItem;
 }
 

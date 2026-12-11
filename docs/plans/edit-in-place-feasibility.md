@@ -6,6 +6,9 @@
   (B5 fonts, D2 partial runs; "editing text in its original embedded font" is listed there as a
   non-goal, so going ahead needs that line changed and an ADR).
 
+> Decisions taken from this note: ADR 0010 (accepted 2026-12-11). Where this note and the ADR
+> differ (subsetter, squeeze, route 2 being conditional), the ADR wins.
+
 ## The question
 
 Today, Replace removes a chain for real and draws a new text box in the closest standard font

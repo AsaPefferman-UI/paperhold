@@ -1,7 +1,7 @@
 # 0010: Edit text (in the original font, an installed font, or a standard font)
 
-- Status: proposed (draft, not accepted, nothing built)
-- Date: 2026-12-10
+- Status: accepted (2026-12-11), plan of record. Route 2 is conditional on step 0 (Delivery).
+- Date: 2026-12-10, accepted 2026-12-11
 - Builds on: ADR 0008 (Edit PDF: removal, verification), ADR 0009 (Redact area). Findings and
   options: `docs/plans/edit-in-place-feasibility.md`. Lifts the non-goal "editing text in its
   original embedded font" in `docs/plans/edit-next-evolution.md` §4.
@@ -22,7 +22,7 @@ The feasibility note found two ways to do better, each with its own limit:
   only, behind a permission prompt) returns installed fonts' names and bytes. Same-name
   matching found all five fonts of the test file installed. All 16 common Windows fonts checked
   allow editable embedding (`OS/2.fsType` `0x0008`). This needs a font embedder
-  (`@pdf-lib/fontkit`).
+  (a subsetter; see Dependency).
 
 The owner chose (2026-12-10) to offer both behind **one "Edit text" action** that picks the
 best route itself, with a standard font as the last resort.
@@ -110,7 +110,7 @@ changes never move other text, since every following chain is positioned from th
 
 The text item gains `font: { name, data }`: the font's PostScript name and file bytes (or one
 face of a `.ttc`), transferred to the worker. The op embeds each distinct font once, subset to
-the glyphs used (`@pdf-lib/fontkit`), and draws the item as text items are drawn today. The old
+the glyphs used (the subsetter chosen in step 0), and draws the item as text items are drawn today. The old
 chain goes through `removeText`. Core checks the font again (`fsType`, glyph coverage of the
 text) and refuses rather than drawing `.notdef` boxes.
 
@@ -128,15 +128,16 @@ can show every character:
    against the candidate's advances, normalised to 1,000 units), then serif/mono, bold, italic.
 
 Reading candidate widths means parsing font files in the page. Matching runs in a worker with a
-bounded sfnt reader (`hmtx`, `cmap`, `OS/2`, `name` only), never fontkit in the page bundle.
+bounded sfnt reader (`hmtx`, `cmap`, `OS/2`, `name` only), never a font library in the page bundle.
 
 ### Fit
 
 Widths come from the route's font (PDF widths for route 1, the font's own for route 2) plus the
-chain's `Tc`, `Tw` and `Tz`. If the new words are wider than the old, they are squeezed
-horizontally (route 1: `Tz`; route 2: horizontal scale on the drawn text) down to a floor of
-**90%** (open question 1). Past the floor, the existing fit warning shows and the text overflows.
-Other text is never moved.
+chain's `Tc`, `Tw` and `Tz`. If the new words are wider than the old, nothing changes on its own:
+the existing fit warning (Edit 1.5) shows and **offers** "Squeeze to fit (n%)" (route 1: `Tz`;
+route 2: horizontal scale on the drawn text), with a floor of **90%**. Spacing is never changed
+without the user choosing it, and the route line says when it was. Past the floor the warning
+stays and the text overflows. Other text is never moved.
 
 ### Verification
 
@@ -160,28 +161,36 @@ user's system, so the fuzzer gains font cases for the sfnt reader and the embedd
   subset of the user's own installed font in the user's own document. Both obey `fsType`:
   Restricted and Preview & Print are refused, "no subsetting" (bit 8) is refused (no whole-font
   embedding), and bitmap-only (bit 9) is refused. Bare CFF and Type 1 programs carry no
-  `fsType` and are **allowed** (open question 2). Paperhold ships no fonts.
+  `fsType`: they are **allowed for route 1**, which only reuses glyphs already in the file, and
+  **refused for route 2**, which adds a font to the file (no licence facts, so no embedding).
+  Paperhold ships no fonts.
 - **Privacy:** the installed-font list is a fingerprinting surface. It stays in the page, is
   never sent anywhere (the network guard e2e still covers it), and needs the browser's prompt.
   The saved file names the font and contains a subset of it. A route-1 edit keeps the old subset,
   so the glyph shapes of letters no longer used stay in the file (already in ADR 0008's notice).
   The threat model gains both lines.
-- **Dependency:** `@pdf-lib/fontkit` 1.1.1 (MIT, last published 2022-04, 4.3 MB unpacked),
-  imported only by the worker, loaded lazily on the first route-2 save. ADR 0002 review: pin
-  exactly, licence check, and note it is unmaintained. Alternatives (a maintained subsetter, or
-  HarfBuzz's subsetter as WASM) are compared in step 0 (open question 3).
+- **Dependency:** not `@pdf-lib/fontkit` (unpublished since 2022-04): it would parse font files
+  and build the subset, which is untrusted-input code that needs a maintained library. The
+  expected choice is HarfBuzz's subsetter (`hb-subset`) as WebAssembly, maintained and widely
+  used; the CSP already allows `'wasm-unsafe-eval'` (OCR, HEIC), so no header changes. It is
+  imported only by the worker and loaded lazily on the first route-2 save. Step 0 compares it
+  with any other maintained option; ADR 0002 review applies (exact pin, licence check, size).
+- **Permissions-Policy:** `local-fonts` is declared, not left to the browser default:
+  `local-fonts=()` from release 1.7, and `local-fonts=(self)` only when route 2 ships.
 
 ### Delivery
 
-- **Step 0, measure (spike, throwaway script in `packages/core/scripts/` like
-  `text-coverage.ts`):** on the ADR 0008 corpus plus LibreOffice and Word samples, report how
-  often route 1 can take realistic edits (one digit, a date, a name), and how often a
-  same-name installed font exists on a stock Windows and macOS machine. Record the numbers here
-  before building. Also choose the subsetter.
+- **Step 0, measure (script in `packages/core/scripts/`, like `text-coverage.ts`):** on the ADR
+  0008 corpus plus real-world samples (browser print, LibreOffice, Word where available), report
+  how often route 1 can take realistic edits (one digit, a date, a name, a short word), and how
+  often a same-name installed font exists on a stock Windows and macOS machine. Record the
+  numbers here before building route 2, and compare subsetters.
 - **Release 1.7, Edit text with routes 1 and 3:** the one action, the inline field, route
-  messages, `rewriteText`, the reverse map and its checks. No new dependency.
-- **Release 1.8, route 2:** installed fonts, matching, `fontkit`, preview `FontFace`, limits,
-  fuzz cases. Without permission or outside Chromium, behaviour is exactly 1.7's.
+  messages, `rewriteText`, the reverse map and its checks, the squeeze offer, and
+  `local-fonts=()`. No new dependency, no permission prompt, the same in every browser.
+- **Release 1.8, route 2, only if step 0 shows route 1 misses realistic edits often enough to
+  matter:** installed fonts, matching, the subsetter, preview `FontFace`, limits, fuzz cases,
+  `local-fonts=(self)`. Without permission or outside Chromium, behaviour is exactly 1.7's.
 
 Each release keeps ADR 0008's gates (typecheck, lint, unit, core coverage > 80%, fuzz, e2e on
 three browsers, axe in every new state, network guard, Lighthouse, licence allowlist, manual
@@ -205,15 +214,16 @@ feeds font bytes through a test hook, since WebKit can't grant `local-fonts`.
 - Replace becomes Edit text. The standard-font result is now the last route, not the only one.
 - Core reads much more about fonts and gains a second content rewrite beside removal, with its
   own verification.
-- Route 2 adds the first dependency since launch, and a browser permission prompt.
+- Route 2, if built, adds the first runtime dependency since launch (WebAssembly, worker only)
+  and a browser permission prompt. Release 1.7 adds neither.
 - Chromium users can get noticeably better results than Firefox and Safari users. The route line
   makes this visible rather than hidden.
 
-## Open questions
+## Resolved questions (2026-12-11)
 
-1. Squeeze floor: 90%, or never change spacing and only warn?
-2. Fonts without `fsType` (bare CFF, Type 1): allow (proposed) or refuse?
-3. Subsetter: `@pdf-lib/fontkit` as proposed, or wait for step 0's comparison?
-4. Should Edit text be offered for chains whose route-1 verdict is refused and where
-   installed fonts aren't available (i.e. standard font only), or keep the old "Replace" label
-   there so expectations stay low?
+1. **Squeeze:** offered, never automatic, floor 90% (Fit).
+2. **Fonts without `fsType`:** allowed for route 1, refused for route 2 (Licences).
+3. **Subsetter:** not `@pdf-lib/fontkit`; HarfBuzz `hb-subset` (WebAssembly) expected, confirmed
+   in step 0 (Dependency).
+4. **Label:** always "Edit text". The route line under the field sets expectations, including
+   when only a standard font is possible.

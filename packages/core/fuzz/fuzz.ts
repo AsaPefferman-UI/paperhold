@@ -198,6 +198,19 @@ const CASES: Case[] = [
     auto: 'picture',
     args: (f) => ({ file: one(f), images: [], edits: [] }),
   },
+  // Edit text in the line's own font (ADR 0010); the op verifies its own result.
+  {
+    op: 'edit',
+    input: 'text',
+    auto: 'rewrite',
+    args: (f) => ({ file: one(f), images: [], edits: [] }),
+  },
+  {
+    op: 'edit',
+    input: 'generated',
+    auto: 'rewrite',
+    args: (f) => ({ file: one(f), images: [], edits: [] }),
+  },
   // A page hash that does not match must be refused with a typed error, never applied.
   {
     op: 'edit',
@@ -301,9 +314,12 @@ for (let i = 0; i < ITERATIONS; i++) {
     }
     runs++;
     const r = await runCase(c.op, c.args({ name: base.name, bytes }), c.auto, random());
-    // In removal cases an `internal` error means the op's own verification caught a bad
+    // In removal and rewrite cases an `internal` error means the op's own verification caught a bad
     // result: the refusal is safe, but the removal code has a bug, so it counts as a failure.
-    const caught = c.auto === 'remove' && r.outcome === 'typed' && r.code === 'internal';
+    const caught =
+      (c.auto === 'remove' || c.auto === 'rewrite') &&
+      r.outcome === 'typed' &&
+      r.code === 'internal';
     if (r.outcome === 'ok') outcomes.ok++;
     else if (r.outcome === 'typed' && !caught) {
       outcomes.typed++;

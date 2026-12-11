@@ -30,6 +30,10 @@ export interface FontFacts {
   codes: Map<string, number>;
   /** Null when new text can be written in this font; otherwise why not. */
   refuse: InPlaceReason | null;
+  /** Bytes per code: 1 for simple fonts, 2 for Identity-H. */
+  codeLength: 1 | 2;
+  /** Advance of a code in thousandths of the font size. */
+  width(code: number): number;
 }
 
 /** Bytes read from a /ToUnicode CMap or a font program, at most. */
@@ -177,7 +181,14 @@ const usable = (s: string) => {
 export function fontFacts(ctx: PDFContext, dict: PDFDict, info: FontInfo): FontFacts {
   const base = nameOf(ctx, get(dict, 'BaseFont')) ?? '';
   const name = base.replace(/^[A-Z]{6}\+/, '');
-  const facts: FontFacts = { name, embedded: 'none', codes: new Map(), refuse: null };
+  const facts: FontFacts = {
+    name,
+    embedded: 'none',
+    codes: new Map(),
+    refuse: null,
+    codeLength: info.codeLength,
+    width: info.width,
+  };
   try {
     const subtype = nameOf(ctx, get(dict, 'Subtype'));
     let owner = dict;

@@ -38,6 +38,7 @@ import {
 import {
   oldContentKept,
   type Removal,
+  type RewriteRequest,
   removeRuns,
   sweepUnreachable,
   verifyRemovals,
@@ -141,6 +142,21 @@ export type EditItem =
       hash: string;
       /** `TextRun.id`s to remove. */
       runs: number[];
+    }
+  | {
+      /**
+       * Edit text in the line's own font (ADR 0010, route 1): the chain's show operators become
+       * one string of `text` in the same font, size and place. Refused unless the font in the
+       * file can show every character (`TextRun.inPlace`).
+       */
+      kind: 'rewriteText';
+      page: number;
+      hash: string;
+      /** `TextRun.id` of the line. */
+      run: number;
+      text: string;
+      /** Horizontal scaling in percent (90 to 100), only when the user chose Squeeze to fit. */
+      squeeze?: number;
     };
 
 /** `OpOutput.data` of the edit op. */
@@ -149,6 +165,8 @@ export interface EditResult {
   coveredAnnotations: number;
   /** Text runs removed, per page that had any. */
   removed: { page: number; runs: number }[];
+  /** Lines edited in their own font, per page that had any. */
+  rewritten: { page: number; runs: number }[];
   /** Pages turned into pictures (0-based). */
   pictures: number[];
 }
@@ -462,13 +480,28 @@ export async function edit(args: EditArgs, ctx: OpContext): Promise<OpOutput> {
     }
 
     // Removals first: drawing adds content to the page, which would change its hash.
-    const wanted = new Map<number, { hash: string; runs: number[] }>();
-    const want = (page: number, hash: string, runs: number[]) => {
+    const wanted = new Map<
+      number,
+      { hash: string; runs: number[]; rewrite: Map<number, RewriteRequest> }
+    >();
+    const want = (
+      page: number,
+      hash: string,
+      runs: number[],
+      rewrite?: [number, RewriteRequest],
+    ) => {
       const prior = wanted.get(page);
       if (prior && prior.hash !== hash) throw bad('A change is not valid.');
       const all = [...(prior?.runs ?? []), ...runs];
-      if (all.length > EDIT_LIMITS.removeRuns) throw bad('Too much text removed at once.');
-      wanted.set(page, { hash, runs: all });
+      const edits = new Map(prior?.rewrite ?? []);
+      if (rewrite) {
+        if (edits.has(rewrite[0])) throw bad('A change is not valid.');
+        edits.set(...rewrite);
+      }
+      if (all.length + edits.size > EDIT_LIMITS.removeRuns) {
+        throw bad('Too much text removed at once.');
+      }
+      wanted.set(page, { hash, runs: all, rewrite: edits });
     };
     for (const item of edits as EditItem[]) {
       if (typeof item !== 'object' || item === null || item.kind !== 'redact') continue;
@@ -517,6 +550,30 @@ export async function edit(args: EditArgs, ctx: OpContext): Promise<OpOutput> {
       if (pictures.has(page)) throw bad('A change is not valid.');
       want(page, hash, runs as number[]);
     }
+    for (const item of edits as EditItem[]) {
+      if (typeof item !== 'object' || item === null || item.kind !== 'rewriteText') continue;
+      const { page, hash, run, text, squeeze } = item as Record<string, unknown>;
+      if (typeof page !== 'number' || !Number.isInteger(page) || !pages[page]) {
+        throw bad('A change is on a page that does not exist.');
+      }
+      if (
+        !validHash(hash) ||
+        typeof run !== 'number' ||
+        !Number.isInteger(run) ||
+        run < 0 ||
+        typeof text !== 'string' ||
+        (squeeze !== undefined && typeof squeeze !== 'number')
+      ) {
+        throw bad('A change is not valid.');
+      }
+      if (pictures.has(page)) throw bad('A change is not valid.');
+      want(
+        page,
+        hash as string,
+        [],
+        [run, { text, ...(squeeze !== undefined ? { squeeze: squeeze as number } : {}) }],
+      );
+    }
     if (
       (wanted.size > 0 || redacts.length > 0) &&
       versionsDisagree(new Uint8Array(args.file.bytes))
@@ -527,7 +584,7 @@ export async function edit(args: EditArgs, ctx: OpContext): Promise<OpOutput> {
     }
     const removals = new Map<number, Removal>();
     for (const [pageIndex, w] of wanted) {
-      removals.set(pageIndex, await removeRuns(doc, pages[pageIndex]!, w.hash, w.runs));
+      removals.set(pageIndex, await removeRuns(doc, pages[pageIndex]!, w.hash, w.runs, w.rewrite));
     }
     const pictured = new Map<number, PictureRemoval>();
     for (const [pageIndex, p] of pictures) {
@@ -553,6 +610,7 @@ export async function edit(args: EditArgs, ctx: OpContext): Promise<OpOutput> {
 
       switch (item.kind) {
         case 'removeText':
+        case 'rewriteText':
         case 'redactPage':
           break;
         case 'redact': {
@@ -790,8 +848,18 @@ export async function edit(args: EditArgs, ctx: OpContext): Promise<OpOutput> {
       bytes = await savePdf(doc);
     }
     ctx.progress(1);
-    const removed = [...removals].map(([page, r]) => ({ page, runs: r.removed.length }));
-    const data: EditResult = { coveredAnnotations, removed, pictures: [...pictured.keys()] };
+    const removed = [...removals]
+      .map(([page, r]) => ({ page, runs: r.removed.length - (r.rewrites?.length ?? 0) }))
+      .filter((r) => r.runs > 0);
+    const rewritten = [...removals]
+      .map(([page, r]) => ({ page, runs: r.rewrites?.length ?? 0 }))
+      .filter((r) => r.runs > 0);
+    const data: EditResult = {
+      coveredAnnotations,
+      removed,
+      rewritten,
+      pictures: [...pictured.keys()],
+    };
     return {
       files: [{ name: `${baseName(args.file.name)}-edited.pdf`, mime: PDF_MIME, bytes }],
       data,

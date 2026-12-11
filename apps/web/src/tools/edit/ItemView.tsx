@@ -26,6 +26,10 @@ function textStyle(item: TextItem): Record<string, string> {
     fontFamily: FAMILIES[item.font],
     fontWeight: item.bold ? '700' : '400',
     fontStyle: item.italic ? 'italic' : 'normal',
+    // Squeeze to fit (Edit text in the line's own font) narrows the words, not the place.
+    ...(item.squeeze
+      ? { transform: `scaleX(${item.squeeze / 100})`, transformOrigin: 'left' }
+      : {}),
   };
 }
 

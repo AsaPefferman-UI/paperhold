@@ -8,6 +8,11 @@ All notable changes to this project are documented here. The format is based on
 
 ### Added
 
+- Edit PDF: **Edit text** (in place of Replace) changes a line's words in the font already in the
+  file, in the same place and size, when that font has every character typed. Otherwise, or
+  once the text box is moved or restyled, the words go in the closest standard font as before.
+  A line under the text says which, and why. Wider words can be squeezed to fit, down to 90%,
+  only when you choose it.
 - Edit PDF: Find in this PDF (with Existing text shown) searches the text of every page, lists
   each piece of text holding the words by page (hidden text layers labelled, and why any can't
   be removed), opens a match on its page, and removes every removable match in one step.
@@ -51,6 +56,7 @@ All notable changes to this project are documented here. The format is based on
 
 ### Security
 
+- The site now declares `local-fonts=()`: no page may read the fonts installed on your device.
 - Dependency pin: minimatch 11.0.10 (dev only, via ESLint) for GHSA-3924-r96c-gp9w. Nothing in
   the site or the self-host image uses it.
 

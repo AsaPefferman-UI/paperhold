@@ -1,7 +1,7 @@
 // Settings for the selected drawn item: its text, colours, position and size.
 import { EDIT_LIMITS, listCharacters, measureText, unsupportedCharacters } from '@pdf-tools/core';
 import type { ReactNode } from 'react';
-import { clamp, type DrawnItem, type Patch } from './model.ts';
+import { clamp, type DrawnItem, type Patch, routeOf, widthInFont } from './model.ts';
 
 export function Properties({
   item,
@@ -72,7 +72,9 @@ export function Properties({
   let fields: ReactNode;
   switch (item.kind) {
     case 'text': {
-      const unsupported = unsupportedCharacters(item.text);
+      const route = routeOf(item);
+      // In the line's own font the standard fonts' limits don't apply; that font's own do.
+      const unsupported = route?.route === 'original' ? [] : unsupportedCharacters(item.text);
       fields = (
         <>
           <label className="field field-wide">
@@ -96,7 +98,12 @@ export function Properties({
               {unsupported.length === 1 ? 'it' : 'them'} to save.
             </p>
           )}
-          <FitWarning item={item} pageWidth={pageWidth} onChange={onChange} />
+          {route && <RouteLine item={item} />}
+          {route?.route === 'original' ? (
+            <SqueezeOffer item={item} pageWidth={pageWidth} onChange={onChange} />
+          ) : (
+            <FitWarning item={item} pageWidth={pageWidth} onChange={onChange} />
+          )}
           {/* Font, size and colour share a row: the size field is sized to three digits so the
               font name gets the room. */}
           <div className="edit-type-row field-wide">
@@ -280,6 +287,83 @@ export function sizeToFit(item: Extract<DrawnItem, { kind: 'text' }>, pageWidth:
   if (!item.fit || wide <= item.fit + FIT_SLACK) return item.size;
   const size = Math.floor(((item.size * item.fit) / wide) * 2) / 2;
   return clamp(size, EDIT_LIMITS.minFontSize, EDIT_LIMITS.maxFontSize);
+}
+
+const STANDARD_NAMES = { sans: 'Helvetica', serif: 'Times', mono: 'Courier' } as const;
+
+/**
+ * Edit text: which font the line will be saved in, and why (ADR 0010). A status region, so a
+ * change of route is announced once, when it happens.
+ */
+function RouteLine({ item }: { item: Extract<DrawnItem, { kind: 'text' }> }) {
+  const route = routeOf(item);
+  if (!route || !item.inPlace) return null;
+  const standard = `${STANDARD_NAMES[item.font]}, a standard font`;
+  let text: string;
+  if (route.route === 'original') {
+    text = `Original font (${item.inPlace.fontName}), kept in the file.`;
+    if (item.squeeze) text += ` Squeezed to ${item.squeeze}% to fit.`;
+  } else if (route.why === 'missing') {
+    text = `${listCharacters(route.missing)} ${route.missing.length === 1 ? 'isn’t' : 'aren’t'} in the original font in the file, so this line will use ${standard}.`;
+  } else if (route.why === 'lines') {
+    text = `More than one line can’t go in the original line, so this text will use ${standard}.`;
+  } else {
+    text = `Moved or restyled, so this text will use ${standard}.`;
+  }
+  return (
+    <p className="hint field-wide edit-route" role="status">
+      {text}
+    </p>
+  );
+}
+
+/** Edit text in the line's own font: wider words can be squeezed, down to 90%, if asked. */
+function SqueezeOffer({
+  item,
+  pageWidth,
+  onChange,
+}: {
+  item: Extract<DrawnItem, { kind: 'text' }>;
+  pageWidth: number;
+  onChange: (patch: Patch, record: boolean) => void;
+}) {
+  if (!item.inPlace || !item.fit) return null;
+  const room = item.fit * pageWidth;
+  const natural = widthInFont(item.inPlace, item.text);
+  const drawn = natural * ((item.squeeze ?? 100) / 100);
+  const fits = drawn <= room + FIT_SLACK * pageWidth;
+  if (fits && !item.squeeze) return null;
+  const needed = Math.ceil((100 * room) / natural);
+  return (
+    <div className="field-wide edit-fit" role="status">
+      {!fits && (
+        <p className="hint">
+          This is wider than the text it replaces and may overlap what follows it.
+          {needed < 90 && ' Even squeezed to 90% it would not fit.'}
+        </p>
+      )}
+      <div className="cluster">
+        {!fits && needed >= 90 && needed < 100 && (
+          <button
+            type="button"
+            className="button button-quiet"
+            onClick={() => onChange({ squeeze: needed }, true)}
+          >
+            Squeeze to fit ({needed}%)
+          </button>
+        )}
+        {item.squeeze && (
+          <button
+            type="button"
+            className="button button-quiet"
+            onClick={() => onChange({ squeeze: undefined }, true)}
+          >
+            Don’t squeeze
+          </button>
+        )}
+      </div>
+    </div>
+  );
 }
 
 /** Replacement text wider than the text it replaces may run into what follows it. */

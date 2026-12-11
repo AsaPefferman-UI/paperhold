@@ -50,7 +50,7 @@ export const TOOLS: readonly ToolMeta[] = [
     steps: [
       'To add something, choose Text, Rectangle, Ellipse, Line, Highlight or Cover, then click the page where it goes, or drag to set its size. With the keyboard, press Enter on the button to put it in the middle of the page. Image asks for a PNG or JPG first.',
       'Type text straight on the page, or in the Text field of the settings. Drag an item to move it, and drag its handles to resize it; with the keyboard, use the arrow keys (Alt with the arrow keys resizes).',
-      'To remove or replace text already in the PDF, choose Existing text, pick the text on the page or in the "Text on this page" list, then Remove or Replace. Shift-click, or drag a box, to pick several pieces; Whole line picks the rest of the line.',
+      'To remove or edit text already in the PDF, choose Existing text, pick the text on the page or in the "Text on this page" list, then Remove or Edit text. Shift-click, or drag a box, to pick several pieces; Whole line picks the rest of the line.',
       'To remove a name or number everywhere, choose Existing text, type it in "Find in this PDF", check the list, then Remove all. Each match removes the whole piece of text it is in.',
       'To fill in a form that has no fields, use Tick, Cross, Today’s date and Signature. Signature adds a picture of a drawn, typed or uploaded signature; it is not a certified digital signature.',
       'To work on several items, Shift-click them or tick them in "Items on this page". Duplicate, copy and paste (Ctrl+D, Ctrl+C, Ctrl+V), or Repeat on pages, copy them to other pages.',

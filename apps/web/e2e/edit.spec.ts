@@ -403,7 +403,7 @@ test('edit: remove text already on the page', async ({ page }) => {
   expect(await pageText(bytes, 2)).toContain('Hello from page 2');
 });
 
-test('edit: replace text, with the keyboard only', async ({ page }) => {
+test('edit: edit text, with the keyboard only', async ({ page }) => {
   await page.goto('/edit');
   await page.getByLabel(PICK).setInputFiles(fixture('simple.pdf'));
   await expect(page.getByRole('img', { name: 'Page 1 of 3' })).toBeVisible();
@@ -413,7 +413,9 @@ test('edit: replace text, with the keyboard only', async ({ page }) => {
   await expect(run).toHaveAccessibleName('Existing text “Hello from page 1”');
   await run.focus();
   await page.keyboard.press('Enter');
-  const replace = page.locator('#edit-properties').getByRole('button', { name: 'Replace' });
+  const replace = page
+    .locator('#edit-properties')
+    .getByRole('button', { name: 'Edit text', exact: true });
   await replace.focus();
   await page.keyboard.press('Enter');
   const box = page.locator('#edit-text');
@@ -682,7 +684,10 @@ test('edit: Result shows the page as it will be saved', async ({ page }) => {
 
   await existingText(page).click();
   await textList(page).getByRole('button', { name: 'Hello from page 1' }).click();
-  await page.locator('#edit-properties').getByRole('button', { name: 'Replace' }).click();
+  await page
+    .locator('#edit-properties')
+    .getByRole('button', { name: 'Edit text', exact: true })
+    .click();
   await page.locator('#edit-text').fill(TYPED);
   await result.click();
   await expect(result).toHaveAttribute('aria-pressed', 'true');
@@ -707,7 +712,10 @@ test('edit: after saving, keep editing or edit the saved file', async ({ page })
   await expect(page.getByRole('img', { name: 'Page 1 of 3' })).toBeVisible();
   await existingText(page).click();
   await textList(page).getByRole('button', { name: 'Hello from page 1' }).click();
-  await page.locator('#edit-properties').getByRole('button', { name: 'Replace' }).click();
+  await page
+    .locator('#edit-properties')
+    .getByRole('button', { name: 'Edit text', exact: true })
+    .click();
   await page.locator('#edit-text').fill(TYPED);
   await page.getByRole('button', { name: 'Save edited PDF' }).click();
   await expect(page.getByText(DONE)).toBeVisible();
@@ -965,9 +973,14 @@ test('edit: says when replacement text is wider than what it replaces, and shrin
 }) => {
   await openRaw(page, 'short.pdf', await rawPdf(['BT /F1 20 Tf 72 700 Td (Hi) Tj ET']));
   await textList(page).getByRole('button', { name: 'Hi' }).click();
-  await page.locator('#edit-properties').getByRole('button', { name: 'Replace' }).click();
+  await page
+    .locator('#edit-properties')
+    .getByRole('button', { name: 'Edit text', exact: true })
+    .click();
   const warning = page.getByText('This is wider than the text it replaces');
   await expect(warning).toHaveCount(0);
+  // In a standard font (restyled, so not the line's own font), it can shrink.
+  await page.getByLabel('Font').selectOption('serif');
   await page.locator('#edit-text').fill('Hi there');
   await expect(warning).toBeVisible();
   const shrink = page.getByRole('button', { name: /Shrink to fit/ });
@@ -977,6 +990,55 @@ test('edit: says when replacement text is wider than what it replaces, and shrin
   expect(size).toBeGreaterThanOrEqual(4);
   // "Hi there" at that size fits where "Hi" was, or is at the smallest size.
   await expect(shrink).toHaveCount(0);
+});
+
+test('edit: Edit text keeps the line’s own font, says when it can’t, and squeezes when asked', async ({
+  page,
+}) => {
+  await openRaw(
+    page,
+    'own.pdf',
+    await rawPdf([
+      'BT /F1 12 Tf 72 700 Td (Hello world) Tj ET\nBT /F1 12 Tf 72 680 Td (Keep me) Tj ET',
+    ]),
+  );
+  await textList(page).getByRole('button', { name: 'Hello world' }).click();
+  await page
+    .locator('#edit-properties')
+    .getByRole('button', { name: 'Edit text', exact: true })
+    .click();
+  const route = page.locator('.edit-route');
+  await expect(route).toHaveText('Original font (Helvetica), kept in the file.');
+  await expect(route).toHaveAttribute('role', 'status');
+
+  // A character the font in the file can't show: the standard font, said plainly.
+  await page.locator('#edit-text').fill('Hello wörld Ω');
+  await expect(route).toContainText('isn’t in the original font in the file');
+  await expect(page.locator('#edit-text-error')).toContainText(
+    'The standard PDF fonts cannot show',
+  );
+
+  // A little wider: offered, not done.
+  await page.locator('#edit-text').fill('Hello world!');
+  await expect(route).toHaveText('Original font (Helvetica), kept in the file.');
+  await expect(page.getByText('This is wider than the text it replaces')).toBeVisible();
+  await page.getByRole('button', { name: 'Squeeze to fit (95%)' }).click();
+  await expect(route).toHaveText(
+    'Original font (Helvetica), kept in the file. Squeezed to 95% to fit.',
+  );
+  await expect(page.getByRole('button', { name: 'Don’t squeeze' })).toBeVisible();
+
+  await page.getByRole('button', { name: 'Save edited PDF' }).click();
+  await expect(page.getByText(DONE)).toBeVisible();
+  const bytes = await download(page, /Download own-edited\.pdf/);
+  const text = await pageText(bytes, 1);
+  expect(text).toContain('Hello world!');
+  expect(text).toContain('Keep me');
+  // Written in place in the file's own font: no new font was added, and the old words are gone.
+  const { PDFDocument, PDFDict, PDFName } = await import('pdf-lib');
+  const doc = await PDFDocument.load(bytes);
+  const fonts = doc.getPage(0).node.Resources()!.lookup(PDFName.of('Font'), PDFDict);
+  expect(fonts.keys().map(String)).toEqual(['/F1']);
 });
 
 test('edit: Find lists every copy, hidden ones included, and removes them all', async ({

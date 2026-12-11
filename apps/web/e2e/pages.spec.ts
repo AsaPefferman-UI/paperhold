@@ -37,6 +37,15 @@ test('privacy page shows exactly the policy the server sends', async ({ page, re
   await expect(page.getByText('This site runs no analytics at all.')).toBeVisible();
 });
 
+test('the server denies the page installed fonts and other device features', async ({
+  request,
+}) => {
+  const policy = (await request.get('/edit')).headers()['permissions-policy'];
+  // Edit text reads fonts only from the file until installed fonts ship (ADR 0010).
+  expect(policy).toContain('local-fonts=()');
+  expect(policy).toContain('camera=()');
+});
+
 test('every route has its own title, description, canonical URL and OG image', async ({
   request,
 }) => {

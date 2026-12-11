@@ -49,6 +49,11 @@ All notable changes to this project are documented here. The format is based on
 - Edit PDF: in a text item's settings the font menu no longer runs into the size field. Font, size
   and colour share a row, with the size field sized to three digits.
 
+### Security
+
+- Dependency pin: minimatch 11.0.10 (dev only, via ESLint) for GHSA-3924-r96c-gp9w. Nothing in
+  the site or the self-host image uses it.
+
 ## [1.4.0] - 2026-12-09
 
 ### Added

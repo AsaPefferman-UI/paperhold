@@ -56,8 +56,16 @@ async function prepare(args: EditArgs, auto: Auto, pick: number): Promise<EditAr
     if (auto === 'redact') {
       return { ...args, edits: [{ kind: 'redact', page: 0, hash: first.hash, ...box }] };
     }
-    const doc = await loadPdf(args.file.bytes);
-    const { width: W, height: H } = visualPage(doc.getPage(0));
+    // The harness's own read of the page size must not count as the op's failure: a mutated
+    // page may have no usable MediaBox (pdf-lib then throws a plain Error). Use a stand-in size;
+    // the op still gets the case, and must refuse it with a typed error.
+    let W = 612;
+    let H = 792;
+    try {
+      ({ width: W, height: H } = visualPage((await loadPdf(args.file.bytes.slice(0))).getPage(0)));
+    } catch {
+      // keep the stand-in size
+    }
     const pw = Math.max(1, Math.round((W / 72) * 100));
     const ph = Math.max(1, Math.round((H / 72) * 100));
     if (pw * ph > 36_000_000) return null;

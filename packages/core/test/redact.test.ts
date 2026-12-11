@@ -664,3 +664,45 @@ describe('the picture check catches a doctored result', () => {
     }
   });
 });
+
+describe('old page content used elsewhere', () => {
+  /** onePage(SECRET), plus a second page whose comment's appearance is page 1's content. */
+  async function sharedWithComment(): Promise<Uint8Array> {
+    const doc = await PDFDocument.load(await onePage(SECRET));
+    const contents = doc.getPage(0).node.get(PDFName.of('Contents'))!;
+    const page2 = doc.addPage([612, 792]);
+    const annot = doc.context.obj({
+      Type: 'Annot',
+      Subtype: 'Square',
+      Rect: [0, 0, 10, 10],
+      AP: { N: contents },
+    });
+    page2.node.set(PDFName.of('Annots'), doc.context.obj([doc.context.register(annot)]));
+    return doc.save();
+  }
+
+  it('refuses a page picture before saving, naming the page', async () => {
+    const bytes = await sharedWithComment();
+    const [info] = await inspect(bytes);
+    const png = await picture(bytes, [OVER_SECRET]);
+    await expect(
+      edit(
+        bytes,
+        [{ kind: 'redactPage', page: 0, hash: info!.hash, image: 0, boxes: [OVER_SECRET] }],
+        [png],
+      ),
+    ).rejects.toMatchObject({
+      code: 'unsupported',
+      message: expect.stringMatching(/Page 1’s content is also used by another part/),
+    });
+  });
+
+  it('refuses an area redaction before saving, naming the page', async () => {
+    const bytes = await sharedWithComment();
+    const [info] = await inspect(bytes);
+    await expect(edit(bytes, [redact(info!.hash)])).rejects.toMatchObject({
+      code: 'unsupported',
+      message: expect.stringMatching(/Page 1’s content is also used by another part/),
+    });
+  });
+});

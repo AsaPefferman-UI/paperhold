@@ -43,6 +43,9 @@ All notable changes to this project are documented here. The format is based on
 
 ### Fixed
 
+- Edit PDF: removing text from a page whose content is also used by another part of the file
+  (such as a comment's appearance) now says so plainly. It used to stop at the final check with
+  "Removing text could not be verified". Either way no file was made with the text still in it.
 - Edit PDF: in a text item's settings the font menu no longer runs into the size field. Font, size
   and colour share a row, with the size field sized to three digits.
 

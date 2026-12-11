@@ -1,6 +1,6 @@
 # 0010: Edit text (in the original font, an installed font, or a standard font)
 
-- Status: accepted (2026-12-11), plan of record. Route 2 is conditional on step 0 (Delivery).
+- Status: accepted (2026-12-11), plan of record. Step 0 done: route 2 goes ahead in 1.8.
 - Date: 2026-12-10, accepted 2026-12-11
 - Builds on: ADR 0008 (Edit PDF: removal, verification), ADR 0009 (Redact area). Findings and
   options: `docs/plans/edit-in-place-feasibility.md`. Lifts the non-goal "editing text in its
@@ -196,6 +196,38 @@ Each release keeps ADR 0008's gates (typecheck, lint, unit, core coverage > 80%,
 three browsers, axe in every new state, network guard, Lighthouse, licence allowlist, manual
 open in Acrobat Reader, Chrome and Preview) and an independent review before merge. Route 2 e2e
 feeds font bytes through a test hook, since WebKit can't grant `local-fonts`.
+
+## Step 0 results (2026-12-11)
+
+`packages/core/scripts/edit-in-place-coverage.ts` checks every removable line: is it eligible
+for route 1 (one font, size and spacing throughout, level, visible, a font that maps characters
+and allows editing), and can its font show each edit? An edit counts only when every one of its
+sample texts fits. Files were made locally and kept outside the repo.
+
+| Files | Lines | Eligible | All 10 digits | Date | Amount | Name | Common word | A–Z a–z |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Chromium print: invoice, letter, résumé, form × Arial, Calibri, Cambria, Georgia, Segoe UI, Times New Roman, Verdana (28) | 2,190 | 100% | 23% | 35% | 0% | 0% | 50% | 0% |
+| Standard fonts, not embedded (repo corpus, pdf-lib; 10 readable) | 1,016 | 100% | 100% | 100% | 100% | 100% | 100% | 100% |
+
+- Every embedded font allowed editing (`fsType` 8) and had a `/ToUnicode` map, so eligibility
+  was never the problem: the subset is. Regular faces held 45–58 characters, bold faces 13–31.
+  On average an eligible line's font showed 8.2 of 10 digits and 22 of 26 lower-case letters.
+- All 10 digits were there in 72–89% of an invoice's lines, and in none of the letters,
+  résumés or forms. New names and amounts with a currency sign never fitted.
+- Not measured: Word and LibreOffice output (neither is installed on the build machine), and
+  the public samples ADR 0008 used (downloading them needs the owner's go-ahead). A same-name
+  installed font existed for all seven fonts on this Windows machine (they made the files);
+  macOS was not checked.
+
+**Conclusion.** Route 1 is worth shipping: it is exact for standard-font files and takes about
+half of single-word fixes and most digit changes in number-heavy documents. It misses new
+names, amounts and dates often enough that route 2 meets the bar set under Delivery, so release
+1.8 goes ahead after 1.7.
+
+**Subsetter.** `harfbuzzjs` 1.6.4 (MIT, published 2026-10, 1.3 MB unpacked, no dependencies,
+ships `hb-subset.wasm`). Rejected: `@pdf-lib/fontkit` 1.1.1 (last published 2022-04, 4.3 MB);
+`fontkit` 3.0.0 (maintained, but six dependencies and a JavaScript font parser); `subset-font`
+(a wrapper over `harfbuzzjs` with two more dependencies).
 
 ## Alternatives rejected
 

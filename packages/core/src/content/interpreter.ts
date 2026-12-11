@@ -117,6 +117,15 @@ export interface Run {
    * chain, or null when the chain stands alone.
    */
   group: number | null;
+  /** The font's resource name where the chain starts (null when none is set). */
+  font: string | null;
+  /** Horizontal scaling (Tz / 100) where the chain starts. */
+  scale: number;
+  /**
+   * Font, size, rise, character and word spacing and scaling are the same for every operator of
+   * the chain: it can be rewritten as one string (Edit text, ADR 0010).
+   */
+  uniform: boolean;
 }
 
 /**
@@ -411,6 +420,8 @@ export function interpret(content: Uint8Array, res: Resources): Interpretation {
   const building: (Value[] | { dict: Value[] })[] = [];
   let tokens = 0;
 
+  /** Each chain's text state where it started, to tell whether it stays the same. */
+  const chainLook = new WeakMap<Run, string>();
   const endChain = () => {
     chainVersion = -1;
     if (chain && chain.glyphs > 0) {
@@ -535,6 +546,7 @@ export function interpret(content: Uint8Array, res: Resources): Interpretation {
     }
     const font = gs.font === null ? undefined : res.font(gs.font);
     const trm = multiply(tm, gs.ctm);
+    const look = `${gs.font}|${gs.size}|${gs.rise}|${gs.charSpacing}|${gs.wordSpacing}|${gs.scale}`;
     if (!inText && !newLine && flowsOut) flowsOut.refuse ??= 'outside-text-object';
     if (!chain) {
       const reason: Reason | null = !inText
@@ -558,8 +570,13 @@ export function interpret(content: Uint8Array, res: Resources): Interpretation {
         refuse: reason,
         spans: [],
         group: null,
+        font: gs.font,
+        scale: gs.scale,
+        uniform: true,
       };
-    } else if (chain.refuse === null) {
+      chainLook.set(chain, look);
+    } else if (chainLook.get(chain) !== look) chain.uniform = false;
+    if (chain.refuse === null && chain.ops.length > 0) {
       // A later operator in the chain with a problem makes the whole chain non-removable.
       if (!font) chain.refuse = 'missing-font';
       else if (font.refuse) chain.refuse = font.refuse;

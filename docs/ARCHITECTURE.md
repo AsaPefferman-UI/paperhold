@@ -107,6 +107,7 @@ Touch these places, in order. CI catches most omissions, but not all.
 | OCR | `tesseract.js-core` + `@tesseract.js-data/*` | `/ocr-<version>/` | SHA-256 per file compiled into the app (`apps/web/build/ocr-assets.ts`); the worker refuses mismatches |
 | qpdf | `@neslinesli93/qpdf-wasm` | hashed Vite asset | content-hashed filename |
 | HEIC | `libheif-js` | hashed Vite asset | content-hashed filename |
+| Font subsetter (Edit text, installed fonts) | `harfbuzzjs` (`harfbuzz-subset.wasm`) | hashed Vite asset, fetched by the ops worker the first time an installed font is used | content-hashed filename; not precached |
 
 To upgrade: bump the exact version in `package.json`, `pnpm install`, `pnpm build`. Paths,
 hashes and the service worker's version string are recomputed by the build; nothing is edited by

@@ -37,12 +37,12 @@ test('privacy page shows exactly the policy the server sends', async ({ page, re
   await expect(page.getByText('This site runs no analytics at all.')).toBeVisible();
 });
 
-test('the server denies the page installed fonts and other device features', async ({
+test('the server allows installed fonts to this site only, and denies other device features', async ({
   request,
 }) => {
   const policy = (await request.get('/edit')).headers()['permissions-policy'];
-  // Edit text reads fonts only from the file until installed fonts ship (ADR 0010).
-  expect(policy).toContain('local-fonts=()');
+  // Edit text may use installed fonts (ADR 0010, route 2); no embedded frame can ask for them.
+  expect(policy).toContain('local-fonts=(self)');
   expect(policy).toContain('camera=()');
 });
 

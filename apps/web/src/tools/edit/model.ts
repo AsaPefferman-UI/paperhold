@@ -8,6 +8,7 @@ import {
   type TextRunReason,
 } from '@pdf-tools/core';
 import type { PageBox } from '../../lib/thumbnails.ts';
+import { type LocalFont, localFontFor, type LocalLookup } from './localFonts.ts';
 
 export type Removal = Extract<EditItem, { kind: 'removeText' }>;
 /** Made when saving, from the page's redaction boxes; never an item in the editor. */
@@ -26,14 +27,15 @@ export type DrawnItem = Drawn & {
   picture?: boolean;
   /** Edit text (ADR 0010): the line this text box was made from, and its font in the file. */
   inPlace?: InPlace;
-  /** Horizontal scaling in percent, when the user chose Squeeze to fit (route 1 only). */
+  /** Horizontal scaling in percent, when the user chose Squeeze to fit (routes 1 and 2). */
   squeeze?: number;
 };
 
 /**
  * A text box made by Edit text from one line. While it keeps the line's place and style and
  * the line's own font can show every character, it is saved by rewriting that line in its font
- * (route 1); otherwise by removing the line and drawing the box in a standard font (route 3).
+ * (route 1); otherwise by removing the line and drawing the box in an installed font (route 2,
+ * when allowed and one matches) or a standard font (route 3).
  */
 export interface InPlace {
   run: number;
@@ -72,32 +74,56 @@ export function missingInFont(inPlace: InPlace, text: string): string[] {
   return [...new Set([...text].filter((c) => !have.has(c)))];
 }
 
+/** Whether the box still has the font and style it was made with. */
+const sameStyle = (item: TextItem, m: InPlace['made']) =>
+  item.font === m.font && item.bold === m.bold && item.italic === m.italic;
 /** Whether the box still has the place and style it was made with. */
 const untouched = (item: TextItem, m: InPlace['made']) =>
+  sameStyle(item, m) &&
   item.x === m.x &&
   item.y === m.y &&
   item.size === m.size &&
-  item.font === m.font &&
-  item.bold === m.bold &&
-  item.italic === m.italic &&
   item.color === m.color;
 
-/**
- * How an Edit text box will be saved: in the line's own font ('original'), or as a standard-font
- * box with the line removed ('standard'), and why. Null for other text boxes.
- */
-export function routeOf(
-  item: Item,
-):
+export type Route =
   | { route: 'original' }
-  | { route: 'standard'; why: 'moved' | 'lines' | 'missing'; missing: string[] }
-  | null {
+  | {
+      /** Route 2: an installed font, the same as the line's (`same`) or a stand-in for it. */
+      route: 'installed';
+      font: LocalFont;
+      same: boolean;
+      /** Why not the line's own font: what it lacks (or nothing, when the box was moved). */
+      missing: string[];
+    }
+  | {
+      route: 'standard';
+      why: 'moved' | 'lines' | 'missing';
+      missing: string[];
+      /** Where installed fonts stand, to say why none is used. */
+      local: LocalLookup;
+    };
+
+/**
+ * How an Edit text box will be saved: in the line's own font ('original'), in an installed font
+ * ('installed') or a standard font ('standard') with the line removed, and why. Null for other
+ * text boxes. Asking may start getting an installed font ready (see `localFontFor`).
+ */
+export function routeOf(item: Item): Route | null {
   if (item.kind !== 'text' || !item.inPlace) return null;
-  if (!untouched(item, item.inPlace.made)) return { route: 'standard', why: 'moved', missing: [] };
-  if (item.text.includes('\n')) return { route: 'standard', why: 'lines', missing: [] };
+  const { made } = item.inPlace;
+  const lines = item.text.includes('\n');
   const missing = missingInFont(item.inPlace, item.text);
-  if (missing.length > 0) return { route: 'standard', why: 'missing', missing };
-  return { route: 'original' };
+  const kept = untouched(item, made);
+  if (kept && !lines && missing.length === 0) return { route: 'original' };
+  const local: LocalLookup =
+    sameStyle(item, made) && !lines
+      ? localFontFor(item.inPlace.fontName, made.bold, made.italic)
+      : { state: 'none' };
+  if (local.state === 'ready' && [...item.text].every((c) => local.font.widths.has(c))) {
+    return { route: 'installed', font: local.font, same: local.same, missing };
+  }
+  const why = !kept ? 'moved' : lines ? 'lines' : 'missing';
+  return { route: 'standard', why, missing: why === 'missing' ? missing : [], local };
 }
 
 /**
@@ -171,6 +197,13 @@ export function keepRoutes(items: Item[]): Item[] {
   return changed ? out : items;
 }
 
+/** Width of `text` in an installed font at `size` points (before any squeeze). */
+export function widthInLocal(font: LocalFont, text: string, size: number): number {
+  let w = 0;
+  for (const c of text) w += font.widths.get(c) ?? 0;
+  return (w / 1000) * size;
+}
+
 /** Width of `text` in the line's own font, in points (before any squeeze). */
 export function widthInFont(inPlace: InPlace, text: string): number {
   let w = 0;
@@ -233,16 +266,22 @@ export const REASONS: Record<TextRunReason, string> = {
 /**
  * How far to move preview text so its first baseline lands where the op puts it (TEXT_ASCENT
  * below the top), in ems. CSS puts it half the leading plus the screen font's ascent below.
+ * `css` is the CSS font family drawn with, when not the standard font's stand-in.
  */
 const shifts = new Map<string, number>();
-export function baselineShift(font: FontFamily, bold: boolean, italic: boolean): number {
-  const key = `${font} ${bold} ${italic}`;
+export function baselineShift(
+  font: FontFamily,
+  bold: boolean,
+  italic: boolean,
+  css: string = FAMILIES[font],
+): number {
+  const key = `${font} ${bold} ${italic} ${css}`;
   let shift = shifts.get(key);
   if (shift === undefined) {
     shift = 0;
     const g = document.createElement('canvas').getContext('2d');
     if (g) {
-      g.font = `${italic ? 'italic ' : ''}${bold ? '700 ' : ''}100px ${FAMILIES[font]}`;
+      g.font = `${italic ? 'italic ' : ''}${bold ? '700 ' : ''}100px ${css}`;
       const m = g.measureText('Hg');
       const ascent = m.fontBoundingBoxAscent / 100;
       const descent = m.fontBoundingBoxDescent / 100;

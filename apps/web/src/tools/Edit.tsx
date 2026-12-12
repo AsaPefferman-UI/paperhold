@@ -57,6 +57,7 @@ import {
 } from './edit/geometry.ts';
 import { FindPanel, type Match } from './edit/FindPanel.tsx';
 import { InlineText, ItemView } from './edit/ItemView.tsx';
+import { useLocalFonts } from './edit/localFonts.ts';
 import {
   boxStyle,
   clamp,
@@ -133,6 +134,8 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
   const drawWidth = Math.min(MAX_DRAW, Math.round(800 * zoom));
   const view = usePage(file?.file ?? null, page, drawWidth);
   const { state, runLocal, cancel, reset } = useOperation('edit');
+  // Installed fonts (Edit text route 2) change routes as they get ready.
+  useLocalFonts();
   /** Showing the text already on the page, to remove or edit it. */
   const [textMode, setTextMode] = useState(false);
   /** Existing text picked on the page (run ids), in the order picked. */
@@ -1166,12 +1169,28 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
     const onPicture = (it: Item) =>
       picturePages.has(it.page) && (it.kind === 'removeText' || it.kind === 'redact');
     const own = ownFontSaves(items, picturePages);
+    // Text in an installed font sends that font (once each), and is drawn in it.
+    const fonts: ArrayBuffer[] = [];
+    const fontIndex = new Map<string, number>();
+    const local = (it: Item) => {
+      const route = it.kind === 'text' && !onPicture(it) ? routeOf(it) : null;
+      if (route?.route !== 'installed') return undefined;
+      let index = fontIndex.get(route.font.postscriptName);
+      if (index === undefined) {
+        index = fonts.push(route.font.bytes.slice(0)) - 1;
+        fontIndex.set(route.font.postscriptName, index);
+      }
+      return { font: index, ...(it.kind === 'text' && it.squeeze ? { scale: it.squeeze } : {}) };
+    };
     const edits: EditItem[] = items
       .filter((it) => !onPicture(it) && !own.replaced(it))
-      .map((it) =>
-        it.kind === 'redact' ? { ...it, hash: text.pages.get(it.page)?.hash ?? '' } : it,
-      )
-      .map(withoutId)
+      .map((it) => {
+        const installed = local(it);
+        const plain =
+          it.kind === 'redact' ? { ...it, hash: text.pages.get(it.page)?.hash ?? '' } : it;
+        const out = withoutId(plain);
+        return installed && out.kind === 'text' ? { ...out, installed } : out;
+      })
       .map((it) => (it.kind === 'image' ? { ...it, image: used.indexOf(it.image) } : it));
     edits.push(...own.rewrites);
     const { renderPicture } = picturePages.size > 0 ? await import('../lib/thumbnails.ts') : {};
@@ -1206,8 +1225,8 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
     }
     const copy = original.slice(0);
     return {
-      args: { file: { name: file!.file.name, bytes: copy }, images: buffers, edits },
-      transfer: [copy, ...buffers],
+      args: { file: { name: file!.file.name, bytes: copy }, images: buffers, edits, fonts },
+      transfer: [copy, ...buffers, ...fonts],
     };
   };
 
@@ -1319,12 +1338,13 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
       return { ...out, data };
     });
 
-  const badText = items.find(
-    (it) =>
-      it.kind === 'text' &&
-      routeOf(it)?.route !== 'original' &&
-      unsupportedCharacters(it.text).length > 0,
-  );
+  const badText = items.find((it) => {
+    if (it.kind !== 'text') return false;
+    const route = routeOf(it)?.route;
+    return (
+      route !== 'original' && route !== 'installed' && unsupportedCharacters(it.text).length > 0
+    );
+  });
   const emptyText = items.find((it) => it.kind === 'text' && it.text.trim() === '');
   const showResult =
     items.length > 0 && (mode ?? (state.status === 'done' ? 'result' : 'edit')) === 'result';

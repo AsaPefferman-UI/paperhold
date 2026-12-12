@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { type FontData, type LocalFont, resetLocalFonts, setPrepared } from './localFonts.ts';
 import {
   type DrawnItem,
   type InPlace,
@@ -7,6 +8,7 @@ import {
   ownFontSaves,
   routeOf,
   widthInFont,
+  widthInLocal,
   withoutRoute,
 } from './model.ts';
 
@@ -61,6 +63,7 @@ describe('routeOf', () => {
       route: 'standard',
       why: 'missing',
       missing: ['2'],
+      local: { state: 'unsupported' },
     });
     expect(routeOf(box({ text: 'To\ntal' }))).toMatchObject({ route: 'standard', why: 'lines' });
     expect(routeOf(box({ x: 0.2 }))).toMatchObject({ route: 'standard', why: 'moved' });
@@ -69,6 +72,90 @@ describe('routeOf', () => {
   it('is null for other items', () => {
     expect(routeOf(box({ inPlace: undefined }))).toBeNull();
     expect(routeOf(removal)).toBeNull();
+  });
+});
+
+describe('routeOf with installed fonts', () => {
+  const face = (postscriptName: string, family: string, style: string): FontData => ({
+    postscriptName,
+    family,
+    fullName: `${family} ${style}`,
+    style,
+    blob: () => Promise.reject(new Error('not read in this test')),
+  });
+  const local = (postscriptName: string, family: string, chars: string): LocalFont => ({
+    postscriptName,
+    family,
+    css: 'Paperhold local 1',
+    widths: new Map([...chars].map((c) => [c, 500])),
+    bytes: new ArrayBuffer(8),
+  });
+  beforeEach(() => {
+    vi.stubGlobal('window', { queryLocalFonts: () => Promise.resolve([]) });
+  });
+  afterEach(() => {
+    resetLocalFonts();
+    vi.unstubAllGlobals();
+  });
+
+  it('asks for nothing until the user allows installed fonts', () => {
+    resetLocalFonts();
+    expect(routeOf(box({ text: 'Total 2' }))).toMatchObject({
+      route: 'standard',
+      local: { state: 'idle' },
+    });
+  });
+
+  it('uses the same installed font when the original lacks a character', () => {
+    resetLocalFonts({ status: 'ready', listed: [face('Georgia', 'Georgia', 'Regular')] });
+    setPrepared('Georgia', local('Georgia', 'Georgia', 'Total 012'));
+    expect(routeOf(box({ text: 'Total 2' }))).toMatchObject({
+      route: 'installed',
+      same: true,
+      missing: ['2'],
+      font: { family: 'Georgia' },
+    });
+    // Moved: still the installed font, not a standard one.
+    expect(routeOf(box({ x: 0.3 }))).toMatchObject({ route: 'installed', missing: [] });
+    // Restyled, or more than one line: a standard font, as the user chose another look.
+    expect(routeOf(box({ bold: true }))).toMatchObject({ route: 'standard', why: 'moved' });
+    expect(routeOf(box({ text: 'To\ntal 2' }))).toMatchObject({ route: 'standard', why: 'lines' });
+    // A character the installed font lacks too: a standard font, saying so.
+    expect(routeOf(box({ text: 'Total 3' }))).toMatchObject({
+      route: 'standard',
+      local: { state: 'ready' },
+    });
+  });
+
+  it('matches a subset font by its name, then a metric-compatible stand-in in the same style', () => {
+    const fonts = [
+      face('Arial-BoldMT', 'Arial', 'Bold'),
+      face('ArialMT', 'Arial', 'Regular'),
+      face('Arial-BlackMT', 'Arial Black', 'Regular'),
+    ];
+    resetLocalFonts({ status: 'ready', listed: fonts });
+    setPrepared('Arial-BoldMT', local('Arial-BoldMT', 'Arial', 'Total 2'));
+    const bold = { ...made, bold: true };
+    const helvetica = { ...inPlace, fontName: 'ABCDEF+Helvetica-Bold', made: bold };
+    expect(routeOf(box({ text: 'Total 2', bold: true, inPlace: helvetica }))).toMatchObject({
+      route: 'installed',
+      same: false,
+      font: { postscriptName: 'Arial-BoldMT' },
+    });
+    const arial = { ...inPlace, fontName: 'QWERTY+Arial-BoldMT', made: bold };
+    expect(routeOf(box({ text: 'Total 2', bold: true, inPlace: arial }))).toMatchObject({
+      route: 'installed',
+      same: true,
+    });
+    const unknown = { ...inPlace, fontName: 'ABCDEF+Gotham-Book' };
+    expect(routeOf(box({ text: 'Total 2', inPlace: unknown }))).toMatchObject({
+      route: 'standard',
+      local: { state: 'none' },
+    });
+  });
+
+  it('measures text in the installed font', () => {
+    expect(widthInLocal(local('X', 'X', 'ab'), 'abz', 10)).toBeCloseTo(10);
   });
 });
 

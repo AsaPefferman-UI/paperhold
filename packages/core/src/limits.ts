@@ -50,6 +50,11 @@ export const EDIT_LIMITS = {
   maxStrokeWidth: 50,
   /** Text runs removed per page in one save. */
   removeRuns: 20_000,
+  /** Installed fonts (Edit text, route 2): distinct fonts per save, bytes per font and in all. */
+  maxFonts: 8,
+  maxFontBytes: 25 * MB,
+  maxFontBytesTotal: 64 * MB,
+  maxGlyphs: 65_535,
 } as const;
 
 /**

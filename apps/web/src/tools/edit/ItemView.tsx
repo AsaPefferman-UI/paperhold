@@ -16,19 +16,25 @@ type TextItem = Extract<DrawnItem, { kind: 'text' }>;
 
 /** Font and position of text on the page, shared by the item and the in-place field. */
 function textStyle(item: TextItem): Record<string, string> {
+  const route = routeOf(item);
+  // An installed font is drawn from the very face that will be embedded; that face already
+  // has its weight and slant, so none is added on top.
+  const local = route?.route === 'installed' ? `"${route.font.css}", ${FAMILIES[item.font]}` : null;
+  const bold = !local && item.bold;
+  const italic = !local && item.italic;
   return {
     left: `${item.x * 100}%`,
     top: `${item.y * 100}%`,
     '--size': String(item.size),
     '--line': String(LINE_HEIGHT),
-    '--shift': String(baselineShift(item.font, item.bold, item.italic)),
+    '--shift': String(baselineShift(item.font, bold, italic, local ?? undefined)),
     color: item.color,
-    fontFamily: FAMILIES[item.font],
-    fontWeight: item.bold ? '700' : '400',
-    fontStyle: item.italic ? 'italic' : 'normal',
-    // Squeeze to fit (Edit text in the line's own font) narrows the words, not the place.
-    // Only while the box is saved in that font: a standard-font box is never squeezed.
-    ...(item.squeeze && routeOf(item)?.route === 'original'
+    fontFamily: local ?? FAMILIES[item.font],
+    fontWeight: bold ? '700' : '400',
+    fontStyle: italic ? 'italic' : 'normal',
+    // Squeeze to fit (Edit text in the line's own or an installed font) narrows the words, not
+    // the place. Only while the box is saved that way: a standard-font box is never squeezed.
+    ...(item.squeeze && (route?.route === 'original' || route?.route === 'installed')
       ? { transform: `scaleX(${item.squeeze / 100})`, transformOrigin: 'left' }
       : {}),
   };

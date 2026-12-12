@@ -1,7 +1,16 @@
 // Settings for the selected drawn item: its text, colours, position and size.
 import { EDIT_LIMITS, listCharacters, measureText, unsupportedCharacters } from '@pdf-tools/core';
 import type { ReactNode } from 'react';
-import { clamp, type DrawnItem, type Patch, routeOf, widthInFont } from './model.ts';
+import { allowLocalFonts, localFontsSupported, type LocalLookup } from './localFonts.ts';
+import {
+  clamp,
+  type DrawnItem,
+  type Patch,
+  type Route,
+  routeOf,
+  widthInFont,
+  widthInLocal,
+} from './model.ts';
 
 export function Properties({
   item,
@@ -73,8 +82,12 @@ export function Properties({
   switch (item.kind) {
     case 'text': {
       const route = routeOf(item);
-      // In the line's own font the standard fonts' limits don't apply; that font's own do.
-      const unsupported = route?.route === 'original' ? [] : unsupportedCharacters(item.text);
+      // In the line's own or an installed font the standard fonts' limits don't apply; that
+      // font's own do.
+      const unsupported =
+        route?.route === 'original' || route?.route === 'installed'
+          ? []
+          : unsupportedCharacters(item.text);
       fields = (
         <>
           <label className="field field-wide">
@@ -98,8 +111,8 @@ export function Properties({
               {unsupported.length === 1 ? 'it' : 'them'} to save.
             </p>
           )}
-          {route && <RouteLine item={item} />}
-          {route?.route === 'original' ? (
+          {route && <RouteLine item={item} route={route} />}
+          {route?.route === 'original' || route?.route === 'installed' ? (
             <SqueezeOffer item={item} pageWidth={pageWidth} onChange={onChange} />
           ) : (
             <FitWarning item={item} pageWidth={pageWidth} onChange={onChange} />
@@ -158,7 +171,9 @@ export function Properties({
           <p className="hint field-wide" id="edit-text-help">
             {route?.route === 'original'
               ? 'Saved in this line’s own font, so only the characters it already has can be used. Moving or restyling the text uses the standard PDF font chosen above.'
-              : 'Latin letters, digits and common punctuation only. The saved text uses the standard PDF font chosen above.'}
+              : route?.route === 'installed'
+                ? `Saved in ${route.font.family} from this computer: only the characters used are added to the file. Changing the font, bold or italic uses the standard PDF font chosen above.`
+                : 'Latin letters, digits and common punctuation only. The saved text uses the standard PDF font chosen above.'}
           </p>
         </>
       );
@@ -296,25 +311,84 @@ const STANDARD_NAMES = { sans: 'Helvetica', serif: 'Times', mono: 'Courier' } as
  * Edit text: which font the line will be saved in, and why (ADR 0010). A status region, so a
  * change of route is announced once, when it happens.
  */
-function RouteLine({ item }: { item: Extract<DrawnItem, { kind: 'text' }> }) {
-  const route = routeOf(item);
-  if (!route || !item.inPlace) return null;
+/** A font name as the file has it, without its subset prefix. */
+const shown = (name: string) => name.replace(/^[A-Z]{6}\+/, '');
+
+/** Why no installed font is used, as a clause after the reason the original can't be. */
+function localClause(local: LocalLookup, original: string): string {
+  switch (local.state) {
+    case 'none':
+      return `, and no font named ${original} or like it is on this computer`;
+    case 'loading':
+      return `. Getting ${local.family} from this computer ready…`;
+    case 'refused':
+      return local.reason === 'restricted'
+        ? `, and ${local.family} on this computer doesn’t allow being added to documents`
+        : local.reason === 'not-truetype'
+          ? `, and ${local.family} on this computer isn’t a TrueType font, which Paperhold needs`
+          : `, and ${local.family} on this computer couldn’t be read`;
+    case 'ready':
+      return `, and ${local.font.family} from this computer can’t show all of it either`;
+    default:
+      return '';
+  }
+}
+
+function RouteLine({ item, route }: { item: Extract<DrawnItem, { kind: 'text' }>; route: Route }) {
+  if (!item.inPlace) return null;
+  const original = shown(item.inPlace.fontName);
   const standard = `${STANDARD_NAMES[item.font]}, a standard font`;
+  const lacks = (missing: string[]) =>
+    `${listCharacters(missing)} ${missing.length === 1 ? 'isn’t' : 'aren’t'} in the original font in the file`;
   let text: string;
   if (route.route === 'original') {
     text = `Original font (${item.inPlace.fontName}), kept in the file.`;
-    if (item.squeeze) text += ` Squeezed to ${item.squeeze}% to fit.`;
+  } else if (route.route === 'installed') {
+    const which = route.same
+      ? `${route.font.family} from this computer, the same font as the original`
+      : `${route.font.family} from this computer, the closest match (the original was ${original})`;
+    text =
+      route.missing.length > 0
+        ? `${lacks(route.missing)}, so this line will use ${which}.`
+        : `Moved, so this text will use ${which}.`;
   } else if (route.why === 'missing') {
-    text = `${listCharacters(route.missing)} ${route.missing.length === 1 ? 'isn’t' : 'aren’t'} in the original font in the file, so this line will use ${standard}.`;
+    const clause = localClause(route.local, original);
+    text = clause.startsWith('.')
+      ? `${lacks(route.missing)}${clause}`
+      : `${lacks(route.missing)}${clause}, so this line will use ${standard}.`;
   } else if (route.why === 'lines') {
     text = `More than one line can’t go in the original line, so this text will use ${standard}.`;
   } else {
     text = `Moved or restyled, so this text will use ${standard}.`;
   }
+  if (route.route !== 'standard' && item.squeeze) text += ` Squeezed to ${item.squeeze}% to fit.`;
+  const ask =
+    route.route === 'standard' &&
+    route.why !== 'lines' &&
+    localFontsSupported() &&
+    (route.local.state === 'idle' || route.local.state === 'asking');
   return (
-    <p className="hint field-wide edit-route" role="status">
-      {text}
-    </p>
+    <>
+      <p className="hint field-wide edit-route" role="status">
+        {text}
+      </p>
+      {ask && (
+        <div className="field-wide edit-local">
+          <button
+            type="button"
+            className="button button-quiet"
+            disabled={route.local.state === 'asking'}
+            onClick={() => void allowLocalFonts()}
+          >
+            Use fonts installed on this computer
+          </button>
+          <p className="hint">
+            Your browser asks first. The list of fonts stays on this device, and only the font this
+            line needs is read.
+          </p>
+        </div>
+      )}
+    </>
   );
 }
 
@@ -328,9 +402,13 @@ function SqueezeOffer({
   pageWidth: number;
   onChange: (patch: Patch, record: boolean) => void;
 }) {
-  if (!item.inPlace || !item.fit) return null;
+  const route = routeOf(item);
+  if (!item.inPlace || !item.fit || !route || route.route === 'standard') return null;
   const room = item.fit * pageWidth;
-  const natural = widthInFont(item.inPlace, item.text);
+  const natural =
+    route.route === 'installed'
+      ? widthInLocal(route.font, item.text, item.size)
+      : widthInFont(item.inPlace, item.text);
   const drawn = natural * ((item.squeeze ?? 100) / 100);
   const fits = drawn <= room + FIT_SLACK * pageWidth;
   if (fits && !item.squeeze) return null;

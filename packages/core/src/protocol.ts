@@ -11,6 +11,8 @@ import type { SignArgs } from './ops/sign.ts';
 import type { EditArgs } from './ops/edit.ts';
 import type { InspectTextArgs } from './ops/inspect-text.ts';
 import type { TextLayerArgs } from './ops/text-layer.ts';
+import type { PrepareFontArgs } from './ops/prepare-font.ts';
+import type { HarfBuzzSubset } from './content/harfbuzz.ts';
 import type { QpdfFactory } from './qpdf.ts';
 
 /** A file produced by an operation. */
@@ -43,6 +45,7 @@ export interface OpArgs {
   addTextLayer: TextLayerArgs;
   edit: EditArgs;
   inspectText: InspectTextArgs;
+  prepareFont: PrepareFontArgs;
 }
 
 export type OpName = keyof OpArgs;
@@ -70,6 +73,8 @@ export interface Services {
     quality: number,
   ): Promise<Uint8Array>;
   qpdf?: { factory: QpdfFactory; locateFile?: (path: string) => string };
+  /** HarfBuzz's font subsetter, loaded the first time an installed font is used. */
+  harfbuzz?: () => Promise<HarfBuzzSubset>;
 }
 
 export interface OpContext {

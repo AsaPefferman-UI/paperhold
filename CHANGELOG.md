@@ -6,6 +6,24 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Added
+
+- Edit PDF: **Edit text** can use a font installed on this computer when the line's own font in
+  the file lacks a character you typed (Chrome and Edge on desktop). Press "Use fonts installed
+  on this computer"; the browser asks first. The same font as the original is used when it is
+  installed, otherwise a close match (Arial for Helvetica, for example), and the line under the
+  text says which. The preview draws with that font, and only the characters used are added to
+  the file. Fonts that don't allow being added to documents, or aren't TrueType, are not used.
+  Wider words can be squeezed to fit, down to 90%, as in the line's own font.
+
+### Security
+
+- The site now declares `local-fonts=(self)`: only Paperhold's own pages may ask for the fonts
+  installed on your device, and only after you press the button and accept the browser's prompt.
+  The font list never leaves the page.
+- New dependency: `harfbuzzjs` 1.6.4 (MIT, no dependencies), HarfBuzz's font subsetter as
+  WebAssembly. It is downloaded only the first time an installed font is used.
+
 ## [1.5.0] - 2026-12-11
 
 ### Added

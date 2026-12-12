@@ -5,10 +5,12 @@
 // fields, comments or links (annotations draw above page content). The UI says so, and the op
 // reports how many annotations sit under a cover.
 import {
+  beginText,
   BlendMode,
   concatTransformationMatrix,
   degrees,
   drawObject,
+  endText,
   LineCapStyle,
   PDFArray,
   PDFDict,
@@ -22,8 +24,16 @@ import {
   pushGraphicsState,
   rgb,
   type RGB,
+  setCharacterSqueeze,
+  setFillingRgbColor,
+  setFontAndSize,
+  setTextMatrix,
+  showText,
   StandardFonts,
 } from 'pdf-lib';
+import { embedSubset, type EmbeddedFont } from '../content/embed-font.ts';
+import { harfbuzz, subsetFont } from '../content/harfbuzz.ts';
+import { embedRefusal, faceOffsets, FontTooLarge, readFace } from '../content/sfnt.ts';
 import { readPageText, sha256 } from '../content/page.ts';
 import {
   type Blocker,
@@ -85,6 +95,13 @@ export type EditItem =
       /** Points. */
       size: number;
       color: HexColor;
+      /**
+       * Edit text route 2 (ADR 0010): draw in an installed font, `EditArgs.fonts[font]` (a
+       * standalone TrueType font from prepareFont), instead of the standard font `font` names.
+       * The text box is still placed by `font`'s ascent. `scale`: horizontal scaling in percent
+       * (90 to 100), only when the user chose Squeeze to fit.
+       */
+      installed?: { font: number; scale?: number };
     }
   | (Box & { kind: 'image'; /** Index into `EditArgs.images`. */ image: number })
   | (Box & {
@@ -175,6 +192,8 @@ export interface EditArgs {
   file: { name: string; bytes: ArrayBuffer };
   /** PNG or JPEG images referenced by `image` edits. */
   images: ArrayBuffer[];
+  /** Installed fonts referenced by text edits' `installed.font` (ADR 0010, route 2). */
+  fonts?: ArrayBuffer[];
   /** Drawn in order, so later items are on top. */
   edits: EditItem[];
   /**
@@ -406,6 +425,89 @@ function verifyRedacted(page: PDFPage, rect: Rect): void {
   }
 }
 
+/** A text item's lines as drawn: CRLF and CR are newlines, tabs are four spaces. */
+const textLines = (text: string) => text.replace(/\r\n?/g, '\n').replace(/\t/g, '    ').split('\n');
+
+const SQUEEZE_MIN = 90;
+
+/**
+ * The installed fonts the text items use, each checked and embedded once, subset to every
+ * character drawn in it. HarfBuzz is loaded only when some item uses one.
+ */
+async function embedInstalled(
+  doc: PDFDocument,
+  fonts: unknown,
+  edits: EditItem[],
+  ctx: OpContext,
+): Promise<Map<number, EmbeddedFont>> {
+  const used = new Map<number, Set<string>>();
+  for (const item of edits) {
+    if (typeof item !== 'object' || item === null || item.kind !== 'text') continue;
+    if (item.installed === undefined) continue;
+    if (typeof item.installed !== 'object' || item.installed === null) {
+      throw bad('A change is not valid.');
+    }
+    const { font, scale } = item.installed as { font: unknown; scale: unknown };
+    if (
+      typeof font !== 'number' ||
+      !Number.isInteger(font) ||
+      font < 0 ||
+      (scale !== undefined &&
+        (typeof scale !== 'number' || !(scale >= SQUEEZE_MIN && scale <= 100)))
+    ) {
+      throw bad('A change is not valid.');
+    }
+    if (typeof item.text !== 'string') throw bad('A change is not valid.');
+    const chars = used.get(font) ?? new Set<string>();
+    for (const line of textLines(item.text)) for (const ch of line) chars.add(ch);
+    used.set(font, chars);
+  }
+  const out = new Map<number, EmbeddedFont>();
+  if (used.size === 0) return out;
+  if (!Array.isArray(fonts)) throw bad('A font is missing.');
+  if (used.size > EDIT_LIMITS.maxFonts) {
+    throw bad(`Too many fonts from this computer (the limit is ${EDIT_LIMITS.maxFonts}).`);
+  }
+  let total = 0;
+  for (const index of used.keys()) {
+    const source: unknown = fonts[index];
+    if (!(source instanceof ArrayBuffer)) throw bad('A font is missing.');
+    if (source.byteLength > EDIT_LIMITS.maxFontBytes) throw bad('A font is too large to use.');
+    total += source.byteLength;
+  }
+  if (total > EDIT_LIMITS.maxFontBytesTotal) throw bad('The fonts are too large to use together.');
+  const hb = await harfbuzz(ctx.services?.harfbuzz);
+  for (const [index, chars] of used) {
+    const bytes = new Uint8Array(fonts[index] as ArrayBuffer);
+    let refusal: string | null;
+    try {
+      const offsets = faceOffsets(bytes);
+      if (offsets.length !== 1) throw new RangeError('a collection');
+      const face = readFace(bytes);
+      refusal = embedRefusal(face);
+      if (!refusal && face.numGlyphs > EDIT_LIMITS.maxGlyphs) refusal = 'too-large';
+      if (!refusal) {
+        const missing = [...chars].filter((c) => !face.cmap.has(c.codePointAt(0)!));
+        if (missing.length > 0) {
+          throw bad(`A font from this computer can’t show ${listCharacters(missing)}.`);
+        }
+      }
+    } catch (e) {
+      if (e instanceof PdfToolsError) throw e;
+      if (e instanceof FontTooLarge) throw bad('A font from this computer is too large to use.');
+      throw bad('A font from this computer could not be read, so it can’t be used.');
+    }
+    if (refusal === 'restricted') {
+      throw bad('A font from this computer doesn’t allow being added to documents.');
+    }
+    if (refusal === 'not-truetype') throw bad('Only TrueType fonts can be added to a PDF.');
+    if (refusal) throw bad('A font from this computer is too large to use.');
+    const codePoints = [...chars].map((c) => c.codePointAt(0)!);
+    out.set(index, embedSubset(doc, subsetFont(hb, bytes, 0, codePoints), chars));
+  }
+  return out;
+}
+
 /** Where a text item is, for messages: Text “Hello” on page 2. */
 function textLabel(text: string, page: number): string {
   const first = text.trim().split('\n')[0]!.trim();
@@ -445,6 +547,7 @@ export async function edit(args: EditArgs, ctx: OpContext): Promise<OpOutput> {
     const pages = doc.getPages();
     const image = imageStore(doc, images as ArrayBuffer[]);
     const font = fontStore(doc);
+    const installed = await embedInstalled(doc, args.fonts, edits as EditItem[], ctx);
     const covers = new Map<number, Rect[]>();
 
     // Redactions: pictures are made per page; text-only boxes become removals plus a black box.
@@ -644,6 +747,41 @@ export async function edit(args: EditArgs, ctx: OpContext): Promise<OpOutput> {
             );
           }
           if (!isBool(item.bold) || !isBool(item.italic)) throw bad('A text style is not valid.');
+          if (item.font !== 'sans' && item.font !== 'serif' && item.font !== 'mono') {
+            throw bad('Unknown font.');
+          }
+          const fill = color(item.color);
+          const { width: W, height: H } = visualPage(page);
+          const ascent = TEXT_ASCENT[item.font] * size;
+          // Tabs are not printable in WinAnsi, and pasted text often has them.
+          const lines = textLines(item.text);
+          const local = item.installed ? installed.get(item.installed.font) : undefined;
+          if (local) {
+            // Route 2: a subset of an installed font, drawn with the same placement.
+            const name = page.node.newFontDictionary('Local', local.ref);
+            const [r, g, b] = [fill.red, fill.green, fill.blue];
+            lines.forEach((line, n) => {
+              if (line === '') return;
+              const p = toUserSpace(
+                page,
+                item.x * W,
+                H - item.y * H - ascent - n * size * LINE_HEIGHT,
+              );
+              const a = (p.angle * Math.PI) / 180;
+              page.pushOperators(
+                pushGraphicsState(),
+                beginText(),
+                setFillingRgbColor(r, g, b),
+                setFontAndSize(name, size),
+                ...(item.installed?.scale ? [setCharacterSqueeze(item.installed.scale)] : []),
+                setTextMatrix(Math.cos(a), Math.sin(a), -Math.sin(a), Math.cos(a), p.x, p.y),
+                showText(local.encode(line)),
+                endText(),
+                popGraphicsState(),
+              );
+            });
+            break;
+          }
           const f = await font(item.font, item.bold, item.italic);
           const unsupported = unsupportedCharacters(item.text);
           if (unsupported.length > 0) {
@@ -651,12 +789,7 @@ export async function edit(args: EditArgs, ctx: OpContext): Promise<OpOutput> {
               `${textLabel(item.text, pageIndex)} uses characters the standard PDF fonts cannot show: ${listCharacters(unsupported)}. Use Latin letters, digits and common punctuation.`,
             );
           }
-          // Tabs are not printable in WinAnsi, and pasted text often has them.
-          const lines = item.text.replace(/\r\n?/g, '\n').replace(/\t/g, '    ').split('\n');
           for (const line of lines) assertEncodable(f, line, textLabel(item.text, pageIndex));
-          const fill = color(item.color);
-          const { width: W, height: H } = visualPage(page);
-          const ascent = TEXT_ASCENT[item.font] * size;
           lines.forEach((line, n) => {
             if (line === '') return;
             const p = toUserSpace(

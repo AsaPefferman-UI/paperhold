@@ -1,5 +1,8 @@
 // Node implementations of the platform services (the browser worker uses OffscreenCanvas).
+import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { createCanvas, loadImage } from '@napi-rs/canvas';
+import type { HarfBuzzSubset } from '../src/content/harfbuzz.ts';
 import type { Services, SourceImage } from '../src/protocol.ts';
 import { nodeQpdf } from './qpdf.ts';
 
@@ -23,7 +26,19 @@ async function toCanvas(src: SourceImage) {
   return c;
 }
 
+let hb: Promise<HarfBuzzSubset> | undefined;
+/** HarfBuzz's subsetter, as the browser worker loads it: the same .wasm, instantiated once. */
+export function nodeHarfbuzz(): Promise<HarfBuzzSubset> {
+  hb ??= (async () => {
+    const path = createRequire(import.meta.url).resolve('harfbuzzjs/dist/harfbuzz-subset.wasm');
+    const { instance } = await WebAssembly.instantiate(readFileSync(path));
+    return instance.exports as unknown as HarfBuzzSubset;
+  })();
+  return hb;
+}
+
 export const nodeServices: Services = {
+  harfbuzz: nodeHarfbuzz,
   async decodeImage(bytes) {
     const img = await loadImage(Buffer.from(bytes));
     const c = createCanvas(img.width, img.height);

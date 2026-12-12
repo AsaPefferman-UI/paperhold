@@ -7,7 +7,8 @@
 //   pnpm fuzz                                           short deterministic pass (CI)
 //   FUZZ_ITERATIONS=3000 FUZZ_SEED=random pnpm fuzz     long pass (nightly)
 //   FUZZ_SEED=1234 FUZZ_ONLY=compress pnpm fuzz         reproduce
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Worker } from 'node:worker_threads';
@@ -47,13 +48,24 @@ const IMAGES = [
 /** PDFs with uncompressed page content, so mutations hit content-stream tokens. */
 const TEXT_PDFS = [...(await contentPdfs()), PDFS[0]!, PDFS[1]!, PDFS[2]!];
 const SIGNATURE = readFixture('graphic.png');
+/** Installed fonts stand-ins (Liberation, SIL OFL, shipped with pdf.js), by file name. */
+const FONT_NAMES: Record<string, string> = {
+  'LiberationSans-Regular.ttf': 'LiberationSans',
+  'LiberationSans-Bold.ttf': 'LiberationSans-Bold',
+};
+const FONTS = Object.keys(FONT_NAMES).map((name) => ({
+  name,
+  bytes: new Uint8Array(
+    readFileSync(createRequire(import.meta.url).resolve(`pdfjs-dist/standard_fonts/${name}`)),
+  ),
+}));
 const buf = (b: Uint8Array) => b.slice().buffer as ArrayBuffer;
 
 type FileIn = { name: string; bytes: Uint8Array };
 type Case = {
   op: OpName;
   /** 'generated': a fresh random content stream each time (see generateContent). */
-  input: 'pdf' | 'image' | 'text' | 'generated';
+  input: 'pdf' | 'image' | 'text' | 'generated' | 'font';
   args: (f: FileIn) => OpArgs[OpName];
   /** Filled in by the worker from an inspectText of the same file (see fuzz-worker.ts). */
   auto?: Auto;
@@ -226,6 +238,37 @@ const CASES: Case[] = [
     auto: 'remove',
     args: (f) => ({ file: one(f), images: [], edits: [] }),
   },
+  // Installed fonts (ADR 0010, route 2) are untrusted parser input too: the sfnt reader, HarfBuzz
+  // and the embedding path must refuse damaged fonts with a typed error or a refusal.
+  {
+    op: 'prepareFont',
+    input: 'font',
+    args: (f) => ({ font: one(f), postscriptName: FONT_NAMES[f.name] ?? '' }),
+  },
+  {
+    op: 'edit',
+    input: 'font',
+    args: (f) => ({
+      file: { name: 'simple.pdf', bytes: buf(PDFS[0]!.bytes) },
+      images: [],
+      fonts: [buf(f.bytes)],
+      edits: [
+        {
+          kind: 'text',
+          page: 0,
+          x: 0.1,
+          y: 0.1,
+          text: 'Fuzz Ωé 123\nsecond',
+          font: 'sans',
+          bold: false,
+          italic: false,
+          size: 12,
+          color: '#000000',
+          installed: { font: 0, scale: 95 },
+        },
+      ],
+    }),
+  },
   { op: 'unlock', input: 'pdf', args: (f) => ({ file: one(f), password: 'correct horse' }) },
   {
     op: 'addTextLayer',
@@ -307,7 +350,14 @@ for (let i = 0; i < ITERATIONS; i++) {
           ? { bytes: base.bytes, applied: ['generated'] }
           : mutate(base.bytes, random, base.bytes));
     } else {
-      const pool = c.input === 'pdf' ? PDFS : c.input === 'text' ? TEXT_PDFS : IMAGES;
+      const pool =
+        c.input === 'pdf'
+          ? PDFS
+          : c.input === 'text'
+            ? TEXT_PDFS
+            : c.input === 'font'
+              ? FONTS
+              : IMAGES;
       base = pool[Math.floor(random() * pool.length)]!;
       const other = pool[Math.floor(random() * pool.length)]!.bytes;
       ({ bytes, applied } = mutate(base.bytes, random, other));

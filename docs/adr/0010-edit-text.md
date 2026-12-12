@@ -246,6 +246,9 @@ Route 2 follows the decision above, with these choices made while building it:
 - **TrueType outlines only.** CFF-based OpenType fonts are refused for now (the line falls back
   to a standard font, saying why). Readers differ on CID-keyed CFF without a CMap; adding it is
   a later step if needed.
+- **Variable fonts: the default instance only.** A file names only its default instance, so a
+  named style such as Segoe UI Variable Bold is refused as "a style of a variable font" rather
+  than embedded at the wrong weight. Instancing to a named style is a later step if needed.
 - **Matching, steps 1 and 2.** Same PostScript name, full name, or family and style; then the
   stand-in table. Step 3 (ranking every installed font by widths) would read every font file
   on the device, so it waits for a measured need.

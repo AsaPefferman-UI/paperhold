@@ -1,5 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { type FontData, type LocalFont, resetLocalFonts, setPrepared } from './localFonts.ts';
+import {
+  type FontData,
+  type LocalFont,
+  resetLocalFonts,
+  RETRY_FAILED_MS,
+  setPrepared,
+} from './localFonts.ts';
 import {
   type DrawnItem,
   type InPlace,
@@ -125,6 +131,34 @@ describe('routeOf with installed fonts', () => {
       route: 'standard',
       local: { state: 'ready' },
     });
+  });
+
+  it('draws tabs as spaces, so text with a tab can use the installed font', () => {
+    resetLocalFonts({ status: 'ready', listed: [face('Georgia', 'Georgia', 'Regular')] });
+    const font = local('Georgia', 'Georgia', 'Total 012');
+    setPrepared('Georgia', font);
+    expect(routeOf(box({ text: 'Total\t2' }))).toMatchObject({ route: 'installed' });
+    expect(widthInLocal(font, '\t', 10)).toBe(widthInLocal(font, '    ', 10));
+  });
+
+  it('tries a font again after a passing failure, but not after a refusal', () => {
+    vi.useFakeTimers();
+    try {
+      resetLocalFonts({ status: 'ready', listed: [face('Georgia', 'Georgia', 'Regular')] });
+      setPrepared('Georgia', { state: 'refused', reason: 'failed', at: Date.now() });
+      expect(routeOf(box({ text: 'Total 2' }))).toMatchObject({
+        local: { state: 'refused', reason: 'failed' },
+      });
+      vi.advanceTimersByTime(RETRY_FAILED_MS);
+      expect(routeOf(box({ text: 'Total 2' }))).toMatchObject({ local: { state: 'loading' } });
+      setPrepared('Georgia', { state: 'refused', reason: 'restricted' });
+      vi.advanceTimersByTime(RETRY_FAILED_MS * 10);
+      expect(routeOf(box({ text: 'Total 2' }))).toMatchObject({
+        local: { state: 'refused', reason: 'restricted' },
+      });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('matches a subset font by its name, then a metric-compatible stand-in in the same style', () => {

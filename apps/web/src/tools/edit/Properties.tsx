@@ -314,6 +314,17 @@ const STANDARD_NAMES = { sans: 'Helvetica', serif: 'Times', mono: 'Courier' } as
 /** A font name as the file has it, without its subset prefix. */
 const shown = (name: string) => name.replace(/^[A-Z]{6}\+/, '');
 
+/** Why an installed font was refused, after its name. */
+const REFUSED: Record<Extract<LocalLookup, { state: 'refused' }>['reason'], string> = {
+  restricted: 'doesn’t allow being added to documents',
+  'not-truetype': 'isn’t a TrueType font, which Paperhold needs',
+  variable: 'is a style of a variable font, which Paperhold can’t add yet',
+  'too-large': 'is too large to use',
+  'not-found': 'wasn’t found in its font file',
+  damaged: 'couldn’t be read',
+  failed: 'couldn’t be got ready; trying again shortly',
+};
+
 /** Why no installed font is used, as a clause after the reason the original can't be. */
 function localClause(local: LocalLookup, original: string): string {
   switch (local.state) {
@@ -322,11 +333,7 @@ function localClause(local: LocalLookup, original: string): string {
     case 'loading':
       return `. Getting ${local.family} from this computer ready…`;
     case 'refused':
-      return local.reason === 'restricted'
-        ? `, and ${local.family} on this computer doesn’t allow being added to documents`
-        : local.reason === 'not-truetype'
-          ? `, and ${local.family} on this computer isn’t a TrueType font, which Paperhold needs`
-          : `, and ${local.family} on this computer couldn’t be read`;
+      return `, and ${local.family} on this computer ${REFUSED[local.reason]}`;
     case 'ready':
       return `, and ${local.font.family} from this computer can’t show all of it either`;
     default:

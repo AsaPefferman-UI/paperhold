@@ -119,7 +119,9 @@ export function routeOf(item: Item): Route | null {
     sameStyle(item, made) && !lines
       ? localFontFor(item.inPlace.fontName, made.bold, made.italic)
       : { state: 'none' };
-  if (local.state === 'ready' && [...item.text].every((c) => local.font.widths.has(c))) {
+  // Tabs are drawn as four spaces, as the op does.
+  const drawn = item.text.replace(/\t/g, '    ');
+  if (local.state === 'ready' && [...drawn].every((c) => local.font.widths.has(c))) {
     return { route: 'installed', font: local.font, same: local.same, missing };
   }
   const why = !kept ? 'moved' : lines ? 'lines' : 'missing';
@@ -200,7 +202,7 @@ export function keepRoutes(items: Item[]): Item[] {
 /** Width of `text` in an installed font at `size` points (before any squeeze). */
 export function widthInLocal(font: LocalFont, text: string, size: number): number {
   let w = 0;
-  for (const c of text) w += font.widths.get(c) ?? 0;
+  for (const c of text.replace(/\t/g, '    ')) w += font.widths.get(c) ?? 0;
   return (w / 1000) * size;
 }
 

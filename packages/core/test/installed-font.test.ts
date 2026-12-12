@@ -98,10 +98,15 @@ async function onePage(content: string): Promise<Uint8Array> {
   return doc.save({ useObjectStreams: false });
 }
 
-async function edit(bytes: Uint8Array, edits: EditItem[], fonts: Uint8Array[], context = ctx) {
+async function edit(
+  bytes: Uint8Array,
+  edits: EditItem[],
+  fonts: Uint8Array[] | undefined,
+  context = ctx,
+) {
   const out = await runOp(
     'edit',
-    { file: { name: 'in.pdf', bytes: buf(bytes) }, images: [], edits, fonts: fonts.map(buf) },
+    { file: { name: 'in.pdf', bytes: buf(bytes) }, images: [], edits, fonts: fonts?.map(buf) },
     context,
   );
   return { bytes: out.files[0]!.bytes, data: out.data as EditResult };
@@ -208,6 +213,13 @@ describe('prepareFont', () => {
       reason: 'not-truetype',
     });
     expect((await prepare(new Uint8Array(100))).data).toEqual({ ok: false, reason: 'damaged' });
+    // A named instance of a variable font isn't named in the file: say so, not "not found".
+    const variable = renameTable(LIBERATION, 'gasp', 'fvar');
+    expect(readFace(variable).variable).toBe(true);
+    expect((await prepare(variable, 'LiberationSans-Bold')).data).toEqual({
+      ok: false,
+      reason: 'variable',
+    });
     expect((await prepare(new Uint8Array(25 * 1024 * 1024 + 1))).data).toEqual({
       ok: false,
       reason: 'too-large',
@@ -320,6 +332,10 @@ describe('edit with an installed font', () => {
     await expect(
       edit(input, [text('a', { font: 0 })], [withFsType(file!, 2)]),
     ).rejects.toMatchObject({ message: expect.stringContaining('doesn’t allow') });
+    await expect(edit(input, [text('a', { font: 0 })], undefined)).rejects.toMatchObject({
+      code: 'invalid_input',
+      message: expect.stringContaining('A font is missing.'),
+    });
   });
 
   it('allows at most 8 fonts in one save', async () => {

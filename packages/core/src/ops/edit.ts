@@ -33,7 +33,7 @@ import {
 } from 'pdf-lib';
 import { embedSubset, type EmbeddedFont } from '../content/embed-font.ts';
 import { harfbuzz, subsetFont } from '../content/harfbuzz.ts';
-import { embedRefusal, faceOffsets, readFace } from '../content/sfnt.ts';
+import { embedRefusal, faceOffsets, FontTooLarge, readFace } from '../content/sfnt.ts';
 import { readPageText, sha256 } from '../content/page.ts';
 import {
   type Blocker,
@@ -464,7 +464,8 @@ async function embedInstalled(
   }
   const out = new Map<number, EmbeddedFont>();
   if (used.size === 0) return out;
-  if (!Array.isArray(fonts) || used.size > EDIT_LIMITS.maxFonts) {
+  if (!Array.isArray(fonts)) throw bad('A font is missing.');
+  if (used.size > EDIT_LIMITS.maxFonts) {
     throw bad(`Too many fonts from this computer (the limit is ${EDIT_LIMITS.maxFonts}).`);
   }
   let total = 0;
@@ -484,7 +485,7 @@ async function embedInstalled(
       if (offsets.length !== 1) throw new RangeError('a collection');
       const face = readFace(bytes);
       refusal = embedRefusal(face);
-      if (!refusal && face.numGlyphs > EDIT_LIMITS.maxGlyphs) refusal = 'too many glyphs';
+      if (!refusal && face.numGlyphs > EDIT_LIMITS.maxGlyphs) refusal = 'too-large';
       if (!refusal) {
         const missing = [...chars].filter((c) => !face.cmap.has(c.codePointAt(0)!));
         if (missing.length > 0) {
@@ -493,9 +494,14 @@ async function embedInstalled(
       }
     } catch (e) {
       if (e instanceof PdfToolsError) throw e;
+      if (e instanceof FontTooLarge) throw bad('A font from this computer is too large to use.');
       throw bad('A font from this computer could not be read, so it can’t be used.');
     }
-    if (refusal) throw bad('A font from this computer doesn’t allow being added to documents.');
+    if (refusal === 'restricted') {
+      throw bad('A font from this computer doesn’t allow being added to documents.');
+    }
+    if (refusal === 'not-truetype') throw bad('Only TrueType fonts can be added to a PDF.');
+    if (refusal) throw bad('A font from this computer is too large to use.');
     const codePoints = [...chars].map((c) => c.codePointAt(0)!);
     out.set(index, embedSubset(doc, subsetFont(hb, bytes, 0, codePoints), chars));
   }

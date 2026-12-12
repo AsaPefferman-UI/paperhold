@@ -11,6 +11,8 @@ export interface SfntFace {
   fsType: number;
   /** TrueType outlines (`glyf`); false for CFF-based OpenType. */
   trueType: boolean;
+  /** A variable font (`fvar`): only its default instance is named, and is what gets embedded. */
+  variable: boolean;
   unitsPerEm: number;
   ascent: number;
   descent: number;
@@ -34,6 +36,12 @@ const MAX_FACES = 256;
 
 const fail = (why: string): never => {
   throw new RangeError(why);
+};
+
+/** A well-formed face beyond the reader's limits (thrown instead of a plain RangeError). */
+export class FontTooLarge extends RangeError {}
+const tooLarge = (why: string): never => {
+  throw new FontTooLarge(why);
 };
 
 class Reader {
@@ -151,10 +159,10 @@ function readCmap(r: Reader, cmap: { offset: number } | undefined, numGlyphs: nu
   // Every code point visited counts, mapped or not: ranges are bounded by work, not by output.
   let budget = 4 * MAX_MAPPED;
   const put = (code: number, gid: number) => {
-    if (--budget < 0) fail('character map too large');
+    if (--budget < 0) tooLarge('character map too large');
     if (gid <= 0 || gid >= numGlyphs || code > 0x10ffff) return;
     if (code >= 0xd800 && code <= 0xdfff) return;
-    if (out.size >= MAX_MAPPED) fail('too many characters');
+    if (out.size >= MAX_MAPPED) tooLarge('too many characters');
     out.set(code, gid);
   };
   const format = r.u16(at);
@@ -236,6 +244,7 @@ export function readFace(bytes: Uint8Array, offset = 0): SfntFace {
     family,
     fsType,
     trueType: t.has('glyf') && t.has('loca'),
+    variable: t.has('fvar'),
     unitsPerEm,
     ascent,
     descent,

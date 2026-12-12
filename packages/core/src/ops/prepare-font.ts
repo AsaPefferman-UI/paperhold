@@ -3,7 +3,13 @@
 // TrueType outlines, and returned as a standalone font with every character it maps. The page
 // previews with exactly those bytes, and sends the same bytes back to `edit` when saving.
 import { harfbuzz, subsetFont } from '../content/harfbuzz.ts';
-import { embedRefusal, faceOffsets, readFace, type SfntFace } from '../content/sfnt.ts';
+import {
+  embedRefusal,
+  faceOffsets,
+  FontTooLarge,
+  readFace,
+  type SfntFace,
+} from '../content/sfnt.ts';
 import { PdfToolsError } from '../errors.ts';
 import { EDIT_LIMITS } from '../limits.ts';
 import type { OpContext, OpOutput } from '../protocol.ts';
@@ -15,7 +21,12 @@ export interface PrepareFontArgs {
   postscriptName: string;
 }
 
-export type FontRefusal = 'restricted' | 'not-truetype' | 'not-found' | 'damaged' | 'too-large';
+/**
+ * Why a font can't be used. 'variable': the name asked for is a named instance of a variable
+ * font (only the default instance is named in the file, and only it would be embedded).
+ */
+export type FontRefusal =
+  'restricted' | 'not-truetype' | 'not-found' | 'variable' | 'damaged' | 'too-large';
 
 /** `OpOutput.data` of prepareFont. When `ok`, `files[0]` is the standalone font. */
 export type PreparedFontInfo =
@@ -48,20 +59,22 @@ export async function prepareFont(args: PrepareFontArgs, ctx: OpContext): Promis
 
   let index = -1;
   let face: SfntFace | undefined;
+  let variable = false;
   try {
     const offsets = faceOffsets(bytes);
     for (const [i, offset] of offsets.entries()) {
       const f = readFace(bytes, offset);
+      variable ||= f.variable;
       if (f.postscriptName === args.postscriptName) {
         index = i;
         face = f;
         break;
       }
     }
-  } catch {
-    return refuse('damaged');
+  } catch (e) {
+    return refuse(e instanceof FontTooLarge ? 'too-large' : 'damaged');
   }
-  if (!face) return refuse('not-found');
+  if (!face) return refuse(variable ? 'variable' : 'not-found');
   const why = embedRefusal(face);
   if (why) return refuse(why);
   ctx.progress(0.3);
@@ -73,8 +86,8 @@ export async function prepareFont(args: PrepareFontArgs, ctx: OpContext): Promis
   try {
     standalone = subsetFont(hb, bytes, index, wanted);
     out = readFace(standalone);
-  } catch {
-    return refuse('damaged');
+  } catch (e) {
+    return refuse(e instanceof FontTooLarge ? 'too-large' : 'damaged');
   }
   // The subset must still be embeddable as TrueType; HarfBuzz keeps OS/2, but check again.
   if (embedRefusal(out)) return refuse(embedRefusal(out)!);

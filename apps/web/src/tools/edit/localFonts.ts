@@ -40,10 +40,17 @@ export type LocalLookup =
   | { state: 'refused'; family: string; same: boolean; reason: FontRefusal | 'failed' }
   | { state: 'ready'; font: LocalFont; same: boolean };
 
-type Entry =
+export type Entry =
   | { state: 'loading' }
-  | { state: 'refused'; reason: FontRefusal | 'failed' }
+  | { state: 'refused'; reason: FontRefusal | 'failed'; at?: number }
   | { state: 'ready'; font: LocalFont };
+
+/**
+ * A preparation that failed for a passing reason (the font engine couldn't be downloaded, the
+ * worker was stopped) is tried again when next asked for, after this long. Refusals that are
+ * about the font itself are kept for the page's life.
+ */
+export const RETRY_FAILED_MS = 5000;
 
 let status: 'idle' | 'asking' | 'denied' | 'ready' = 'idle';
 let listed: FontData[] = [];
@@ -185,7 +192,7 @@ async function prepare(data: FontData): Promise<Entry> {
       font: { postscriptName: info.postscriptName, family: info.family, css, widths, bytes: file },
     };
   } catch {
-    return { state: 'refused', reason: 'failed' };
+    return { state: 'refused', reason: 'failed', at: Date.now() };
   }
 }
 
@@ -199,12 +206,17 @@ export function localFontFor(fontName: string, bold: boolean, italic: boolean): 
   const m = match(fontName, bold, italic);
   if (!m) return { state: 'none' };
   const family = m.data.family;
-  const entry = prepared.get(m.data.postscriptName);
+  let entry = prepared.get(m.data.postscriptName);
+  if (entry?.state === 'refused' && entry.at !== undefined) {
+    if (Date.now() - entry.at >= RETRY_FAILED_MS) entry = undefined;
+  }
   if (!entry) {
     prepared.set(m.data.postscriptName, { state: 'loading' });
     void prepare(m.data).then((e) => {
       prepared.set(m.data.postscriptName, e);
       notify();
+      // Ask again once a passing failure may have cleared (a re-render tries it again).
+      if (e.state === 'refused' && e.at !== undefined) setTimeout(notify, RETRY_FAILED_MS);
     });
     return { state: 'loading', family, same: m.same };
   }
@@ -222,8 +234,8 @@ export function resetLocalFonts(fonts?: { status: typeof status; listed: FontDat
   notify();
 }
 
-/** For tests: a font already prepared. */
-export function setPrepared(postscriptName: string, font: LocalFont): void {
-  prepared.set(postscriptName, { state: 'ready', font });
+/** For tests: a font already prepared, or refused. */
+export function setPrepared(postscriptName: string, font: LocalFont | Entry): void {
+  prepared.set(postscriptName, 'state' in font ? font : { state: 'ready', font });
   notify();
 }

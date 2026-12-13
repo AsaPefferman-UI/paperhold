@@ -18,7 +18,9 @@ export type Action =
   | { type: 'checkpoint' }
   | { type: 'undo' }
   | { type: 'redo' }
-  | { type: 'clear' };
+  | { type: 'clear' }
+  /** Start from these items, with nothing to undo (edits kept from earlier, restored). */
+  | { type: 'load'; items: Item[] };
 
 export const EMPTY_HISTORY: History = { past: [], present: [], future: [] };
 
@@ -83,5 +85,7 @@ function step(h: History, a: Action): History {
     }
     case 'clear':
       return EMPTY_HISTORY;
+    case 'load':
+      return { past: [], present: a.items, future: [] };
   }
 }

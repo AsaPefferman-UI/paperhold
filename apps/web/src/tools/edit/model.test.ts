@@ -3,6 +3,7 @@ import {
   type FontData,
   type LocalFont,
   resetLocalFonts,
+  MAX_TRIES,
   RETRY_FAILED_MS,
   setPrepared,
 } from './localFonts.ts';
@@ -155,6 +156,29 @@ describe('routeOf with installed fonts', () => {
       vi.advanceTimersByTime(RETRY_FAILED_MS * 10);
       expect(routeOf(box({ text: 'Total 2' }))).toMatchObject({
         local: { state: 'refused', reason: 'restricted' },
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('stops trying a font again after it fails MAX_TRIES times', async () => {
+    vi.useFakeTimers();
+    try {
+      // The font can't be read (its blob rejects), so every try fails.
+      resetLocalFonts({ status: 'ready', listed: [face('Georgia', 'Georgia', 'Regular')] });
+      for (let i = 1; i <= MAX_TRIES; i++) {
+        expect(routeOf(box({ text: 'Total 2' }))).toMatchObject({ local: { state: 'loading' } });
+        await vi.advanceTimersByTimeAsync(0);
+        const reason = i < MAX_TRIES ? 'failed' : 'gave-up';
+        expect(routeOf(box({ text: 'Total 2' }))).toMatchObject({
+          local: { state: 'refused', reason },
+        });
+        await vi.advanceTimersByTimeAsync(RETRY_FAILED_MS);
+      }
+      await vi.advanceTimersByTimeAsync(RETRY_FAILED_MS * 10);
+      expect(routeOf(box({ text: 'Total 2' }))).toMatchObject({
+        local: { state: 'refused', reason: 'gave-up' },
       });
     } finally {
       vi.useRealTimers();

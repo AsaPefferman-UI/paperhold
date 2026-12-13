@@ -2380,8 +2380,9 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
               <span>Keep my edits on this device until I save</span>
             </label>
             <p className="hint" id="edit-keep-help">
-              Stored only in this browser, never the PDF itself: the text you type and images you
-              add. Deleted when you save, after {KEEP_DAYS} days, or when you press Forget.
+              Stored only in this browser, never the PDF itself: the changes you make, including
+              text you type and images you add. Deleted when you save, after {KEEP_DAYS} days, or
+              when you press Forget.
             </p>
             {(keep || anyKept) && (
               <button

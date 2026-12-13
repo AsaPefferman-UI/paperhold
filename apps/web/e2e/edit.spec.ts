@@ -1,6 +1,7 @@
 import { getDocument } from 'pdfjs-dist/legacy/build/pdf.mjs';
 import { PDFDocument } from 'pdf-lib';
 import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import type { Page } from '@playwright/test';
 import AxeBuilder from '@axe-core/playwright';
 import { expect, fixture, test } from './fixtures.ts';
@@ -1039,6 +1040,80 @@ test('edit: Edit text keeps the line’s own font, says when it can’t, and squ
   const doc = await PDFDocument.load(bytes);
   const fonts = doc.getPage(0).node.Resources()!.lookup(PDFName.of('Font'), PDFDict);
   expect(fonts.keys().map(String)).toEqual(['/F1']);
+});
+
+test('edit: Edit text uses an installed font when the line’s own font lacks a character', async ({
+  page,
+}) => {
+  // Browsers under test can't grant installed fonts, so the page is given one: Liberation Sans
+  // (SIL OFL, shipped with pdf.js), as queryLocalFonts would return it.
+  const font = readFileSync(
+    createRequire(import.meta.url).resolve('pdfjs-dist/standard_fonts/LiberationSans-Regular.ttf'),
+  ).toString('base64');
+  await page.addInitScript((b64) => {
+    const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+    (window as unknown as { queryLocalFonts: () => Promise<unknown[]> }).queryLocalFonts = () =>
+      Promise.resolve([
+        {
+          postscriptName: 'LiberationSans',
+          fullName: 'Liberation Sans',
+          family: 'Liberation Sans',
+          style: 'Regular',
+          blob: () => Promise.resolve(new Blob([bytes])),
+        },
+      ]);
+  }, font);
+  const fontEngine: string[] = [];
+  page.on('request', (r) => {
+    if (r.url().includes('harfbuzz')) fontEngine.push(r.url());
+  });
+  await openRaw(
+    page,
+    'local.pdf',
+    await rawPdf([
+      'BT /F1 12 Tf 72 700 Td (Hello world) Tj ET\nBT /F1 12 Tf 72 680 Td (Keep me) Tj ET',
+    ]),
+  );
+  await textList(page).getByRole('button', { name: 'Hello world' }).click();
+  await page
+    .locator('#edit-properties')
+    .getByRole('button', { name: 'Edit text', exact: true })
+    .click();
+  await page.locator('#edit-text').fill('Hello wörld Ω');
+  const route = page.locator('.edit-route');
+  await expect(route).toContainText('isn’t in the original font in the file');
+  await expect(route).toContainText('Helvetica, a standard font');
+  // Nothing about fonts is fetched or read until the user asks.
+  expect(fontEngine).toEqual([]);
+  await page.getByRole('button', { name: 'Use fonts installed on this computer' }).click();
+  await expect(route).toHaveText(
+    '“Ω” isn’t in the original font in the file, so this line will use Liberation Sans from this computer, the closest match (the original was Helvetica).',
+  );
+  expect(fontEngine.length).toBeGreaterThan(0);
+  await expect(page.locator('#edit-text-error')).toHaveCount(0);
+  await expect(page.locator('#edit-text-help')).toContainText(
+    'Saved in Liberation Sans from this computer',
+  );
+  // The preview draws with the very face that will be embedded.
+  await expect(page.locator('.edit-item').filter({ hasText: 'Hello wörld Ω' })).toHaveCSS(
+    'font-family',
+    /Paperhold local/,
+  );
+
+  await page.getByRole('button', { name: 'Save edited PDF' }).click();
+  await expect(page.getByText(DONE)).toBeVisible();
+  const bytes = await download(page, /Download local-edited\.pdf/);
+  const text = await pageText(bytes, 1);
+  expect(text).toContain('Hello wörld Ω');
+  expect(text).toContain('Keep me');
+  expect(text).not.toContain('Hello world');
+  const { PDFDict, PDFName } = await import('pdf-lib');
+  const doc = await PDFDocument.load(bytes);
+  const fonts = doc.getPage(0).node.Resources()!.lookup(PDFName.of('Font'), PDFDict);
+  const names = fonts
+    .keys()
+    .map((k) => String(fonts.lookup(k, PDFDict).get(PDFName.of('BaseFont'))));
+  expect(names).toContainEqual(expect.stringMatching(/^\/[A-Z]{6}\+LiberationSans$/));
 });
 
 test('edit: Find lists every copy, hidden ones included, and removes them all', async ({

@@ -1,6 +1,7 @@
 # 0010: Edit text (in the original font, an installed font, or a standard font)
 
-- Status: accepted (2026-12-11), plan of record. Step 0 done: route 2 goes ahead in 1.8.
+- Status: accepted (2026-12-11), plan of record. Route 1 shipped in 1.7 (Paperhold 1.5.0); route 2
+  built for 1.8 (see "Release 1.8 as built").
 - Date: 2026-12-10, accepted 2026-12-11
 - Builds on: ADR 0008 (Edit PDF: removal, verification), ADR 0009 (Redact area). Findings and
   options: `docs/plans/edit-in-place-feasibility.md`. Lifts the non-goal "editing text in its
@@ -229,7 +230,38 @@ ships `hb-subset.wasm`). Rejected: `@pdf-lib/fontkit` 1.1.1 (last published 2022
 `fontkit` 3.0.0 (maintained, but six dependencies and a JavaScript font parser); `subset-font`
 (a wrapper over `harfbuzzjs` with two more dependencies).
 
-## Alternatives rejected
+## Release 1.8 as built (2026-12-11)
+
+Route 2 follows the decision above, with these choices made while building it:
+
+- **Two more producers measured first.** Chrome print-to-PDF and Windows' "Microsoft Print to
+  PDF" (made locally, nothing downloaded) both embed fonts subset to the characters on the page;
+  the second lacked even `7` and `9`. That matches step 0, so route 2 went ahead.
+- **A `prepareFont` op.** The page reads one font file only when a line needs it and hands it to
+  the ops worker, which finds the face by PostScript name (collections included), checks it,
+  and returns a standalone TrueType face with every character it maps, plus each character's
+  width. The preview's `FontFace` is made from those bytes and the same bytes are sent with the
+  save, so what is shown is what is embedded. `edit` checks the font again, subsets it to the
+  characters drawn and embeds it as Type0 / CIDFontType2 (Identity-H) with `/W` and `/ToUnicode`.
+- **TrueType outlines only.** CFF-based OpenType fonts are refused for now (the line falls back
+  to a standard font, saying why). Readers differ on CID-keyed CFF without a CMap; adding it is
+  a later step if needed.
+- **Variable fonts: the default instance only.** A file names only its default instance, so a
+  named style such as Segoe UI Variable Bold is refused as "a style of a variable font" rather
+  than embedded at the wrong weight. Instancing to a named style is a later step if needed.
+- **Matching, steps 1 and 2.** Same PostScript name, full name, or family and style; then the
+  stand-in table. Step 3 (ranking every installed font by widths) would read every font file
+  on the device, so it waits for a measured need.
+- **No Font menu override yet.** The route is chosen on its own. Choosing a standard font in the
+  Font menu still switches to route 3, as any restyle does. The menu of installed fonts is a
+  follow-up.
+- **When route 2 applies.** The box keeps its font, weight and slant and has one line; unlike
+  route 1 it may be moved or resized, since it is drawn as a new text box anyway. It is placed
+  like route 3 (the standard font's ascent), so preview and file agree.
+- **Lazy.** HarfBuzz (`harfbuzz-subset.wasm`, 280 KB compressed) is fetched the first time a font
+  is prepared, never on page load, and the service worker doesn't precache it.
+
+
 
 - **Extending the embedded subset:** needs the full font, which the file doesn't contain.
 - **Mixing fonts inside a chain** (original glyphs where present, another font for the rest):

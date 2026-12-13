@@ -1,10 +1,11 @@
 /// <reference lib="webworker" />
 // Browser implementations of core's platform services, used inside the ops worker.
 // Every WASM binary is a same-origin asset emitted by Vite (no CDN, covered by the CSP).
-import { sniffImage, type CanvasCall, type Services } from '@pdf-tools/core';
+import { sniffImage, type CanvasCall, type HarfBuzzSubset, type Services } from '@pdf-tools/core';
 import qpdfFactory from '@neslinesli93/qpdf-wasm';
 import qpdfWasmUrl from '@neslinesli93/qpdf-wasm/dist/qpdf.wasm?url';
 import heifWasmUrl from 'libheif-js/libheif-wasm/libheif.wasm?url';
+import hbSubsetWasmUrl from 'harfbuzzjs/dist/harfbuzz-subset.wasm?url';
 import { offscreenEnv, runCanvasCall } from '../lib/canvas-codec.ts';
 import { decodeHeic, type LibheifFactory } from './heic.ts';
 
@@ -21,6 +22,19 @@ async function loadLibheif() {
     return factory({ wasmBinary: wasm });
   })();
   return libheif;
+}
+
+let harfbuzz: Promise<HarfBuzzSubset> | undefined;
+
+/** HarfBuzz's font subsetter: fetched and compiled the first time an installed font is used. */
+function loadHarfbuzz(): Promise<HarfBuzzSubset> {
+  harfbuzz ??= fetch(hbSubsetWasmUrl)
+    .then((r) => (r.ok ? r.arrayBuffer() : Promise.reject(new Error(`HTTP ${r.status}`))))
+    .then((wasm) => WebAssembly.instantiate(wasm))
+    .then(({ instance }) => instance.exports as unknown as HarfBuzzSubset);
+  // A failed load (offline before it was ever cached) may be retried later.
+  harfbuzz.catch(() => (harfbuzz = undefined));
+  return harfbuzz;
 }
 
 /**
@@ -50,6 +64,7 @@ export function browserServices(askPage: (call: CanvasCall) => Promise<Uint8Arra
     },
     encodeJpeg: (src, width, height, quality) =>
       canvas({ method: 'encodeJpeg', src, width, height, quality }),
+    harfbuzz: loadHarfbuzz,
     qpdf: {
       factory: qpdfFactory as unknown as NonNullable<Services['qpdf']>['factory'],
       locateFile: () => qpdfWasmUrl,

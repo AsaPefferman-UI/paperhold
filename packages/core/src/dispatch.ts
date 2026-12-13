@@ -5,6 +5,7 @@ import { fillForm, inspectForm } from './ops/forms.ts';
 import { sign } from './ops/sign.ts';
 import { edit } from './ops/edit.ts';
 import { inspectText } from './ops/inspect-text.ts';
+import { prepareFont } from './ops/prepare-font.ts';
 import { addTextLayer } from './ops/text-layer.ts';
 import { imagesToPdf } from './ops/images-to-pdf.ts';
 import { merge } from './ops/merge.ts';
@@ -31,6 +32,7 @@ const registry: Registry = {
   addTextLayer,
   edit,
   inspectText,
+  prepareFont,
 };
 
 export function isOpName(op: unknown): op is OpName {

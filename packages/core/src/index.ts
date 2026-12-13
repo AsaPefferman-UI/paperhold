@@ -23,5 +23,7 @@ export type {
   TextRun,
   TextRunReason,
 } from './ops/inspect-text.ts';
+export type { FontRefusal, PreparedFontInfo } from './ops/prepare-font.ts';
+export type { HarfBuzzSubset } from './content/harfbuzz.ts';
 export * from './ocr.ts';
 export type { TextLayerPage } from './ops/text-layer.ts';

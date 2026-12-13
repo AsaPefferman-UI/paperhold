@@ -69,6 +69,9 @@ importers:
       '@tesseract.js-data/spa':
         specifier: 1.0.0
         version: 1.0.0
+      harfbuzzjs:
+        specifier: 1.6.4
+        version: 1.6.4
       libheif-js:
         specifier: 1.23.5
         version: 1.23.5
@@ -125,6 +128,9 @@ importers:
       '@tesseract.js-data/eng':
         specifier: 1.0.0
         version: 1.0.0
+      harfbuzzjs:
+        specifier: 1.6.4
+        version: 1.6.4
       pdfjs-dist:
         specifier: 6.5.438
         version: 6.5.438
@@ -849,6 +855,9 @@ packages:
   globals@17.14.0:
     resolution: {integrity: sha512-UtdkTVyAJePQv0J2M9Xe4L0ruNSDV314XiIJsADI2Zf40bcdAonE/D/OhAU8AT99oij9mhLByb+NvA3QWZYgCg==}
     engines: {node: '>=18'}
+
+  harfbuzzjs@1.6.4:
+    resolution: {integrity: sha512-T/PyfhVt1gGR2Tkf5KJUj1DQFkVBXHw552lS1iLEEDhV1Lukb3eq1pk2ov85kgbT2YUiZtJBTak9w+M7YgzUEQ==}
 
   hashery@1.5.1:
     resolution: {integrity: sha512-iZyKG96/JwPz1N55vj2Ie2vXbhu440zfUfJvSwEqEbeLluk7NnapfGqa7LH0mOsnDxTF85Mx8/dyR6HfqcbmbQ==}
@@ -1994,6 +2003,8 @@ snapshots:
       is-glob: 4.0.3
 
   globals@17.14.0: {}
+
+  harfbuzzjs@1.6.4: {}
 
   hashery@1.5.1:
     dependencies:

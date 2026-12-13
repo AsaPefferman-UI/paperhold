@@ -323,6 +323,7 @@ const REFUSED: Record<Extract<LocalLookup, { state: 'refused' }>['reason'], stri
   'not-found': 'wasn’t found in its font file',
   damaged: 'couldn’t be read',
   failed: 'couldn’t be got ready; trying again shortly',
+  'gave-up': 'couldn’t be got ready',
 };
 
 /** Why no installed font is used, as a clause after the reason the original can't be. */

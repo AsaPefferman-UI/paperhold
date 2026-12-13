@@ -37,12 +37,15 @@ export interface LocalFont {
 export type LocalLookup =
   | { state: 'unsupported' | 'idle' | 'asking' | 'denied' | 'none' }
   | { state: 'loading'; family: string; same: boolean }
-  | { state: 'refused'; family: string; same: boolean; reason: FontRefusal | 'failed' }
+  | { state: 'refused'; family: string; same: boolean; reason: FontRefusal | Failed }
   | { state: 'ready'; font: LocalFont; same: boolean };
+
+/** 'failed': will be tried again shortly; 'gave-up': failed MAX_TRIES times, not tried again. */
+type Failed = 'failed' | 'gave-up';
 
 export type Entry =
   | { state: 'loading' }
-  | { state: 'refused'; reason: FontRefusal | 'failed'; at?: number }
+  | { state: 'refused'; reason: FontRefusal | Failed; at?: number }
   | { state: 'ready'; font: LocalFont };
 
 /**
@@ -51,10 +54,14 @@ export type Entry =
  * about the font itself are kept for the page's life.
  */
 export const RETRY_FAILED_MS = 5000;
+/** Tries before a passing failure is taken as lasting, for the page's life. */
+export const MAX_TRIES = 3;
 
 let status: 'idle' | 'asking' | 'denied' | 'ready' = 'idle';
 let listed: FontData[] = [];
 const prepared = new Map<string, Entry>();
+/** Failed tries per font, so a failure that keeps happening stops being retried. */
+const failures = new Map<string, number>();
 const matches = new Map<string, { data: FontData; same: boolean } | null>();
 let version = 0;
 const listeners = new Set<() => void>();
@@ -212,8 +219,14 @@ export function localFontFor(fontName: string, bold: boolean, italic: boolean): 
   }
   if (!entry) {
     prepared.set(m.data.postscriptName, { state: 'loading' });
+    const name = m.data.postscriptName;
     void prepare(m.data).then((e) => {
-      prepared.set(m.data.postscriptName, e);
+      if (e.state === 'refused' && e.at !== undefined) {
+        const tries = (failures.get(name) ?? 0) + 1;
+        failures.set(name, tries);
+        if (tries >= MAX_TRIES) e = { state: 'refused', reason: 'gave-up' };
+      } else failures.delete(name);
+      prepared.set(name, e);
       notify();
       // Ask again once a passing failure may have cleared (a re-render tries it again).
       if (e.state === 'refused' && e.at !== undefined) setTimeout(notify, RETRY_FAILED_MS);
@@ -230,6 +243,7 @@ export function resetLocalFonts(fonts?: { status: typeof status; listed: FontDat
   status = fonts?.status ?? 'idle';
   listed = fonts?.listed ?? [];
   prepared.clear();
+  failures.clear();
   matches.clear();
   notify();
 }

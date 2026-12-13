@@ -14,6 +14,9 @@ import { baselineShift, describe, FAMILIES, type DrawnItem, routeOf } from './mo
 
 type TextItem = Extract<DrawnItem, { kind: 'text' }>;
 
+/** Text as the saved file draws it: a tab is four spaces (see `textLines` in the edit op). */
+const asSaved = (text: string) => text.replace(/\t/g, '    ');
+
 /** Font and position of text on the page, shared by the item and the in-place field. */
 function textStyle(item: TextItem): Record<string, string> {
   const route = routeOf(item);
@@ -76,7 +79,7 @@ export function ItemView({
     case 'text':
       box = { left: item.x, top: item.y };
       Object.assign(style, textStyle(item));
-      content = item.text;
+      content = asSaved(item.text);
       break;
     case 'line': {
       const left = Math.min(item.x1, item.x2);
@@ -237,7 +240,7 @@ export function InlineText({
   return (
     <span
       className="edit-inline"
-      data-value={item.text}
+      data-value={asSaved(item.text)}
       style={textStyle(item)}
       onPointerDown={(e) => e.stopPropagation()}
     >

@@ -956,6 +956,29 @@ test('edit: an empty text box stops Save and Result, and says why', async ({ pag
   await expect(page.getByText('Fix the text box on page 1 to see the result.')).toBeVisible();
 });
 
+test('edit: a field chosen right after Escape on page text keeps focus and what is typed', async ({
+  page,
+}) => {
+  await page.goto('/edit');
+  await page.getByLabel(PICK).setInputFiles(fixture('simple.pdf'));
+  await expect(page.getByRole('img', { name: 'Page 1 of 3' })).toBeVisible();
+  await place(page, 'Text', { x: 0.3, y: 0.3 });
+  const inline = page.locator('#edit-text-inline');
+  await expect(inline).toBeFocused();
+  // Escape puts focus back on the text box a frame later; choosing the settings field in the
+  // same moment (as a fast user or a busy machine can) must not lose that field's focus.
+  const focused = await inline.evaluate(async (el) => {
+    el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    await Promise.resolve();
+    document.getElementById('edit-text')?.focus();
+    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    return document.activeElement?.id;
+  });
+  expect(focused).toBe('edit-text');
+  await page.keyboard.type('!');
+  await expect(page.locator('#edit-text')).toHaveValue(/!/);
+});
+
 test('edit: Keep editing puts focus on the page and does not ask before leaving', async ({
   page,
 }) => {
@@ -1574,7 +1597,10 @@ test('edit: text added on a redacted page is saved and the check still passes', 
   await expect(page.getByRole('img', { name: 'Page 1 of 1' })).toBeVisible();
   await drawRedaction(page, { x: 0.1, y: 0.085 }, { x: 0.32, y: 0.13 });
   await place(page, 'Text', { x: 0.5, y: 0.75 });
+  // Escape leaves the field on the page and puts focus back on the text box, a frame later.
+  await expect(page.locator('#edit-text-inline')).toBeFocused();
   await page.keyboard.press('Escape');
+  await expect(page.locator('.edit-item.edit-text')).toBeFocused();
   const box = page.locator('#edit-text');
   await expect(box).toHaveValue('Your text');
   await box.fill('REDACTED');

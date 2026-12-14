@@ -22,6 +22,12 @@ All notable changes to this project are documented here. The format is based on
   the file. Fonts that don't allow being added to documents, or aren't TrueType, are not used.
   Wider words can be squeezed to fit, down to 90%, as in the line's own font.
 
+### Fixed
+
+- Edit PDF: choosing the Text field in the settings right after pressing Escape in text typed on
+  the page could move focus back to the text box a moment later, so what you typed next went
+  nowhere. The field now keeps focus.
+
 ### Security
 
 - The site now declares `local-fonts=(self)`: only Paperhold's own pages may ask for the fonts

@@ -539,10 +539,16 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
   useEffect(() => forgetImages, []);
 
   const say = (text: string) => setAnnouncement(text);
-  const focusItem = (id: number) =>
-    requestAnimationFrame(() =>
-      stage.current?.querySelector<HTMLElement>(`[data-item="${id}"]`)?.focus(),
-    );
+  /**
+   * Focus an item on the next frame. `ifLost`: only if focus has nowhere else to be by then (the
+   * field it was in went away), so a field chosen in that frame keeps it and what is typed there.
+   */
+  const focusItem = (id: number, ifLost = false) =>
+    requestAnimationFrame(() => {
+      const active = document.activeElement;
+      if (ifLost && active && active !== document.body) return;
+      stage.current?.querySelector<HTMLElement>(`[data-item="${id}"]`)?.focus();
+    });
 
   const changed = () => {
     if (state.status !== 'idle') reset();
@@ -2039,7 +2045,7 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
                         onChange={(value) => update(inlineItem.id, { text: value }, false)}
                         onDone={(restore) => {
                           setInline(null);
-                          if (restore) focusItem(inlineItem.id);
+                          if (restore) focusItem(inlineItem.id, true);
                         }}
                       />
                     )}

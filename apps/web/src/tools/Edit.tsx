@@ -41,6 +41,20 @@ import { setLeaveGuard } from '../router.tsx';
 import { useOperation } from '../lib/useOperation.ts';
 import type { ToolMeta } from '../tools.ts';
 import { pool } from '../worker/pool.ts';
+import {
+  type Draft,
+  fileHash,
+  forgetAllDrafts,
+  forgetDraft,
+  hasDrafts,
+  KEEP_DAYS,
+  keepEdits,
+  loadDraft,
+  saveDraft,
+  setKeepEdits,
+  storedImageKeys,
+  type StoredImage,
+} from './edit/drafts.ts';
 import { EMPTY_HISTORY, reducer } from './edit/history.ts';
 import {
   boxFrom,
@@ -300,8 +314,157 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
 
   // Unsaved edits: ask before the tab closes or reloads, or the app moves to another page.
   const unsaved = items.length > 0 && state.status !== 'done' && items !== savedItems;
+
+  // ----- Keep my edits on this device until I save (opt-in; see drafts.ts) -----
+  const [keep, setKeep] = useState(keepEdits);
+  /** Whether any draft is kept in this browser (for Forget). */
+  const [anyKept, setAnyKept] = useState(false);
+  /** The open file's SHA-256, once read, and whether its kept draft was looked for. */
+  const [fileKey, setFileKey] = useState<{ bytes: Promise<ArrayBuffer>; hash: string } | null>(
+    null,
+  );
+  /** The kept draft found for a file (by hash), offered until restored or discarded. */
+  const [found, setFound] = useState<{ hash: string; draft: Draft | null } | null>(null);
+  /** The items last written to the draft, so leaving doesn't warn when they're all kept. */
+  const [storedItems, setStoredItems] = useState<Item[] | null>(null);
+  const imageBytes = useRef(new WeakMap<Blob, ArrayBuffer>());
+  /**
+   * Draft images already in storage (written once each; see saveDraft). Replaced, never cleared,
+   * when drafts are deleted, so a write still finishing adds its keys to the old set only.
+   */
+  const storedImages = useRef(new Set<string>());
+  const hash = fileKey && fileKey.bytes === bytes ? fileKey.hash : null;
+  const lookedFor = found?.hash ?? null;
+  const offer = found && found.hash === hash ? found.draft : null;
+  const setOffer = (draft: Draft | null) => setFound(hash ? { hash, draft } : null);
+
   useEffect(() => {
+    void hasDrafts().then(setAnyKept);
+  }, []);
+  // Hash the file only when a draft could be kept or found (nothing is read otherwise).
+  const hashWanted = keep || anyKept;
+  const hashed = fileKey?.bytes === bytes;
+  useEffect(() => {
+    if (!bytes || !hashWanted || hashed) return;
+    let live = true;
+    void bytes
+      .then(fileHash)
+      .then((h) => live && setFileKey({ bytes, hash: h }))
+      .catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, [bytes, hashWanted, hashed]);
+  // Look for a kept draft once the file's hash and page count are known.
+  useEffect(() => {
+    if (!hash || pageCount === 0 || lookedFor === hash) return;
+    let live = true;
+    void loadDraft(hash, pageCount).then((draft) => {
+      if (live) setFound({ hash, draft });
+    });
+    return () => {
+      live = false;
+    };
+  }, [hash, pageCount, lookedFor]);
+  // Write the draft as the edits change (after a short pause), and delete it once saved.
+  useEffect(() => {
+    if (!keep || !hash || lookedFor !== hash || offer) return;
+    if (state.status === 'done' || items.length === 0) {
+      storedImages.current = new Set();
+      void forgetDraft(hash).then(hasDrafts).then(setAnyKept);
+      return;
+    }
     if (!unsaved) return;
+    let live = true;
+    const t = setTimeout(() => {
+      void (async () => {
+        const used = new Set(items.flatMap((it) => (it.kind === 'image' ? [it.image] : [])));
+        const stored = await Promise.all(
+          images.map(async (img, i): Promise<StoredImage | null> => {
+            if (!img || !used.has(i)) return null;
+            let b = imageBytes.current.get(img.blob);
+            if (!b) {
+              b = await img.blob.arrayBuffer();
+              imageBytes.current.set(img.blob, b);
+            }
+            return { type: img.blob.type, bytes: b, aspect: img.aspect };
+          }),
+        );
+        if (!live) return;
+        const draft: Draft = { v: 1, hash, at: Date.now(), pageCount, items, images: stored };
+        if (await saveDraft(draft, storedImages.current)) {
+          if (!live) return;
+          setStoredItems(items);
+          setAnyKept(true);
+        }
+      })();
+    }, 500);
+    return () => {
+      live = false;
+      clearTimeout(t);
+    };
+  }, [keep, hash, lookedFor, offer, state.status, items, unsaved, images, pageCount]);
+
+  const restoreDraft = (d: Draft) => {
+    forgetImages();
+    const restored: ImageSource[] = [];
+    d.images.forEach((img, i) => {
+      if (!img) return;
+      const blob = new Blob([img.bytes], { type: img.type });
+      imageBytes.current.set(blob, img.bytes);
+      const url = URL.createObjectURL(blob);
+      imageUrls.current.push(url);
+      restored[i] = { blob, url, aspect: img.aspect };
+    });
+    setImages(restored);
+    nextImage.current = d.images.length;
+    imageSlots.current = d.images.filter(Boolean).length;
+    nextId.current = Math.max(...d.items.map((it) => it.id)) + 1;
+    dispatch({ type: 'load', items: d.items });
+    setStoredItems(d.items);
+    for (const key of storedImageKeys(d)) storedImages.current.add(key);
+    setOffer(null);
+    // Removals, edited lines and redaction boxes need their pages' text.
+    const pages = d.items.flatMap((it) =>
+      it.kind === 'removeText' || it.kind === 'redact' || (it.kind === 'text' && it.inPlace)
+        ? [it.page]
+        : [],
+    );
+    if (pages.length > 0) void text.load(pages);
+    say(
+      d.items.length === 1
+        ? 'Restored 1 edit from earlier.'
+        : `Restored ${d.items.length} edits from earlier.`,
+    );
+  };
+  const discardDraft = () => {
+    storedImages.current = new Set();
+    if (hash) void forgetDraft(hash);
+    setOffer(null);
+    void hasDrafts().then(setAnyKept);
+  };
+  const changeKeep = (on: boolean) => {
+    setKeep(on);
+    setKeepEdits(on);
+    if (!on) {
+      storedImages.current = new Set();
+      void forgetAllDrafts();
+      setAnyKept(false);
+      setStoredItems(null);
+    }
+  };
+  const forgetKept = () => {
+    storedImages.current = new Set();
+    void forgetAllDrafts();
+    setAnyKept(false);
+    setStoredItems(null);
+    setOffer(null);
+    say('Edits kept on this device are forgotten.');
+  };
+
+  const guarded = unsaved && !(keep && storedItems === items);
+  useEffect(() => {
+    if (!guarded) return;
     const onBeforeUnload = (e: BeforeUnloadEvent) => {
       e.preventDefault();
       e.returnValue = ''; // older browsers prompt only when this is set
@@ -312,7 +475,7 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
       window.removeEventListener('beforeunload', onBeforeUnload);
       removeGuard();
     };
-  }, [unsaved]);
+  }, [guarded]);
 
   // The sticky bar's height, so focused items scroll clear of it (WCAG 2.4.11).
   useEffect(() => {
@@ -1483,6 +1646,25 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
             invalid.
           </p>
         )}
+        {offer && (
+          <div className="notice edit-restore" role="group" aria-labelledby="edit-restore-text">
+            <p id="edit-restore-text">
+              {offer.items.length === 1
+                ? 'There is 1 edit to this file kept on this device'
+                : `There are ${offer.items.length} edits to this file kept on this device`}{' '}
+              from {new Date(offer.at).toLocaleString()}.
+              {items.length > 0 && ' Restoring them replaces the changes made since.'}
+            </p>
+            <div className="cluster">
+              <button type="button" className="button" onClick={() => restoreDraft(offer)}>
+                Restore edits
+              </button>
+              <button type="button" className="button button-quiet" onClick={discardDraft}>
+                Discard them
+              </button>
+            </div>
+          </div>
+        )}
       </section>
 
       {pageCount > 0 && (
@@ -2190,6 +2372,32 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
               </p>
             )}
           </RunPanel>
+          <div className="edit-keep">
+            <label className="check">
+              <input
+                type="checkbox"
+                checked={keep}
+                onChange={(e) => changeKeep(e.target.checked)}
+                aria-describedby="edit-keep-help"
+              />
+              <span>Keep my edits on this device until I save</span>
+            </label>
+            <p className="hint" id="edit-keep-help">
+              Stored only in this browser, never the PDF itself: the changes you make, including
+              text you type and images you add. Deleted when you save, after {KEEP_DAYS} days, or
+              when you press Forget.
+            </p>
+            {(keep || anyKept) && (
+              <button
+                type="button"
+                className="button button-quiet"
+                disabled={!anyKept}
+                onClick={forgetKept}
+              >
+                Forget kept edits
+              </button>
+            )}
+          </div>
           {removedAfterSave > 0 && (
             <p className="notice" role="note">
               {removedAfterSave === 1

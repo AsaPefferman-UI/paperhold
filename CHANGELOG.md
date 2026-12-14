@@ -8,6 +8,12 @@ All notable changes to this project are documented here. The format is based on
 
 ### Added
 
+- Edit PDF: **Keep my edits on this device until I save** (off by default). When ticked, the
+  edits you make (the text you type, the images you place, the text you remove or edit) are kept
+  in this browser, never the PDF itself. Open the same file again, after a reload or a closed
+  tab, and Paperhold offers to restore them. They are deleted when you save that file, press
+  "Forget kept edits", turn the option off, or after 7 days.
+
 - Edit PDF: **Edit text** can use a font installed on this computer when the line's own font in
   the file lacks a character you typed (Chrome and Edge on desktop). Press "Use fonts installed
   on this computer"; the browser asks first. The same font as the original is used when it is

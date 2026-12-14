@@ -16,6 +16,16 @@ const rect = (id: number, x = 0.1): Item => ({
 const run = (h: History, ...actions: Parameters<typeof reducer>[1][]) => actions.reduce(reducer, h);
 
 describe('edit history', () => {
+  it('loads restored items with nothing to undo', () => {
+    const h = run(
+      EMPTY_HISTORY,
+      { type: 'add', items: [rect(1)] },
+      { type: 'load', items: [rect(2)] },
+    );
+    expect(h.present.map((i) => i.id)).toEqual([2]);
+    expect(run(h, { type: 'undo' }).present.map((i) => i.id)).toEqual([2]);
+  });
+
   it('undoes and redoes additions', () => {
     const h = run(
       EMPTY_HISTORY,

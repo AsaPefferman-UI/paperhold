@@ -130,8 +130,11 @@ export default function Privacy() {
       <p>
         Your files, their names, their contents, the number of pages, your signature, your
         passwords. Saved signatures, if you choose to save one, stay in this browser until you press{' '}
-        <em>Forget my signature</em>. If you pick light or dark mode with the button in the header,
-        that choice is kept in this browser too.
+        <em>Forget my signature</em>. If you tick <em>Keep my edits on this device until I save</em>{' '}
+        in Edit PDF, the text you typed and the images you placed (never the PDF itself) stay in
+        this browser until you save that file, press <em>Forget kept edits</em>, turn the option
+        off, or 7 days pass. If you pick light or dark mode with the button in the header, that
+        choice is kept in this browser too.
       </p>
       <p className="doc-contact">
         Found something that contradicts this page? Please report it privately:{' '}

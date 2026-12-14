@@ -311,6 +311,93 @@ test('edit: two quick image picks give two different images', async ({ page }) =
   expect(new Set(sources).size).toBe(2);
 });
 
+/** What "Keep my edits on this device" holds (see drafts.ts): drafts, then images, as "d/i". */
+const kept = (page: Page) =>
+  page.evaluate(
+    () =>
+      new Promise<string>((resolve) => {
+        const req = indexedDB.open('paperhold-edit-drafts', 1);
+        req.onupgradeneeded = () => {
+          req.result.createObjectStore('drafts');
+          req.result.createObjectStore('images');
+        };
+        req.onerror = () => resolve('unavailable');
+        req.onsuccess = () => {
+          const db = req.result;
+          const t = db.transaction(['drafts', 'images']);
+          const d = t.objectStore('drafts').count();
+          const i = t.objectStore('images').count();
+          t.oncomplete = () => {
+            db.close();
+            resolve(`${d.result}/${i.result}`);
+          };
+        };
+      }),
+  );
+
+test('edit: kept edits come back after a reload, and are deleted when saved', async ({
+  page,
+  browserName,
+}) => {
+  await page.goto('/edit');
+  await page.getByLabel(PICK).setInputFiles(fixture('simple.pdf'));
+  await expect(page.getByRole('img', { name: 'Page 1 of 3' })).toBeVisible();
+  await place(page, 'Text');
+  await page.locator('#edit-text').fill(TYPED);
+  await page
+    .locator('input[type=file][accept="image/png,image/jpeg"]')
+    .setInputFiles(fixture('graphic.png'));
+  await expect(items(page)).toHaveCount(2);
+
+  await page.getByLabel('Keep my edits on this device until I save').check();
+  await expect.poll(() => kept(page)).toBe('1/1');
+
+  // Kept, so leaving doesn't ask (an unanswered prompt would stop the reload).
+  await page.reload();
+  await page.getByLabel(PICK).setInputFiles(fixture('simple.pdf'));
+  await expect(page.getByText(/There are 2 edits to this file kept on this device/)).toBeVisible();
+  if (browserName !== 'firefox') {
+    const results = await new AxeBuilder({ page })
+      .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
+      .options({ resultTypes: ['violations'] })
+      .analyze();
+    expect(results.violations).toEqual([]);
+  }
+  await page.getByRole('button', { name: 'Restore edits' }).click();
+  await expect(items(page)).toHaveCount(2);
+  await expect(page.locator('.edit-text')).toHaveText(TYPED);
+  await expect(page.locator('.edit-image img')).toBeVisible();
+
+  await page.getByRole('button', { name: 'Save edited PDF' }).click();
+  await expect(page.getByText(DONE)).toBeVisible();
+  expect(await pageText(await download(page, /Download simple-edited\.pdf/), 1)).toContain(TYPED);
+  await expect.poll(() => kept(page)).toBe('0/0');
+  await expect(page.getByRole('button', { name: 'Forget kept edits' })).toBeDisabled();
+
+  // Turned off: nothing is offered for the file, and the choice is not remembered.
+  await page.getByLabel('Keep my edits on this device until I save').uncheck();
+  await page.reload();
+  await page.getByLabel(PICK).setInputFiles(fixture('simple.pdf'));
+  await expect(page.getByLabel('Keep my edits on this device until I save')).not.toBeChecked();
+  await expect(page.getByRole('button', { name: 'Restore edits' })).toHaveCount(0);
+});
+
+test('edit: nothing is kept unless asked, and Forget deletes what was', async ({ page }) => {
+  await page.goto('/edit');
+  await page.getByLabel(PICK).setInputFiles(fixture('simple.pdf'));
+  await expect(page.getByRole('img', { name: 'Page 1 of 3' })).toBeVisible();
+  await place(page, 'Text');
+  await page.locator('#edit-text').fill(TYPED);
+  await page.waitForTimeout(1000); // longer than the draft's write delay
+  expect(await kept(page)).toBe('0/0');
+
+  await page.getByLabel('Keep my edits on this device until I save').check();
+  await expect.poll(() => kept(page)).toBe('1/0');
+  await page.getByRole('button', { name: 'Forget kept edits' }).click();
+  await expect.poll(() => kept(page)).toBe('0/0');
+  await expect(page.getByRole('button', { name: 'Forget kept edits' })).toBeDisabled();
+});
+
 test('edit: no prompt with nothing to lose', async ({ page }) => {
   const dialogs: string[] = [];
   page.on('dialog', (d) => {

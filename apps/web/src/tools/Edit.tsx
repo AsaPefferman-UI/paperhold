@@ -328,7 +328,10 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
   /** The items last written to the draft, so leaving doesn't warn when they're all kept. */
   const [storedItems, setStoredItems] = useState<Item[] | null>(null);
   const imageBytes = useRef(new WeakMap<Blob, ArrayBuffer>());
-  /** Draft images already in storage (written once each; see saveDraft). */
+  /**
+   * Draft images already in storage (written once each; see saveDraft). Replaced, never cleared,
+   * when drafts are deleted, so a write still finishing adds its keys to the old set only.
+   */
   const storedImages = useRef(new Set<string>());
   const hash = fileKey && fileKey.bytes === bytes ? fileKey.hash : null;
   const lookedFor = found?.hash ?? null;
@@ -367,7 +370,7 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
   useEffect(() => {
     if (!keep || !hash || lookedFor !== hash || offer) return;
     if (state.status === 'done' || items.length === 0) {
-      storedImages.current.clear();
+      storedImages.current = new Set();
       void forgetDraft(hash).then(hasDrafts).then(setAnyKept);
       return;
     }
@@ -435,7 +438,7 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
     );
   };
   const discardDraft = () => {
-    storedImages.current.clear();
+    storedImages.current = new Set();
     if (hash) void forgetDraft(hash);
     setOffer(null);
     void hasDrafts().then(setAnyKept);
@@ -444,14 +447,14 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
     setKeep(on);
     setKeepEdits(on);
     if (!on) {
-      storedImages.current.clear();
+      storedImages.current = new Set();
       void forgetAllDrafts();
       setAnyKept(false);
       setStoredItems(null);
     }
   };
   const forgetKept = () => {
-    storedImages.current.clear();
+    storedImages.current = new Set();
     void forgetAllDrafts();
     setAnyKept(false);
     setStoredItems(null);

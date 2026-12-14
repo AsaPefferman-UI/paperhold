@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+## [1.6.0] - 2026-12-14
+
 ### Added
 
 - Edit PDF: **Keep my edits on this device until I save** (off by default). When ticked, the
@@ -341,7 +343,8 @@ First public release.
 - Landing hero screenshot regenerated with the new header, now `merge-tool.webp` (67 KB; the
   grain made the PNG 323 KB).
 
-[Unreleased]: https://github.com/AsaPefferman-UI/paperhold/compare/v1.5.0...HEAD
+[Unreleased]: https://github.com/AsaPefferman-UI/paperhold/compare/v1.6.0...HEAD
+[1.6.0]: https://github.com/AsaPefferman-UI/paperhold/compare/v1.5.0...v1.6.0
 [1.5.0]: https://github.com/AsaPefferman-UI/paperhold/compare/v1.4.0...v1.5.0
 [1.4.0]: https://github.com/AsaPefferman-UI/paperhold/compare/v1.3.1...v1.4.0
 [1.3.1]: https://github.com/AsaPefferman-UI/paperhold/compare/v1.3.0...v1.3.1

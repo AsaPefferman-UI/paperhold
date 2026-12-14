@@ -1,7 +1,7 @@
 # 0010: Edit text (in the original font, an installed font, or a standard font)
 
 - Status: accepted (2026-12-11), plan of record. Route 1 shipped in 1.7 (Paperhold 1.5.0); route 2
-  built for 1.8 (see "Release 1.8 as built").
+  shipped in 1.8 (Paperhold 1.6.0; see "Release 1.8 as built").
 - Date: 2026-12-10, accepted 2026-12-11
 - Builds on: ADR 0008 (Edit PDF: removal, verification), ADR 0009 (Redact area). Findings and
   options: `docs/plans/edit-in-place-feasibility.md`. Lifts the non-goal "editing text in its

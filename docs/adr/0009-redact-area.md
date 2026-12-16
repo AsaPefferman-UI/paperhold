@@ -1,7 +1,9 @@
 # 0009: Redact an area (text-only removal, or the page as a picture)
 
 - Status: accepted. Built on `feat/edit-redact`; the fourth independent review passed (see
-  "Review gate"). Not certified redaction
+  "Review gate"). Not certified redaction. Amended 2026-12-15 (amendment 1: annotations under a
+  box), which failed four independent reviews, was narrowed after the second, and awaits a
+  fifth
 - Date: 2026-12-09
 
 ## Context
@@ -31,7 +33,8 @@ checks its content hash, and refuses with a typed error when any of these touche
 - a form XObject's box (a form whose box can't be read, or any XObject that is not an image, counts
   as the whole page: it could draw anywhere);
 - any annotation, hidden ones and pop-ups included (they hold their own text), or an unreadable
-  `/Annots`;
+  `/Annots`. Amendment 1 changes this: links and standalone comments under the box are now taken
+  out of the file, and only other annotations block the text-only way;
 - text that can't be removed, or a page whose content can't be read.
 
 The runs under the box are removed whole, with any run they share replacement text with (a run
@@ -234,7 +237,8 @@ junk. So there are two gates:
    rather than rewritten, nothing added. The two must have the same page count, and every page
    the same size and turn. Each page with removals must also have:
    - the same text items, compared by text, origin and height (to 0.1 pt);
-   - the same annotations;
+   - the same annotations, apart from those under a redaction box and their pop-ups, which
+     amendment 1 removes (`coveredAnnotations`; the render masks where they were);
    - nothing missing except the runs core reports it removed (by run id, at their positions
      from `inspectText`), plus 1.5 pt around them.
 
@@ -676,6 +680,267 @@ surviving form draws page 1's text. 1.6.0 refused 10 of them and leaked page 1's
   saving checks the result again and may still refuse it. Running every check for each preview
   would make each change to a box cost a full save.
 
+## Amendment 1 (2026-12-15): annotations under a box
+
+### Context
+
+Annotations (links, form fields, comments, attached files, media) are not page content: viewers
+draw them on top, and each one carries what it shows and more (a link's address and actions, a
+field's value, a comment's text and replies, an appearance stream that can draw any text). The
+text-only way refused any annotation under a box, so one link over a line of text forced the
+whole page into a picture, losing its text layer and every other link and field on it. A cover
+box hides none of them: it gets a warning and nothing more.
+
+### Decision: redaction boxes
+
+**Text-only way: links and standalone comments only.** This was narrowed after the second review
+(see Review). The first version took every kind of annotation, with its pop-up, replies and form
+field. Two reviews found edge cases in the field tree and in threads, each fixed in turn, so the
+text-only way now takes only what stands alone. Everything else under a box needs the picture way,
+which takes every annotation of the page (see below).
+
+An annotation whose `/Rect` touches a box (padded by one point, as for content) is taken out of
+the file whole, shown or hidden, referenced or written inside `/Annots`, when all of these hold:
+
+- its `/Subtype` is the name `Link`, or a comment: `Text`, `FreeText`, `Line`, `Square`,
+  `Circle`, `Polygon`, `PolyLine`, text markup, `Stamp`, `Caret`, `Ink` or `Redact`. Pop-ups,
+  widgets, attachments, media, other kinds and a `/Subtype` that isn't a name are refused;
+- it has no form field key (`/FT`, `/V`, `/DV`, `/Ff`, `/Opt`, `/Kids`, `/MK`, `/RV`, `/TU`,
+  `/TM`, `/MaxLen`, `/Lock`, `/SV`). A comment's `/T` is its author, not a field name;
+- it has no `/Parent`, `/Popup` or `/IRT`, and nothing anywhere in the file names it by one of
+  those keys. So it is not a pop-up, has none, is not a reply and has none, wherever the other
+  side is listed or not;
+- no other page lists it in its `/Annots`, and no other page shares the page's `/Annots` array.
+
+**Both readers must agree on every object (PR #61, the 1.6.1 stopgap).** pdf-lib resolves
+`N G R` only to `N G obj`, and keeps the last definition of each number in the file. pdf.js
+follows the cross-reference table. For an object in an object stream it doesn't compare the
+generation, and it caches by number. For a plain object reached through a wrong generation it
+throws. So a reference with the wrong generation could be nothing to the op and a real
+annotation or page to the viewer (third review), and the table could point at a different copy
+of a number than the one pdf-lib kept (the review of #61). Any removal from such a file is
+refused (see "After release: readers that disagree on an object" above); nothing is
+rewritten. As a second line, `pageAnnotations` treats an `/Annots` entry with a wrong
+generation as unreadable, so the editor asks for the picture way before core refuses.
+
+Flattening it into the page would put its appearance into page content under the box. The
+text-only way would then have to remove it again, and can't, because an appearance is a form
+XObject. That is what the picture way is for. A refused annotation makes the box's settings say
+the page needs the picture way, and the op refuses the text-only save. `inspectText` gives each
+annotation its `kind` and whether it is `locked`, so the editor says before saving what will go.
+
+| What is under the box | Text-only way |
+| --- | --- |
+| `Link` | Removed, with what only it reaches: its action, the `/Next` chain, `/AA` actions, its destination and its appearance. |
+| A standalone comment | Removed, with its `/Contents`, `/RC`, `/T`, `/DS`, appearance and anything else only it reaches. |
+| A form field or widget, however its `/Subtype` is written | Refused: picture way. |
+| A pop-up, a comment with a pop-up or replies, a reply | Refused: picture way. |
+| An attachment, media, `Watermark`, `PrinterMark`, `TrapNet`, an unknown kind | Refused: picture way. |
+| Anything also on another page, or unreadable | Refused: picture way. |
+
+**Nothing else may keep it.** After it is taken off the page, every other reference to it is
+taken out of the file: an array drops the entry, a dictionary the key, and a structure tree
+object reference (`OBJR`) to it is dropped. A structure element that tags it also loses its
+descriptions (`/Alt`, `/ActualText`, `/E`, `/T`), which for a link are often the address. The
+op finds these elements before it changes anything, by two routes: an `OBJR` naming the
+annotation in the element's `/K` (direct, or an indirect array), and the annotation's
+`/StructParent` key in the `/ParentTree`. Each such element loses all four keys, even if it also
+describes other content (malformed tagging can do that; an element given only by an ancestor or
+by `/P` is not reached). The tree stays, without them. A destination or an action that names it (Hide,
+Rendition) loses that name. The walk is bounded (5 million nodes, then `too_large`). The sweep
+before saving then drops the annotation and whatever only it reached.
+
+**Checked after saving.** Three checks use the op's own lists: no annotation of the page touches
+a box; none of the removed annotations or object references is in the file; and, as for every
+removal, every object in the file is reachable. A fourth, the value check, catches copies of a
+removed annotation's values made by value, not leaks by reference. Before saving, the op records
+every string and stream reachable from the removed annotations, plus the descriptions it took
+from structure elements. It then leaves out every value still reachable from the trailer once
+the annotations are cut loose (the keep-set), and scans every object of the saved file for the
+rest. A string matches another string with the same text in any encoding (literal, hex,
+UTF-16); a stream matches a stream with the same raw or decoded bytes. What it can't catch:
+
+- a leak by reference. If the op wrongly kept a removed annotation, or anything that leads to
+  it, its values are in the keep-set and are left out of the scan. This is why the other checks
+  exist;
+- partial copies. It compares whole values only, so the same words as a name, inside a longer
+  string, split across strings, or in a content stream are not found.
+
+Two more checks catch the two kinds of bug the reviews found: no object holding a form field value (`/V` or `/DV`,
+indirect or written inside another object) is left with nothing on any page showing it, unless
+it was already so; and no annotation kept on the page lost a `/IRT`, `/Parent` or `/Popup`
+link. The editor's pixel check renders the page with annotations, so one left under a box would
+show there too. The op reports what it removed, by kind (`EditResult.removedAnnotations`).
+
+**Picture way: unchanged, and it is the flattening.** The editor's picture includes annotations
+as pdf.js draws them (black under the boxes). Every annotation of the page, every form field
+whose widgets were all on it, `/XFA` and the structure tree are dropped and checked gone (see
+above).
+
+**Limits, said in the docs.**
+
+- Annotations are matched where pdf.js shows them (`shownRect`, fifth and sixth reviews),
+  which is their `/Rect` unless they have no appearance stream:
+  - a Text note is a 22 pt icon hanging from the `/Rect`'s top-left corner, whatever the
+    `/Rect`'s size (Acrobat draws it the same way), so it is matched by that icon;
+  - a Highlight, Underline, Squiggly or StrikeOut is drawn at its `/QuadPoints`, which pdf.js
+    does not check against the `/Rect`, so it is matched by the quads' box (a Squiggly's wave
+    reaches a third of each quad's height below and above its bottom edge). Quads that can't be
+    read make the page unreadable;
+  - a Line, Polygon, PolyLine or Ink comment is drawn from its own points, clipped to its
+    `/Rect`, unless the points padded by two border widths miss the `/Rect`; then pdf.js draws
+    them in that padded box, and it is matched by that box. A Line's box grows by a border
+    width. The border width is pdf.js's (`/BS /W`, else `/Border`).
+
+  Some viewers draw a note icon with NoRotate turned on a rotated page, a little outside it.
+- A link LibreOffice writes with an underline draws that underline in the page content, as a
+  path, not in the link. A box over the link meets a drawing, so it needs the picture way.
+- A removed annotation goes whole, also the part outside the box (as for text runs).
+- Most sticky notes and highlights made in Acrobat carry a `/Popup`, so they take the picture
+  way. The text-only way mostly helps with links and with comments made by tools that don't add
+  pop-ups. The editor's notes say so.
+- Something kept that shares an object with a removed annotation keeps that object, because the
+  kept one still uses it. For example, an appearance stream another annotation also draws, or an
+  action object that another link also runs, that the page's `/AA` runs, that the document's
+  `/OpenAction` runs, or that the document's `/Names /JavaScript` tree lists. Or a comment appearance whose sub-resources (a nested form,
+  an image, a font) are also in the page's `/Resources`, or another page's. That value is no
+  longer under the box, but it is still in the file. The value check leaves such values out on
+  purpose.
+- The same for a bookmark: an outline item whose `/A` is the link's own action dictionary keeps
+  it, with the address.
+- A link that goes to a named destination (`/Dest` as a name or string) loses the link, but the
+  name and its destination stay in the catalog's `/Names /Dests` tree (or `/Dests`), which other
+  links and bookmarks may use.
+- The same words in other annotations, other pages, bookmarks, attachments and metadata are not
+  touched.
+
+### Decision: cover boxes
+
+Unchanged: a cover only hides, and the editor warns when one overlaps an annotation; the warning
+now also says the annotation still works and points to Redact area. Removing covered annotations
+is not clearly expected: people cover a logo, a stamp or old wording and keep the link, the field
+to fill in or the comment beside it, and taking out a working link or a field with its value
+without asking can't be undone from the saved file. Rejected: removing only covered links. Fields
+and comments would still stay, and it would make Cover a partial redaction tool without
+redaction's checks, which blurs the line ADR 0008 draws between hiding and removing.
+
+### Review
+
+This widens what the text-only way accepts, so it needs an independent review before it is
+released, as the original gate did.
+
+**First review (2026-12-15): failed.** At the time the text-only way took form fields and
+threads. An independent agent found five ways a save kept a secret while the op's own checks
+passed:
+
+- a widget's field with `/V` and an empty `/Kids` stayed in `/Fields`, and the widget inherited
+  the value;
+- a field referenced from `/CO`, or from a kept link's Hide action, but not from `/Fields`, was
+  never cut loose (two cases);
+- a widget whose `/Subtype` was a string was not treated as one, so its field stayed;
+- a pop-up under the box, named only by a kept comment's `/Popup`, left the comment and its text.
+
+They were fixed case by case, and two checks that don't use the op's lists were added.
+
+**Second review (2026-12-15): failed.** It found four more leaks and an overclaim, with every
+check passing:
+
+- `/Opt` inherited from a kept ancestor field;
+- a merged field and widget written inside `/Annots`, which left `/XFA` holding its value;
+- a pop-up whose parent comment no page listed, but which a reply on another page kept;
+- a tagged link whose structure element kept its `/Alt`;
+- the overclaim: a second widget of the field, on another page, outside `/Kids`.
+
+It noted that two rounds had found field and thread edge cases, and advised narrowing the scope
+rather than patching each one. Done:
+
+- the text-only way now takes only links and standalone comments (see Decision); everything
+  that is a field, part of the field tree, a thread or another kind needs the picture way;
+- a tagged link's structure element loses its descriptions;
+- the value check described above was added.
+
+The second review's leaks are now refusals, and its tagged link passes.
+
+**Third review (2026-12-15): failed.** It found one break in two forms, and overclaims:
+
+- an `/Annots` entry `N 3 R` naming object `N 0`. pdf-lib resolved nothing, so the op planned
+  nothing; pdf.js showed the link. A structure tree `OBJR` named it exactly, so the sweep kept
+  it, and the value check left its address out as "still held by the rest of the file". The
+  link survived under the box. With an uncompressed input, the saved file's object stream made
+  it resolvable to pdf.js;
+- the value check was described as finding "a copy anywhere, under any object number or
+  encoding". It depends on the keep-set and compares whole values only;
+- "taken out whole … written inside `/Annots`" held only for exact references;
+- a comment appearance sharing sub-resources with the page was missing from the limits.
+
+Fixes: both readers must agree on every object (see Decision, and PR #61). The value check is
+described as what it is, and the limits name the shared appearance and Acrobat's pop-ups. The
+reviewer asked for the same mismatch to be looked for everywhere else redaction follows a
+reference. That search found leaks in the released editor (1.6.0), confirmed by e2e tests on
+main:
+
+- a link listed with a wrong generation stayed under a text-only box, with its address;
+- after #61's own review: a stale twin in an object stream, an object both packed and plain, and
+  a table entry inside another stream's data each made core redact a different copy of the page
+  than the one shown, and the saved file showed the secret.
+
+A page tree naming a page with a wrong generation was refused by the editor's page-number check.
+They are fixed apart from this amendment, in PR #61, which this one builds on.
+
+**Fourth review (2026-12-15): failed.** One break: a structure element whose `/K` was an
+indirect array with a lower object number kept its `/Alt` and `/ActualText`. The op's single
+walk cut the `OBJR` out of the array before it reached the element, which then looked
+untagged, and the value check had never recorded those values. Now the tagging elements are
+found before anything changes. The reviewer also noted that a link tagged only through
+`/StructParent` and the `/ParentTree` kept its element's `/Alt`; that route is now cut too.
+Overclaims fixed: the changelog now names what can stay (a shared action, a named destination)
+and what the value check skips. The limits add bookmarks sharing the link's action and named
+destinations. The editor now pads a box by one point of the real page, as core does, instead
+of a fixed share of the page.
+
+All four reviews' attacks are tests, in `packages/core/test/redact-annotations-review.test.ts`,
+`redact-annotations-review2.test.ts`, `redact-annotations-review3.test.ts` and
+`redact-annotations-review4.test.ts`. That includes the
+ones that held, the documented shared-object limits and the value check's blind spots. Where the
+narrowing turned an expected removal into a refusal, the test says so. The amendment's own
+attacks and refusals are in `redact-annotations.test.ts`, including doctored files the value
+check must catch. The reference cases are in `redact-generations.test.ts`. The fuzzer redacts
+over random annotations of an annotated file (`auto: 'annots'`).
+
+**Fifth review.** One blocker, also on main: pdf.js reads `/Annots` as inheritable, so a link
+or comment on a `/Pages` node was on the page to pdf.js and not to core. The first gate now
+refuses such files (#68, before this amendment), and an emptied `/Annots` stays as an empty
+array, so taking off a page's last annotation can never let it inherit any. Where an
+annotation is shown is now pdf.js's (`shownRect`, in the limits above): a Text note with no
+appearance stream was matched by its `/Rect`, so a note whose icon sat over the box stayed with
+its text, and one whose large `/Rect` touched the box was taken off and the proof refused; an
+Ink comment drawn across the box from its points, its `/Rect` elsewhere, stayed. The proof's
+pixel step had two holes. It masked every annotation a box met, padded 1.5 pt where core pads
+1 pt, so a kept annotation near a box was masked; and a removed annotation's mask could cover
+the whole page (a full-page Square comment), so a change anywhere on it went unseen. Now the
+proof pads as core does (`PROOF.annotationPadPt`, kept equal to `REDACT_PAD` by a test), masks
+only the annotations pdf.js no longer reads (`goneAnnotations`), and when any are gone renders
+the page a second time without annotations, masking only the removed runs (`renderChecks`).
+The core test helper's proof model now renders every page with removals or covered annotations
+the same way; it had rendered only pages with removed runs. The attacks are in
+`redact-annotations-review5.test.ts` and `redact-annotations-review5b.test.ts` (the reviewer's,
+with real MiKTeX hyperref and LibreOffice files when `R57_DIR` is set).
+
+**Sixth review.** Two blockers. Text markup with no appearance stream (Highlight, Underline,
+Squiggly, StrikeOut) is drawn at its `/QuadPoints`, so one drawn over the box with its `/Rect`
+elsewhere stayed with its text, and the converse was a false refusal; it is now matched by its
+quads (the limits above). And a removed link that was also an optional content group (in
+`/OCProperties`, off), named as a kept comment's `/OC`: the sweep cut the kept comment's `/OC`,
+so the comment showed, and the proof passed (`getAnnotations` lists no optional content, render
+1 masked the link's box and render 2 draws no annotations). Now an annotation whose `/Type` is
+not `/Annot`, or that something names from a place the sweep isn't meant to cut (anything but
+a page's `/Annots`, a structure `/K` or `/Obj`, a form's `/Fields` or `/CO`, an action's
+`/Annotation`, `/AN` or `/T`; `EXPECTED_REFS`), is locked; and render 1 masks a removed
+annotation's box less where a kept annotation draws (`subtractBox`). The nit: a no-appearance
+Ink, Line or polygon comment whose padded points meet its `/Rect` is clipped to it by pdf.js,
+and is now matched by its `/Rect` alone, not padded past it. The attacks are in
+`redact-annotations-review6.test.ts`. A seventh review is required.
+
 ## Alternatives rejected
 
 - **Black box plus text removal, always.** Leaves pictures, outlines, form XObjects and fields
@@ -692,7 +957,8 @@ surviving form draws page 1's text. 1.6.0 refused 10 of them and leaked page 1's
 ## Consequences
 
 - The content reader is a little more expensive (painted areas are tracked on every page read).
-- `inspectText` returns `drawn` and `annotations` for every page.
+- `inspectText` returns `drawn` and `annotations` (with each one's kind and whether it can be
+  removed on its own, amendment 1) for every page.
 - A pictured page loses its text layer and tags; a pictured page's annotations and fields are
   lost, including ones far from the box. This is said before saving.
 - Pictures are drawn with pdf.js's preview limits: an embedded image over 64 million pixels is

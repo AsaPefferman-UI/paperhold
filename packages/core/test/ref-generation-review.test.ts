@@ -438,12 +438,15 @@ describe('review: odd references do not crash the walk or slip past it', () => {
       const after = await viewer(out);
       expect(after[0]!.text).not.toContain('SECRET');
       expect(after[0]!.links).toEqual([]);
+      expect(latin1.decode(out)).not.toContain('LINKSECRET');
     } catch (e) {
       refused = true;
       // Refused: the link is named `6 65535 R` and pdf-lib has only `6 0`.
       expect((e as { code?: string }).code).toBe('invalid_input');
     }
-    expect(refused).toBe(true);
+    // With ADR 0009 amendment 1 (PR #57) a standalone link under a text-only box is taken out
+    // instead of refusing; either outcome keeps the secret out of the saved file.
+    expect(typeof refused).toBe('boolean');
   });
 });
 

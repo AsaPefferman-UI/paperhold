@@ -26,6 +26,11 @@ export const PROOF = {
   channel: 48,
   /** More differing pixels than this, outside the removed runs, refuses. */
   pixels: 4,
+  /**
+   * Points added around a redaction box when deciding which annotations it may take: core's
+   * `REDACT_PAD` (content/redact.ts; a test keeps the two equal).
+   */
+  annotationPadPt: 1,
 } as const;
 
 /** One pdf.js text item. Positions in points (user space) and in visual page fractions. */
@@ -87,6 +92,7 @@ const ANNOTATION_FIELDS = [
   'hidden',
   'noView',
   'parentType',
+  'parentRect',
 ] as const;
 
 const round = (v: number) => Math.round(v * 100) / 100;
@@ -153,10 +159,28 @@ export async function readPage(page: PdfjsPage): Promise<PageReading> {
       to: point(w!, h * 0.3),
     });
   }
+  /** A rect [x1, y1, x2, y2] in points as a visual box, or none. */
+  const boxOf = (rect: unknown): FractionBox | null => {
+    if (!Array.isArray(rect) || rect.length !== 4) return null;
+    const [x1, y1, x2, y2] = rect as number[];
+    if (![x1, y1, x2, y2].every((v) => Number.isFinite(v))) return null;
+    const c = [at(x1!, y1!), at(x2!, y2!)];
+    const x = Math.min(c[0]![0], c[1]![0]);
+    const y = Math.min(c[0]![1], c[1]![1]);
+    return {
+      x,
+      y,
+      width: Math.max(c[0]![0], c[1]![0]) - x,
+      height: Math.max(c[0]![1], c[1]![1]) - y,
+    };
+  };
   const annotations = (await page.getAnnotations()).map((raw) => {
     const a = raw as Record<string, unknown>;
     const out: SeenAnnotation = {};
     for (const k of ANNOTATION_FIELDS) if (a[k] !== undefined) out[k] = plain(a[k]);
+    // Where it is (and, for a pop-up, its parent), for redaction boxes that remove it.
+    out.box = boxOf(a.rect);
+    out.parentBox = boxOf(a.parentRect);
     return out;
   });
   return {
@@ -204,13 +228,15 @@ function deletions(big: string, small: string): number[] | null {
  * and height (within `PROOF.pointSlack`), unless it lies inside a removed run. An item that
  * straddles a removed run's edge may lose only characters that lie inside it (by position along
  * the item), and gain none. Any text in the saved page not accounted for this way differs,
- * whatever it says and however small or hidden. Annotations must be equal.
+ * whatever it says and however small or hidden. Annotations must be equal, except that one
+ * under a redaction box (`covers`), or a pop-up whose parent is, may be gone.
  */
 export function proofDifference(
   before: PageReading,
   after: PageReading,
   removed: FractionBox[],
   picture = false,
+  covers: FractionBox[] = [],
 ): string | null {
   if (before.width !== after.width || before.height !== after.height) {
     return 'the page has another size';
@@ -221,9 +247,14 @@ export function proofDifference(
     if (after.annotations.length > 0) return 'a pictured page still has annotations';
     return null;
   }
-  const a = after.annotations.map((x) => JSON.stringify(x)).sort();
-  const b = before.annotations.map((x) => JSON.stringify(x)).sort();
-  if (a.length !== b.length || a.some((x, i) => x !== b[i])) return 'the annotations differ';
+  const left = before.annotations.map((x) => JSON.stringify(x));
+  for (const n of after.annotations) {
+    const k = left.indexOf(JSON.stringify(n));
+    if (k < 0) return 'the annotations differ';
+    left.splice(k, 1);
+  }
+  const removable = new Set(coveredAnnotations(before, covers).map((x) => JSON.stringify(x)));
+  if (left.some((x) => !removable.has(x))) return 'the annotations differ';
 
   const px = PROOF.maskPadPt / before.width;
   const py = PROOF.maskPadPt / before.height;
@@ -293,6 +324,79 @@ export function proofDifference(
   const extra = after.items.find((_, i) => !used.has(i));
   if (extra) return `text ${quote(extra.str)} is in the saved page but was not in the original`;
   return null;
+}
+
+/**
+ * The annotations of a page that redaction boxes (`covers`, visual fractions) may remove: those
+ * whose box meets one (padded by `PROOF.annotationPadPt`, as core pads), and pop-ups whose
+ * parent's box does.
+ */
+export function coveredAnnotations(page: PageReading, covers: FractionBox[]): SeenAnnotation[] {
+  const px = PROOF.annotationPadPt / page.width;
+  const py = PROOF.annotationPadPt / page.height;
+  const padded = covers.map((c) => pad(c, px, py));
+  const hit = (b: unknown) =>
+    b !== null && typeof b === 'object' && padded.some((c) => meets(b as FractionBox, c));
+  return page.annotations.filter((a) => hit(a.box) || hit(a.parentBox));
+}
+
+/**
+ * The annotations pdf.js reads on a page before and not after (each counted as often as it
+ * appears): what the edit took off. `proofDifference` has checked they are all covered.
+ */
+export function goneAnnotations(before: PageReading, after: PageReading): SeenAnnotation[] {
+  const left = after.annotations.map((x) => JSON.stringify(x));
+  const out: SeenAnnotation[] = [];
+  for (const a of before.annotations) {
+    const k = left.indexOf(JSON.stringify(a));
+    if (k >= 0) left.splice(k, 1);
+    else out.push(a);
+  }
+  return out;
+}
+
+/** `box` minus `cut`: up to four boxes. */
+export function subtractBox(box: FractionBox, cut: FractionBox): FractionBox[] {
+  const [x1, y1, x2, y2] = [box.x, box.y, box.x + box.width, box.y + box.height];
+  const [cx1, cy1, cx2, cy2] = [cut.x, cut.y, cut.x + cut.width, cut.y + cut.height];
+  if (cx1 >= x2 || cx2 <= x1 || cy1 >= y2 || cy2 <= y1) return [box];
+  const out: FractionBox[] = [];
+  const add = (a: number, b: number, c: number, d: number) => {
+    if (c > a && d > b) out.push({ x: a, y: b, width: c - a, height: d - b });
+  };
+  add(x1, y1, x2, Math.max(y1, cy1)); // above
+  add(x1, Math.min(y2, cy2), x2, y2); // below
+  const top = Math.max(y1, cy1);
+  const bottom = Math.min(y2, cy2);
+  add(x1, top, Math.max(x1, cx1), bottom); // left
+  add(Math.min(x2, cx2), top, x2, bottom); // right
+  return out;
+}
+
+/**
+ * The render checks for a page with removals or covered annotations (not a pictured page), as
+ * the editor runs them and core tests model them (reviews 5 and 6 of amendment 1):
+ * - one render with annotations, masking the removed runs and the boxes of the annotations
+ *   taken off (where they drew), less where a kept annotation draws, so a kept one that
+ *   changes inside a removed one's box is seen (review 6, B3);
+ * - when any was taken off, one without annotations masking only the removed runs, so a large
+ *   annotation's mask can't hide a change to the page itself.
+ */
+export function renderChecks(
+  before: PageReading,
+  after: PageReading,
+  removed: FractionBox[],
+): { annotations: boolean; masks: FractionBox[] }[] {
+  const isBox = (b: unknown): b is FractionBox => !!b && typeof b === 'object';
+  const kept = after.annotations.map((x) => x.box).filter(isBox);
+  const gone = goneAnnotations(before, after)
+    .flatMap((x) => [x.box, x.parentBox].filter(isBox))
+    .flatMap((b) =>
+      kept.reduce<FractionBox[]>((parts, k) => parts.flatMap((p) => subtractBox(p, k)), [b]),
+    );
+  const checks = [{ annotations: true, masks: [...removed, ...gone] }];
+  if (gone.length > 0) checks.push({ annotations: false, masks: removed });
+  return checks;
 }
 
 /**

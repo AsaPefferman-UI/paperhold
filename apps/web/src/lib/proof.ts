@@ -16,6 +16,7 @@ import {
   PdfToolsError,
   READ_TWO_WAYS,
   drawingDifference,
+  renderChecks,
   inOrder,
   pixelDifference,
   readDrawing,
@@ -32,6 +33,8 @@ export interface ProofPlan {
   removed: Map<number, FractionBox[]>;
   /** Pages saved as pictures (0-based). */
   pictures: Set<number>;
+  /** Per page: text-only redaction boxes, which remove the annotations they cover. */
+  covers: Map<number, FractionBox[]>;
 }
 
 /**
@@ -72,7 +75,7 @@ export async function proveRemoval(
   };
   try {
     if (a.doc.numPages !== b.doc.numPages) refuse('the page count differs');
-    const edited = new Set([...plan.removed.keys(), ...plan.pictures]);
+    const edited = new Set([...plan.removed.keys(), ...plan.pictures, ...plan.covers.keys()]);
     const all = Array.from({ length: a.doc.numPages }, (_, i) => i);
     const pages = (options.allPages ?? PROOF_ALL_PAGES) ? all : [...edited].sort((x, y) => x - y);
     if (pages.length < all.length) {
@@ -128,19 +131,27 @@ export async function proveRemoval(
         turn[1]!.done();
       }
     };
+    const masks = new Map<number, ReturnType<typeof renderChecks>>();
     for await (const [i, { before, after, drawn }] of readAhead(pages, read, READ_AHEAD)) {
-      const why = proofDifference(before, after, plan.removed.get(i) ?? [], plan.pictures.has(i));
+      const covers = plan.covers.get(i) ?? [];
+      const removed = plan.removed.get(i) ?? [];
+      const why = proofDifference(before, after, removed, plan.pictures.has(i), covers);
       if (why) refuse(`page ${i + 1}: ${why}`);
       const other = drawn && drawingDifference(drawn[0], drawn[1]);
       if (other) refuse(`page ${i + 1}: ${other}`);
-      options.onProgress?.(++done / (pages.length + plan.removed.size));
+      // Rendered below (`renderChecks`): with annotations, masking what was taken off; and
+      // without them, so a large removed annotation's mask hides nothing of the page.
+      if (edited.has(i) && !plan.pictures.has(i))
+        masks.set(i, renderChecks(before, after, removed));
+      options.onProgress?.(++done / (pages.length + edited.size));
     }
-    for (const [i, boxes] of plan.removed) {
-      if (plan.pictures.has(i)) continue;
-      stop();
-      const changed = await renderedDifference(a.doc, b.doc, i, boxes);
-      if (changed > PROOF.pixels) refuse(`page ${i + 1}: ${changed} pixels differ`);
-      options.onProgress?.(++done / (pages.length + plan.removed.size));
+    for (const [i, checks] of masks) {
+      for (const check of checks) {
+        stop();
+        const changed = await renderedDifference(a.doc, b.doc, i, check.masks, check.annotations);
+        if (changed > PROOF.pixels) refuse(`page ${i + 1}: ${changed} pixels differ`);
+      }
+      options.onProgress?.(++done / (pages.length + edited.size));
     }
   } finally {
     await a.destroy();
@@ -156,6 +167,7 @@ async function renderedDifference(
   b: PDFDocumentProxy,
   index: number,
   boxes: FractionBox[],
+  annotations = true,
 ): Promise<number> {
   const first = await a.getPage(index + 1);
   const base = first.getViewport({ scale: 1 });
@@ -179,7 +191,7 @@ async function renderedDifference(
         canvas,
         viewport,
         background: '#ffffff',
-        annotationMode: AnnotationMode.ENABLE,
+        annotationMode: annotations ? AnnotationMode.ENABLE : AnnotationMode.DISABLE,
       }).promise;
       return {
         data: g.getImageData(0, 0, canvas.width, canvas.height).data,

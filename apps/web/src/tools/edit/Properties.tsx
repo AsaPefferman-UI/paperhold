@@ -262,7 +262,8 @@ export function Properties({
             )}
             {covering && (
               <p className="hint hint-error field-wide" role="status">
-                This cover overlaps a form field, comment or link. It will still show on top.
+                This cover overlaps a form field, comment or link. It will still show on top, and
+                still work. To take it out of the file, use Redact area instead.
               </p>
             )}
             {geometry}

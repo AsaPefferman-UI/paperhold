@@ -37,13 +37,19 @@ import { harfbuzz, subsetFont } from '../content/harfbuzz.ts';
 import { embedRefusal, faceOffsets, FontTooLarge, readFace } from '../content/sfnt.ts';
 import { readPageText, sha256 } from '../content/page.ts';
 import {
+  type AnnotationKind,
+  type AnnotationRemoval,
+  annotationsUnder,
   type Blocker,
   type PictureRemoval,
   overlaps as rectsOverlap,
+  padRect,
   REDACT_LIMITS,
   REDACT_PAD,
+  removeAnnotations,
   replaceWithPicture,
   underBox,
+  verifyAnnotationsGone,
   verifyPicture,
 } from '../content/redact.ts';
 import {
@@ -192,6 +198,11 @@ export interface EditResult {
   removed: { page: number; runs: number }[];
   /** Lines edited in their own font, per page that had any. */
   rewritten: { page: number; runs: number }[];
+  /**
+   * Annotations taken off with text-only redaction boxes, per page that had any, by kind
+   * (pop-ups are counted with the comment they belong to).
+   */
+  removedAnnotations: { page: number; kinds: Partial<Record<AnnotationKind, number>> }[];
   /** Pages turned into pictures (0-based). */
   pictures: number[];
   /**
@@ -428,7 +439,8 @@ const BLOCKER_TEXT: Record<Blocker, string> = {
   drawing: 'a picture or drawing',
   graphics: 'embedded graphics',
   'locked-text': 'text that can’t be removed',
-  annotation: 'a form field, comment or link',
+  annotation:
+    'a form field, a pop-up note or reply, or another kind of annotation (such as an attachment)',
   unreadable: 'content that can’t be read',
 };
 
@@ -794,6 +806,28 @@ export async function edit(args: EditArgs, ctx: OpContext): Promise<OpOutput> {
     // the page is left under a box. verifyRemovals then proves, from the saved file, that the
     // page's original text is exactly what was kept here.
     for (const r of redacts) verifyRedacted(pages[r.page]!, r.rect);
+    // Annotations under text-only boxes go, with their threads and form fields (amendment 1).
+    const annotRemovals: AnnotationRemoval[] = [];
+    const removedAnnotations: EditResult['removedAnnotations'] = [];
+    for (const pageIndex of new Set(redacts.map((r) => r.page))) {
+      const page = pages[pageIndex]!;
+      const areas = redacts
+        .filter((r) => r.page === pageIndex)
+        .map((r) => padRect(r.rect, REDACT_PAD));
+      const plan = annotationsUnder(doc, page, areas);
+      if (plan.locked) {
+        throw bad(
+          `Something under a redaction box on page ${pageIndex + 1} can’t be removed (${BLOCKER_TEXT.annotation}). Turn the page into a picture to redact it.`,
+        );
+      }
+      if (plan.annots.length === 0) continue;
+      annotRemovals.push(removeAnnotations(doc, page, pageIndex, plan, areas));
+      const kinds: Partial<Record<AnnotationKind, number>> = {};
+      for (const a of plan.annots) {
+        if (a.subtype !== 'Popup') kinds[a.kind] = (kinds[a.kind] ?? 0) + 1;
+      }
+      removedAnnotations.push({ page: pageIndex, kinds });
+    }
 
     for (const [i, item] of (edits as EditItem[]).entries()) {
       if (typeof item !== 'object' || item === null) throw bad('A change is not valid.');
@@ -1083,6 +1117,7 @@ export async function edit(args: EditArgs, ctx: OpContext): Promise<OpOutput> {
       await verifyRemovals(out, checked);
       const outPages = out.getPages();
       for (const [i, r] of pictured) verifyPicture(out, outPages[i]!, r);
+      for (const r of annotRemovals) verifyAnnotationsGone(out, r);
     } else {
       bytes = await savePdf(doc);
     }
@@ -1097,6 +1132,7 @@ export async function edit(args: EditArgs, ctx: OpContext): Promise<OpOutput> {
       coveredAnnotations,
       removed,
       rewritten,
+      removedAnnotations,
       pictures: [...pictured.keys()],
       proof:
         removals.size > 0 || pictured.size > 0 || redacts.length > 0

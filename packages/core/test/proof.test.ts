@@ -227,3 +227,55 @@ describe('pixelDifference', () => {
     expect(pixelDifference(a, b, W, H, [])).toBe(0);
   });
 });
+
+describe('annotations a redaction box removes (amendment 1)', () => {
+  const link = (rect: number[], url: string) => (doc: PDFDocument) =>
+    doc.context.register(
+      doc.context.obj({
+        Type: 'Annot',
+        Subtype: 'Link',
+        Rect: rect,
+        A: { S: 'URI', URI: url },
+      } as never),
+    );
+  const UNDER = [80, 700, 180, 714];
+
+  it('a link under the box is removed by redaction, and the proof allows exactly that', async () => {
+    const bytes = await pdf([`${SECRET}\n${KEEP}`], link(UNDER, 'https://example.invalid/s'));
+    const pages = await inspect(bytes);
+    const out = await runOp(
+      'edit',
+      {
+        file: { name: 'in.pdf', bytes: buf(bytes) },
+        images: [],
+        edits: [{ kind: 'redact', page: 0, hash: pages[0]!.hash, ...BOX }],
+        unpainted: true,
+      },
+      noopCtx,
+    );
+    const saved = out.files[0]!.bytes;
+    const proof = (out.data as EditResult).proof!;
+    const removed = new Map(
+      proof.removedRuns.map(({ page, ids }) => [
+        page,
+        ids.map((id) => pages[page]!.runs.find((r) => r.id === id)!.box),
+      ]),
+    );
+    const covers = new Map([[0, [BOX]]]);
+    expect(await proofOf(bytes, saved, removed, new Set(), new Set(), covers)).toBe(null);
+    // Without the box as a cover, the missing link is a difference.
+    expect(await proofOf(bytes, saved, removed)).toMatch(/annotations/);
+  });
+
+  it('a link away from the box may not go, nor change', async () => {
+    const before = await pdf([KEEP], link([300, 300, 400, 320], 'https://example.invalid/a'));
+    const covers = new Map([[0, [BOX]]]);
+    expect(
+      await proofOf(before, await pdf([KEEP]), new Map(), new Set(), new Set(), covers),
+    ).toMatch(/annotations/);
+    const moved = await pdf([KEEP], link(UNDER, 'https://example.invalid/a'));
+    expect(await proofOf(before, moved, new Map(), new Set(), new Set(), covers)).toMatch(
+      /annotations/,
+    );
+  });
+});

@@ -165,6 +165,7 @@ export async function proofOf(
   removed: Map<number, import('../src/ops/inspect-text.ts').FractionBox[]> = new Map(),
   pictures: Set<number> = new Set(),
   edited: Set<number> = new Set(),
+  covers: Map<number, import('../src/ops/inspect-text.ts').FractionBox[]> = new Map(),
 ): Promise<string | null> {
   const { proofDifference } = await import('../src/proof.ts');
   const [a, b] = await Promise.all([proofReadings(original), proofReadings(saved)]);
@@ -175,10 +176,19 @@ export async function proofOf(
   }
   void edited;
   for (let i = 0; i < a.length; i++) {
-    const why = proofDifference(a[i]!, b[i]!, removed.get(i) ?? [], pictures.has(i));
+    const why = proofDifference(
+      a[i]!,
+      b[i]!,
+      removed.get(i) ?? [],
+      pictures.has(i),
+      covers.get(i) ?? [],
+    );
     if (why) return `page ${i + 1}: ${why}`;
   }
-  const unedited = a.map((_, i) => i).filter((i) => !removed.has(i) && !pictures.has(i));
+  // As the editor: pages with removals, pictures or covered annotations are rendered instead.
+  const unedited = a
+    .map((_, i) => i)
+    .filter((i) => !removed.has(i) && !pictures.has(i) && !covers.has(i));
   if (unedited.length > 0) {
     // Every page, in order, in both files, as the editor's proof reads them (review 9).
     const all = a.map((_, i) => i);
@@ -189,11 +199,14 @@ export async function proofOf(
       if (why) return `page ${i + 1}: ${why}`;
     }
   }
-  const { PROOF } = await import('../src/proof.ts');
-  for (const [i, boxes] of removed) {
+  // Every page with removals or covered annotations is rendered, as the editor renders it.
+  const { PROOF, renderChecks } = await import('../src/proof.ts');
+  for (const i of new Set([...removed.keys(), ...covers.keys()])) {
     if (pictures.has(i)) continue;
-    const changed = await renderedDifference(original, saved, i, boxes);
-    if (changed > PROOF.pixels) return `page ${i + 1}: ${changed} pixels differ`;
+    for (const check of renderChecks(a[i]!, b[i]!, removed.get(i) ?? [])) {
+      const changed = await renderedDifference(original, saved, i, check.masks, check.annotations);
+      if (changed > PROOF.pixels) return `page ${i + 1}: ${changed} pixels differ`;
+    }
   }
   return null;
 }
@@ -208,8 +221,10 @@ export async function renderedDifference(
   b: Uint8Array,
   index: number,
   boxes: import('../src/ops/inspect-text.ts').FractionBox[],
+  annotations = true,
 ): Promise<number> {
   const { PROOF, pixelDifference } = await import('../src/proof.ts');
+  const { AnnotationMode } = await import('pdfjs-dist/legacy/build/pdf.mjs');
   const { createCanvas } = await import('@napi-rs/canvas');
   const MAX_CANVAS_PIXELS = 16_000_000; // web lib/thumbnails.ts
   const MAX_CANVAS_SIDE = 16_000;
@@ -243,6 +258,7 @@ export async function renderedDifference(
         canvasContext: g as unknown as CanvasRenderingContext2D,
         viewport,
         background: '#ffffff',
+        annotationMode: annotations ? AnnotationMode.ENABLE : AnnotationMode.DISABLE,
       }).promise;
       return {
         data: g.getImageData(0, 0, canvas.width, canvas.height).data,

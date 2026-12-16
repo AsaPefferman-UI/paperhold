@@ -19,16 +19,20 @@ export type { EditArgs, EditItem, EditResult, FontFamily, HexColor } from './ops
 export type {
   FractionBox,
   InspectTextResult,
+  PageAnnotationBox,
   PageTextInfo,
   TextRun,
   TextRunReason,
 } from './ops/inspect-text.ts';
 export type { FontRefusal, PreparedFontInfo } from './ops/prepare-font.ts';
 export type { HarfBuzzSubset } from './content/harfbuzz.ts';
+export type { AnnotationKind } from './content/redact.ts';
 export * from './ocr.ts';
 export {
   PROOF,
   READ_TWO_WAYS,
+  coveredAnnotations,
+  renderChecks,
   pixelDifference,
   proofDifference,
   readDrawing,

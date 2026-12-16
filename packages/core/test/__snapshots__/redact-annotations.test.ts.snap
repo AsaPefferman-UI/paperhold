@@ -1,0 +1,19 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`the fuzz corpus’s annotated file > each annotation is taken off with a box over it, or refused, never left 1`] = `
+[
+  "link:removed",
+  "link:removed",
+  "field:refused",
+  "field:refused",
+  "field:refused",
+  "field:refused",
+  "comment:refused",
+  "comment:refused",
+  "comment:refused",
+  "comment:removed",
+  "comment:removed",
+  "other:refused",
+  "comment:removed",
+]
+`;

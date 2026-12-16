@@ -10,7 +10,8 @@ export const BLOCKERS: Record<Blocker, string> = {
   drawing: 'a picture or drawing',
   graphics: 'embedded graphics',
   'locked-text': 'text that can’t be removed',
-  annotation: 'a form field, comment or link that can’t be removed on its own',
+  annotation:
+    'a form field, a pop-up note or reply, or another kind of annotation (such as an attachment)',
   unreadable: 'content Paperhold can’t read',
 };
 

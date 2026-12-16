@@ -8,14 +8,14 @@ All notable changes to this project are documented here. The format is based on
 
 ### Changed
 
-- Edit PDF: a **Redact area** box over a link, comment or form field no longer needs its page
-  turned into a picture. Saving takes the annotation out of the file whole, with what it holds
-  (the link's address, the field's value, the comment's text and any pop-up note or replies to
-  it on the page), and reads the saved file back to check it is gone. The box's settings say
-  what will go before you save. A form field that also shows outside the box (a second copy,
-  another radio button of the same group) still needs the page turned into a picture. A
-  **Cover** box still only hides: links and fields under it keep working, and the warning now
-  points to Redact area.
+- Edit PDF: a **Redact area** box over a link or a simple comment no longer needs its page
+  turned into a picture. Saving takes the link or comment out of the file whole, with what it
+  holds (the link's address and the description a tagged file gives it, the comment's text),
+  and reads the saved file back to check none of it is left anywhere in the file. The box's
+  settings say what will go before you save. Form fields, comments with pop-up notes or
+  replies, attachments and other annotations under a box still need the page turned into a
+  picture. A **Cover** box still only hides: links and fields under it keep working, and the
+  warning now points to Redact area.
 
 ## [1.6.0] - 2026-12-14
 

@@ -13,11 +13,9 @@ import { fromUserSpace, visualPage } from '../stamp.ts';
 import { versionsDisagree } from '../content/versions.ts';
 import {
   type AnnotationKind,
-  annotationsUnder,
-  otherPagesAnnots,
-  padRect,
+  annotationContext,
+  lockOf,
   pageAnnotations,
-  REDACT_PAD,
 } from '../content/redact.ts';
 
 export interface InspectTextArgs {
@@ -278,15 +276,15 @@ export async function inspectPage(
   const drawn = text.interpretation.paints.map((p) => clampBox(area(p)));
   const annots = pageAnnotations(page);
   const others =
-    annots === 'unreadable' || annots.length === 0 ? undefined : otherPagesAnnots(page.doc, page);
+    annots === 'unreadable' || annots.length === 0 ? undefined : annotationContext(page.doc, page);
   const annotations: PageAnnotationBox[] =
     annots === 'unreadable'
       ? [{ x: 0, y: 0, width: 1, height: 1, kind: 'other', locked: true }]
       : annots.map((a) => ({
           ...clampBox(area(a.rect)),
           kind: a.kind,
-          locked:
-            annotationsUnder(page.doc, page, [padRect(a.rect, REDACT_PAD)], others).locked !== null,
+          // This annotation alone: a box over it is refused if any annotation it touches is.
+          locked: lockOf(page.doc, a, others!) !== null,
         }));
   return {
     index,

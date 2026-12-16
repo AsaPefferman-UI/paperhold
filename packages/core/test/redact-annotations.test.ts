@@ -1,10 +1,10 @@
-// Redact area and annotations (ADR 0009, amendment 1). A text-only redaction box takes every
-// annotation it touches off the page, whatever it is, with the rest of its thread, and whatever
-// only those annotations held (link targets, field values, appearance streams, pop-up text,
-// attached files) leaves the file. Each attack puts a secret in one of those places, under the
-// box, and checks the saved bytes (qpdf, streams uncompressed) no longer hold it. Where the
-// annotation can't be taken out without leaving its secret, or without changing another page,
-// the op refuses.
+// Redact area and annotations (ADR 0009, amendment 1, narrowed after its second review). A
+// text-only redaction box takes the links and standalone comments it touches off the page, and
+// whatever only they held (addresses, actions, comment text, appearance streams, the
+// descriptions a structure element gives a link) leaves the file. Each attack puts a secret in
+// one of those places, under the box, and checks the saved bytes (qpdf, streams uncompressed) no
+// longer hold it. Anything else under a box (form fields, pop-ups and replies, attachments,
+// media, unknown kinds, anything also on another page) is refused: the picture way takes it.
 import {
   PDFArray,
   PDFDict,
@@ -151,10 +151,10 @@ async function expectGone(bytes: Uint8Array, secrets: string[], kept: string[] =
 const refused = (p: Promise<unknown>) =>
   expect(p).rejects.toMatchObject({
     code: 'invalid_input',
-    message: expect.stringMatching(/can’t be removed on its own|form can’t be read/),
+    message: expect.stringMatching(/can’t be removed \(.*kind of annotation/),
   });
 
-describe('text-only redaction takes the annotations under the box off the page', () => {
+describe('text-only redaction takes links and standalone comments under the box off the page', () => {
   it('removes a link under the box, its URI with it, and keeps a link elsewhere', async () => {
     const bytes = await file((doc, [page]) => {
       annot(doc, page!, {
@@ -174,7 +174,7 @@ describe('text-only redaction takes the annotations under the box off the page',
     expect(page.node.lookup(PDFName.of('Annots'), PDFArray).size()).toBe(1);
   });
 
-  it('removes a link whose destination is a named action or a GoToR to a file', async () => {
+  it('removes a link whose action is a GoToR, a Launch, or a chain', async () => {
     const bytes = await file((doc, [page]) => {
       annot(doc, page!, {
         Subtype: 'Link',
@@ -194,135 +194,20 @@ describe('text-only redaction takes the annotations under the box off the page',
     await expectGone(bytes, ['GOTORSECRET', 'LAUNCHSECRET', 'NEXTSECRET']);
   });
 
-  it('removes a filled form field under the box: its value, appearance and form entry', async () => {
-    const bytes = await file((doc, [page]) => {
-      const field = annot(doc, page!, {
-        Subtype: 'Widget',
-        FT: 'Tx',
-        T: PDFString.of('ssn'),
-        V: PDFString.of('FIELDVALUESECRET'),
-        Rect: UNDER,
-        AP: { N: appearance(doc, 'FIELDAPSECRET') },
-      });
-      const kept = annot(doc, page!, {
-        Subtype: 'Widget',
-        FT: 'Tx',
-        T: PDFString.of('name'),
-        V: PDFString.of('kept-value'),
-        Rect: AWAY,
-      });
-      acroForm(doc, [field, kept], { CO: [field, kept], XFA: PDFString.of('XFASECRET') });
-    });
-    const out = await expectGone(
-      bytes,
-      ['FIELDVALUESECRET', 'FIELDAPSECRET', 'XFASECRET'],
-      ['kept-value'],
-    );
-    expect(out.data.removedAnnotations).toEqual([{ page: 0, kinds: { field: 1 } }]);
-    const doc = await PDFDocument.load(out.bytes);
-    const form = doc.catalog.lookup(PDFName.of('AcroForm'), PDFDict);
-    expect(form.lookup(PDFName.of('Fields'), PDFArray).size()).toBe(1);
-    expect(form.lookup(PDFName.of('CO'), PDFArray).size()).toBe(1);
-    expect(form.has(PDFName.of('XFA'))).toBe(false);
-    expect(
-      doc
-        .getForm()
-        .getFields()
-        .map((f) => f.getName()),
-    ).toEqual(['name']);
-  });
-
-  it('removes a field whose widgets are all under the box, with the field and its value', async () => {
-    const bytes = await file((doc, [page]) => {
-      const ctx = doc.context;
-      const field = ctx.register(
-        ctx.obj({ FT: 'Btn', Ff: 49152, T: PDFString.of('choice'), V: PDFName.of('RADIOSECRET') }),
-      );
-      const kids = [
-        [80, 695, 95, 710],
-        [120, 695, 135, 710],
-      ].map((Rect, i) =>
-        annot(doc, page!, {
-          Subtype: 'Widget',
-          Parent: field,
-          Rect,
-          AS: PDFName.of(i === 0 ? 'RADIOSECRET' : 'Off'),
-        }),
-      );
-      (ctx.lookup(field) as PDFDict).set(PDFName.of('Kids'), ctx.obj(kids));
-      acroForm(doc, [field]);
-    });
-    await expectGone(bytes, ['RADIOSECRET', '(choice)']);
-  });
-
-  it('removes a pop-up comment under the box with the comment it shows, and its replies', async () => {
-    const bytes = await file((doc, [page]) => {
-      const ctx = doc.context;
-      const note = annot(doc, page!, {
-        Subtype: 'Text',
-        Rect: AWAY,
-        Contents: PDFString.of('POPUPNOTESECRET'),
-        RC: PDFString.of('<body>RICHSECRET</body>'),
-      });
-      const popup = annot(doc, page!, { Subtype: 'Popup', Rect: UNDER, Parent: note, Open: true });
-      (ctx.lookup(note) as PDFDict).set(PDFName.of('Popup'), popup);
-      const reply = annot(doc, page!, {
-        Subtype: 'Text',
-        Rect: [300, 300, 320, 320],
-        IRT: note,
-        Contents: PDFString.of('REPLYSECRET'),
-      });
-      annot(doc, page!, {
-        Subtype: 'Text',
-        Rect: [330, 300, 350, 320],
-        IRT: reply,
-        Contents: PDFString.of('REPLY2SECRET'),
-      });
-      annot(doc, page!, {
-        Subtype: 'Text',
-        Rect: [400, 300, 420, 320],
-        Contents: PDFString.of('unrelated note'),
-      });
-    });
-    const out = await expectGone(
-      bytes,
-      ['POPUPNOTESECRET', 'RICHSECRET', 'REPLYSECRET', 'REPLY2SECRET'],
-      ['unrelated note'],
-    );
-    // The pop-up is counted with its comment.
-    expect(out.data.removedAnnotations).toEqual([{ page: 0, kinds: { comment: 3 } }]);
-  });
-
-  it('removes a comment under the box with its pop-up elsewhere, even one not in /Annots', async () => {
-    const bytes = await file((doc, [page]) => {
-      const ctx = doc.context;
-      const note = annot(doc, page!, {
-        Subtype: 'Text',
-        Rect: UNDER,
-        Contents: PDFString.of('NOTESECRET'),
-      });
-      const popup = annot(
-        doc,
-        page!,
-        {
-          Subtype: 'Popup',
-          Rect: [300, 500, 500, 600],
-          Parent: note,
-          T: PDFString.of('POPUPTITLESECRET'),
-        },
-        false,
-      );
-      (ctx.lookup(note) as PDFDict).set(PDFName.of('Popup'), popup);
-    });
-    await expectGone(bytes, ['NOTESECRET', 'POPUPTITLESECRET']);
-  });
-
-  it('removes an annotation whose appearance stream holds the secret', async () => {
-    for (const Subtype of ['FreeText', 'Stamp', 'Square', 'Ink', 'Watermark', 'Unknown']) {
+  it('removes standalone comments, their appearance streams and rich text', async () => {
+    for (const Subtype of ['Text', 'FreeText', 'Stamp', 'Square', 'Ink', 'Highlight']) {
       const bytes = await file((doc, [page]) => {
-        annot(doc, page!, { Subtype, Rect: UNDER, AP: { N: appearance(doc, 'APSECRET') } });
+        annot(doc, page!, {
+          Subtype,
+          Rect: UNDER,
+          T: PDFString.of('AUTHORSECRET'),
+          Contents: PDFString.of('NOTESECRET'),
+          RC: doc.context.register(doc.context.stream(enc.encode('<body>RICHSECRET</body>'))),
+          AP: { N: appearance(doc, 'APSECRET') },
+        });
       });
-      await expectGone(bytes, ['APSECRET']);
+      const out = await expectGone(bytes, ['AUTHORSECRET', 'NOTESECRET', 'RICHSECRET', 'APSECRET']);
+      expect(out.data.removedAnnotations).toEqual([{ page: 0, kinds: { comment: 1 } }]);
     }
   });
 
@@ -347,22 +232,8 @@ describe('text-only redaction takes the annotations under the box off the page',
     await expectGone(bytes, ['HIDDENSECRET', 'DIRECTSECRET']);
   });
 
-  it('removes a file attachment under the box, with the file', async () => {
+  it('a tagged link: its object reference and the descriptions its element gives go', async () => {
     const bytes = await file((doc, [page]) => {
-      const ctx = doc.context;
-      const data = ctx.register(ctx.stream(enc.encode('ATTACHEDSECRET'), { Type: 'EmbeddedFile' }));
-      annot(doc, page!, {
-        Subtype: 'FileAttachment',
-        Rect: UNDER,
-        FS: { Type: 'Filespec', F: PDFString.of('a.txt'), EF: { F: data } },
-      });
-    });
-    const out = await expectGone(bytes, ['ATTACHEDSECRET']);
-    expect(out.data.removedAnnotations).toEqual([{ page: 0, kinds: { other: 1 } }]);
-  });
-
-  it('unlinks the removed annotations from everywhere else in the file', async () => {
-    const bytes = await file((doc, [page, page2]) => {
       const ctx = doc.context;
       const link = annot(doc, page!, {
         Subtype: 'Link',
@@ -370,37 +241,54 @@ describe('text-only redaction takes the annotations under the box off the page',
         A: { S: 'URI', URI: PDFString.of('TAGGEDSECRET') },
         StructParent: 0,
       });
-      // A tagged file's link element points at the annotation, directly and indirectly.
+      // The element points at the annotation directly and through an indirect reference.
       const objr = ctx.register(ctx.obj({ Type: 'OBJR', Obj: link, Pg: page!.ref }));
       const elem = ctx.register(
         ctx.obj({
           Type: 'StructElem',
           S: 'Link',
-          P: null,
+          Alt: PDFString.of('ALTSECRET'),
+          ActualText: PDFString.of('ACTUALSECRET'),
+          E: PDFString.of('EXPANSIONSECRET'),
           K: [objr, { Type: 'OBJR', Obj: link }],
         } as never),
       );
-      const root = ctx.register(
-        ctx.obj({ Type: 'StructTreeRoot', K: [elem], ParentTree: { Nums: [0, elem] } } as never),
+      const kept = ctx.register(
+        ctx.obj({ Type: 'StructElem', S: 'P', Alt: PDFString.of('kept alt') } as never),
       );
-      (ctx.lookup(elem) as PDFDict).set(PDFName.of('P'), root);
+      const root = ctx.register(
+        ctx.obj({
+          Type: 'StructTreeRoot',
+          K: [elem, kept],
+          ParentTree: { Nums: [0, elem] },
+        } as never),
+      );
       doc.catalog.set(PDFName.of('StructTreeRoot'), root);
-      // A reply on another page, and an action that names it.
-      annot(doc, page2!, {
-        Subtype: 'Text',
-        Rect: AWAY,
-        IRT: link,
-        Contents: PDFString.of('reply on page 2'),
-      });
+      // An action and a destination that name it.
       doc.catalog.set(PDFName.of('OpenAction'), ctx.obj({ S: 'Hide', T: link }));
-    }, 2);
-    const out = await expectGone(bytes, ['TAGGEDSECRET'], ['reply on page 2']);
+    });
+    const out = await expectGone(
+      bytes,
+      ['TAGGEDSECRET', 'ALTSECRET', 'ACTUALSECRET', 'EXPANSIONSECRET'],
+      ['kept alt'],
+    );
     const doc = await PDFDocument.load(out.bytes);
-    // The reply stays on its page, no longer pointing at what was removed.
-    const reply = doc.getPage(1).node.lookup(PDFName.of('Annots'), PDFArray).lookup(0, PDFDict);
-    expect(reply.has(PDFName.of('IRT'))).toBe(false);
     expect(doc.catalog.has(PDFName.of('StructTreeRoot'))).toBe(true);
-    expect(await pageTexts(out.bytes)).toHaveLength(2);
+    expect(await pageTexts(out.bytes)).toHaveLength(1);
+  });
+
+  it('keeps a value something else in the file also holds, and refuses nothing for it', async () => {
+    // The same URI written in a kept link elsewhere: a value check by equality must not refuse.
+    const bytes = await file((doc, [page]) => {
+      for (const Rect of [UNDER, AWAY]) {
+        annot(doc, page!, {
+          Subtype: 'Link',
+          Rect,
+          A: { S: 'URI', URI: PDFString.of('https://example.org/same') },
+        });
+      }
+    });
+    await expectGone(bytes, [], ['https://example.org/same']);
   });
 
   it('also takes them off the check copy the editor renders', async () => {
@@ -424,122 +312,130 @@ describe('text-only redaction takes the annotations under the box off the page',
   });
 });
 
-describe('text-only redaction refuses what it can’t take out alone', () => {
-  it('a field that also has a widget outside the box', async () => {
-    for (const elsewhere of ['same page', 'other page']) {
-      const bytes = await file((doc, [page, page2]) => {
-        const ctx = doc.context;
-        const field = ctx.register(
-          ctx.obj({ FT: 'Tx', T: PDFString.of('name'), V: PDFString.of('FIELDSECRET') }),
-        );
-        const kids = [
-          annot(doc, page!, { Subtype: 'Widget', Parent: field, Rect: UNDER }),
-          elsewhere === 'same page'
-            ? annot(doc, page!, { Subtype: 'Widget', Parent: field, Rect: AWAY })
-            : annot(doc, page2!, { Subtype: 'Widget', Parent: field, Rect: AWAY }),
-        ];
-        (ctx.lookup(field) as PDFDict).set(PDFName.of('Kids'), ctx.obj(kids));
-        acroForm(doc, [field]);
-      }, 2);
-      await refused(redact(bytes));
-      const [info] = await inspect(bytes);
-      expect(info!.annotations.filter((a) => a.locked)).toHaveLength(
-        elsewhere === 'same page' ? 2 : 1,
+describe('text-only redaction refuses everything else under the box (the picture way takes it)', () => {
+  /** Refused, and inspectText says the annotation under the box is locked. */
+  async function locked(build: Build, pages = 1) {
+    const bytes = await file(build, pages);
+    await refused(redact(bytes));
+    const [info] = await inspect(bytes);
+    const under = info!.annotations.filter((a) => a.y < 0.15 && a.x < 0.3);
+    expect(under.length).toBeGreaterThan(0);
+    expect(under.every((a) => a.locked)).toBe(true);
+  }
+
+  it('form fields and widgets, however they are written', async () => {
+    // A widget of a field.
+    await locked((doc, [page]) => {
+      const ctx = doc.context;
+      const field = ctx.register(
+        ctx.obj({ FT: 'Tx', T: PDFString.of('name'), V: PDFString.of('FIELDSECRET') }),
       );
+      const w = annot(doc, page!, { Subtype: 'Widget', Parent: field, Rect: UNDER });
+      (ctx.lookup(field) as PDFDict).set(PDFName.of('Kids'), ctx.obj([w]));
+      acroForm(doc, [field]);
+    });
+    // A merged field and widget, written inside /Annots.
+    await locked((doc, [page]) => {
+      addToAnnots(
+        page!,
+        doc.context.obj({
+          Type: 'Annot',
+          Subtype: 'Widget',
+          FT: 'Tx',
+          V: PDFString.of('V'),
+          Rect: UNDER,
+        }),
+      );
+    });
+    // A field kid whose /Subtype is a string, and one that calls itself a link.
+    for (const Subtype of [PDFString.of('Widget'), PDFName.of('Link')]) {
+      await locked((doc, [page]) => {
+        const ctx = doc.context;
+        const field = ctx.register(ctx.obj({ FT: 'Tx', V: PDFString.of('V') }));
+        const w = annot(doc, page!, { Subtype, Parent: field, Rect: UNDER });
+        (ctx.lookup(field) as PDFDict).set(PDFName.of('Kids'), ctx.obj([w]));
+      });
     }
+    // A comment carrying field keys.
+    await locked((doc, [page]) => {
+      annot(doc, page!, { Subtype: 'Text', Rect: UNDER, V: PDFString.of('V'), Opt: [] });
+    });
   });
 
-  it('a field whose value is inherited from a parent', async () => {
-    const bytes = await file((doc, [page]) => {
-      const ctx = doc.context;
-      const group = ctx.register(ctx.obj({ T: PDFString.of('g'), V: PDFString.of('INHERITED') }));
-      const field = annot(doc, page!, {
-        Subtype: 'Widget',
-        FT: 'Tx',
-        T: PDFString.of('a'),
-        Parent: group,
-        Rect: UNDER,
-      });
-      (ctx.lookup(group) as PDFDict).set(PDFName.of('Kids'), ctx.obj([field]));
-      acroForm(doc, [group]);
+  it('pop-ups, replies, and comments that have or are named by either', async () => {
+    // A pop-up under the box.
+    await locked((doc, [page]) => {
+      annot(doc, page!, { Subtype: 'Popup', Rect: UNDER, Open: true });
     });
-    await refused(redact(bytes));
+    // A comment with a pop-up elsewhere.
+    await locked((doc, [page]) => {
+      const popup = annot(doc, page!, { Subtype: 'Popup', Rect: AWAY }, false);
+      annot(doc, page!, { Subtype: 'Text', Rect: UNDER, Popup: popup });
+    });
+    // A reply under the box, and a comment a reply on another page answers.
+    await locked((doc, [page]) => {
+      const note = annot(doc, page!, { Subtype: 'Text', Rect: AWAY });
+      annot(doc, page!, { Subtype: 'Text', Rect: UNDER, IRT: note });
+    });
+    await locked((doc, [page, page2]) => {
+      const note = annot(doc, page!, { Subtype: 'Text', Rect: UNDER });
+      annot(doc, page2!, { Subtype: 'Text', Rect: AWAY, IRT: note });
+    }, 2);
+    // A comment whose pop-up names it from outside any /Annots.
+    await locked((doc, [page]) => {
+      const note = annot(doc, page!, { Subtype: 'Text', Rect: UNDER });
+      annot(doc, page!, { Subtype: 'Popup', Rect: AWAY, Parent: note }, false);
+    });
   });
 
-  it('a field whose parent holds a default value (/DV) it inherits', async () => {
-    const bytes = await file((doc, [page]) => {
-      const ctx = doc.context;
-      const group = ctx.register(ctx.obj({ T: PDFString.of('g'), DV: PDFString.of('DEFAULT') }));
-      const field = annot(doc, page!, {
-        Subtype: 'Widget',
-        FT: 'Tx',
-        T: PDFString.of('a'),
-        Parent: group,
-        Rect: UNDER,
+  it('attachments, media and other kinds', async () => {
+    for (const Subtype of [
+      'FileAttachment',
+      'Screen',
+      'Sound',
+      'Movie',
+      'RichMedia',
+      'Watermark',
+      'Unknown',
+    ]) {
+      await locked((doc, [page]) => {
+        annot(doc, page!, { Subtype, Rect: UNDER });
       });
-      (ctx.lookup(group) as PDFDict).set(PDFName.of('Kids'), ctx.obj([field]));
-      acroForm(doc, [group]);
+    }
+    await locked((doc, [page]) => {
+      annot(doc, page!, { Subtype: PDFString.of('Link'), Rect: UNDER });
     });
-    await refused(redact(bytes));
-  });
-
-  it('a comment with an author (/T) is not taken for a form field', async () => {
-    const bytes = await file((doc, [page]) => {
-      annot(doc, page!, {
-        Subtype: 'Text',
-        Rect: UNDER,
-        T: PDFString.of('AUTHOR'),
-        Contents: PDFString.of('NOTESECRET'),
-      });
-      acroForm(doc, [], { XFA: PDFString.of('kept-xfa') });
-    });
-    await expectGone(bytes, ['NOTESECRET', 'AUTHOR'], ['kept-xfa']);
   });
 
   it('an annotation also listed on another page, or a shared /Annots array', async () => {
-    let bytes = await file((doc, [page, page2]) => {
-      const ref = annot(doc, page!, { Subtype: 'Text', Rect: UNDER, Contents: PDFString.of('S') });
+    await locked((doc, [page, page2]) => {
+      const ref = annot(doc, page!, { Subtype: 'Link', Rect: UNDER });
       addToAnnots(page2!, ref);
     }, 2);
-    await refused(redact(bytes));
-    bytes = await file((doc, [page, page2]) => {
+    await locked((doc, [page, page2]) => {
       const ctx = doc.context;
       const list = ctx.register(
-        ctx.obj([annot(doc, page!, { Subtype: 'Text', Rect: UNDER }, false)]),
+        ctx.obj([annot(doc, page!, { Subtype: 'Link', Rect: UNDER }, false)]),
       );
       page!.node.set(PDFName.of('Annots'), list);
       page2!.node.set(PDFName.of('Annots'), list);
     }, 2);
-    await refused(redact(bytes));
-    // A comment whose pop-up is on another page.
-    bytes = await file((doc, [page, page2]) => {
-      const ctx = doc.context;
-      const note = annot(doc, page!, { Subtype: 'Text', Rect: UNDER });
-      const popup = annot(doc, page2!, { Subtype: 'Popup', Rect: AWAY, Parent: note });
-      (ctx.lookup(note) as PDFDict).set(PDFName.of('Popup'), popup);
-    }, 2);
-    await refused(redact(bytes));
   });
 
-  it('unreadable annotations, and a form that can’t be walked', async () => {
+  it('unreadable annotations', async () => {
     let bytes = await file((doc, [page]) => {
       page!.node.set(PDFName.of('Annots'), doc.context.obj([doc.context.obj(5)]));
     });
     await refused(redact(bytes));
     bytes = await file((doc, [page]) => {
-      annot(doc, page!, { Subtype: 'Text', Rect: [1, 2, 3] });
-    });
-    await refused(redact(bytes));
-    bytes = await file((doc, [page]) => {
-      annot(doc, page!, { Subtype: 'Widget', FT: 'Tx', T: PDFString.of('a'), Rect: UNDER });
-      doc.catalog.set(PDFName.of('AcroForm'), doc.context.obj([1]));
+      annot(doc, page!, { Subtype: 'Link', Rect: [1, 2, 3] });
     });
     await refused(redact(bytes));
   });
 });
 
 describe('inspectText says what each annotation is', () => {
-  it('kinds, and the whole page locked when /Annots can’t be read', async () => {
+  it('kinds, which a box can take, and the whole page locked when /Annots can’t be read', async () => {
     let bytes = await file((doc, [page]) => {
       for (const Subtype of ['Link', 'Widget', 'Text', 'Popup', 'Screen']) {
         annot(doc, page!, { Subtype, Rect: UNDER });
@@ -548,10 +444,10 @@ describe('inspectText says what each annotation is', () => {
     let [info] = await inspect(bytes);
     expect(info!.annotations.map((a) => [a.kind, a.locked])).toEqual([
       ['link', false],
-      ['field', false],
+      ['field', true],
       ['comment', false],
-      ['comment', false],
-      ['other', false],
+      ['comment', true],
+      ['other', true],
     ]);
     bytes = await file((doc, [page]) => {
       page!.node.set(PDFName.of('Annots'), doc.context.obj(7));
@@ -586,48 +482,66 @@ describe('verifyAnnotationsGone', () => {
     expect(() => verifyAnnotationsGone(doc, { ...removal, page: 9 })).toThrow(/missing/);
   });
 
-  /** Remove a plan with parts left out (as a buggy plan would), sweep, save and load. */
-  async function doctored(
-    bytes: Uint8Array,
-    trim: (p: ReturnType<typeof annotationsUnder>) => void,
-  ) {
+  /** Remove a plan, then let `tamper` act as a bug would, sweep, save and load. */
+  async function doctored(bytes: Uint8Array, tamper: (doc: PDFDocument) => void) {
     const doc = await PDFDocument.load(bytes);
     const page = doc.getPage(0);
     const plan = annotationsUnder(doc, page, [area]);
     expect(plan.locked).toBeNull();
-    trim(plan);
     const removal = removeAnnotations(doc, page, 0, plan, [area]);
+    tamper(doc);
     sweepUnreachable(doc.context);
     return { out: await PDFDocument.load(await doc.save()), removal };
   }
 
-  it('catches a field value left behind, without the plan’s list of fields', async () => {
+  it('finds a value only the removed annotation held, copied anywhere, by value', async () => {
     const bytes = await file((doc, [page]) => {
-      const ctx = doc.context;
-      const field = ctx.register(
-        ctx.obj({ FT: 'Tx', T: PDFString.of('ssn'), V: PDFString.of('FIELDSECRET') }),
-      );
-      const w = annot(doc, page!, { Subtype: 'Widget', Parent: field, Rect: UNDER });
-      (ctx.lookup(field) as PDFDict).set(PDFName.of('Kids'), ctx.obj([w]));
-      acroForm(doc, [field]);
-    });
-    const { out, removal } = await doctored(bytes, (p) => p.fields.splice(0));
-    expect(() => verifyAnnotationsGone(out, removal)).toThrow(/value was left behind/);
-  });
-
-  it('catches a kept comment that lost part of its thread', async () => {
-    const bytes = await file((doc, [page]) => {
-      const popup = annot(doc, page!, { Subtype: 'Popup', Rect: UNDER, Open: true });
       annot(doc, page!, {
-        Subtype: 'Text',
-        Rect: [500, 100, 520, 120],
-        Contents: PDFString.of('POPUPSECRET'),
-        Popup: popup,
+        Subtype: 'Link',
+        Rect: UNDER,
+        A: { S: 'URI', URI: PDFString.of('https://example.org/VALUESECRET') },
+        AP: { N: appearance(doc, 'APVALUESECRET') },
       });
     });
-    const { out, removal } = await doctored(bytes, (p) => {
-      p.annots = p.annots.filter((a) => a.subtype === 'Popup');
+    // A copy of the URI string in the document information.
+    let { out, removal } = await doctored(bytes, (doc) => {
+      doc.setSubject('https://example.org/VALUESECRET');
     });
+    expect(() => verifyAnnotationsGone(out, removal)).toThrow(/held is still in the file/);
+    // A copy of the appearance stream, under a new object number.
+    ({ out, removal } = await doctored(bytes, (doc) => {
+      const ctx = doc.context;
+      const s = ctx.stream(enc.encode('BT /Helv 10 Tf 2 4 Td (APVALUESECRET) Tj ET'));
+      doc.catalog.set(PDFName.of('Copy'), ctx.register(s));
+    }));
+    expect(() => verifyAnnotationsGone(out, removal)).toThrow(/held is still in the file/);
+    // Untouched: passes.
+    ({ out, removal } = await doctored(bytes, () => {}));
+    expect(() => verifyAnnotationsGone(out, removal)).not.toThrow();
+  });
+
+  it('catches a field value newly left with nothing showing it, and a lost thread link', async () => {
+    const bytes = await file((doc, [page]) => {
+      annot(doc, page!, { Subtype: 'Link', Rect: UNDER });
+      annot(doc, page!, {
+        Subtype: 'Text',
+        Rect: AWAY,
+        IRT: annot(doc, page!, { Subtype: 'Text', Rect: [300, 300, 320, 320] }),
+      });
+    });
+    let { out, removal } = await doctored(bytes, (doc) => {
+      const ctx = doc.context;
+      doc.catalog.set(
+        PDFName.of('Stray'),
+        ctx.register(ctx.obj({ FT: 'Tx', V: PDFString.of('v') })),
+      );
+    });
+    expect(() => verifyAnnotationsGone(out, removal)).toThrow(/value was left behind/);
+    ({ out, removal } = await doctored(bytes, (doc) => {
+      const list = doc.getPage(0).node.lookup(PDFName.of('Annots'), PDFArray);
+      // The link (first) is gone; the reply is second, after the comment it answers.
+      list.lookup(1, PDFDict).delete(PDFName.of('IRT'));
+    }));
     expect(() => verifyAnnotationsGone(out, removal)).toThrow(/lost part of its thread/);
   });
 
@@ -635,9 +549,7 @@ describe('verifyAnnotationsGone', () => {
     const doc = await PDFDocument.load(await file(() => {}));
     const page = doc.getPage(0);
     expect(() =>
-      removeAnnotations(doc, page, 0, { annots: [{} as never], fields: [], locked: 'shared' }, [
-        area,
-      ]),
+      removeAnnotations(doc, page, 0, { annots: [{} as never], locked: 'shared' }, [area]),
     ).toThrow();
   });
 });
@@ -661,21 +573,20 @@ describe('the fuzz corpus’s annotated file', () => {
       expect(after!.annotations.some((b) => b.x === a.x && b.y === a.y)).toBe(false);
       outcomes.push(`${a.kind}:removed`);
     }
-    // Only the field that also shows on page 2 is refused.
     expect(outcomes).toEqual([
       'link:removed',
       'link:removed',
-      'field:removed',
       'field:refused',
       'field:refused',
       'field:refused',
-      'comment:removed',
-      'comment:removed',
-      'comment:removed',
-      'comment:removed',
-      'comment:removed',
-      'other:removed',
-      'comment:removed',
+      'field:refused',
+      'comment:refused', // has a pop-up
+      'comment:refused', // the pop-up
+      'comment:refused', // a reply
+      'comment:removed', // FreeText with an appearance
+      'comment:removed', // hidden note
+      'other:refused', // attachment
+      'comment:removed', // written inside /Annots
     ]);
   });
 });

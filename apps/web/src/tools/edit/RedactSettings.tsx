@@ -54,8 +54,7 @@ export function RedactSettings({
         <p className="hint" role="status">
           Also under the box: {annotationWords(countKinds(annots))}.{' '}
           {annots.length === 1 ? 'It is' : 'They are'} taken out of the file whole, even the part
-          outside the box, with any pop-up notes and replies: a link stops working, and a form field
-          and its value are gone.
+          outside the box: a link stops working, and a comment and its text are gone.
         </p>
       )}
       <label className="check">

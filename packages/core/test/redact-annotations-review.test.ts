@@ -284,7 +284,8 @@ describe('HOLDS: attacks that the change handles', () => {
         ),
       );
     });
-    expect(await goneOrRefused(bytes, ['CHOICESECRET', 'EXPSECRET', 'XFASECRET'])).toBe('removed');
+    // Narrowed after the second review: form fields and widgets need the picture way.
+    expect(await goneOrRefused(bytes, ['CHOICESECRET', 'EXPSECRET', 'XFASECRET'])).toBe('refused');
   });
 
   it('a popup under the box whose parent is on another page refuses', async () => {

@@ -13,7 +13,8 @@ import {
   PDFRawStream,
 } from 'pdf-lib';
 import { describe, expect, it } from 'vitest';
-import { runOp } from '../src/dispatch.ts';
+import { runOp } from './run-op.ts';
+import { READ_TWO_WAYS } from '../src/proof.ts';
 import type { InspectTextResult } from '../src/ops/inspect-text.ts';
 import { noopCtx, pageTexts } from './helpers.ts';
 
@@ -169,7 +170,9 @@ describe('r2: placement of streams in the joined content', () => {
       stamp(doc, font, SECRET_LINE);
     });
     expect((await pageTexts(bytes))[0]).toContain('SECRET 4711');
-    await expect(redact(bytes, /SECRET/)).rejects.toThrow(OLD);
+    // Since 1.6.1 the first gate refuses any removal from a file with a dangling reference
+    // (`checkRefs`), before the old-stream check runs.
+    await expect(redact(bytes, /SECRET/)).rejects.toThrow(READ_TWO_WAYS);
   });
 
   it('a copy with the cut stream plus more around it (8+ bytes) is refused', async () => {

@@ -141,7 +141,18 @@ describe('picture way: resources shared with the page tree and transparency grou
       );
       if (o.ownXObjects) {
         (ctx.lookup(xobjects) as PDFDict).set(PDFName.of('Im2'), image(doc, 'KEEPIMG!!!!!'));
-        p2.node.set(PDFName.of('Resources'), ctx.obj({ Font: fonts, XObject: xobjects }));
+        // Every top-level key of R, so pdf.js merges nothing from the page tree (the first
+        // gate refuses a page that would take a key from it, review of #68).
+        const r = ctx.lookup(resources) as PDFDict;
+        p2.node.set(
+          PDFName.of('Resources'),
+          ctx.obj({
+            Font: fonts,
+            XObject: xobjects,
+            ExtGState: r.get(PDFName.of('ExtGState')),
+            ProcSet: r.get(PDFName.of('ProcSet')),
+          } as never),
+        );
       } else p2.node.set(PDFName.of('Resources'), resources);
     }
     if (o.mid) {

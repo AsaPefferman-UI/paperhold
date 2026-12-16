@@ -8,6 +8,12 @@ All notable changes to this project are documented here. The format is based on
 
 ### Security
 
+- Edit PDF: **Redact area** could miss text drawn in a font the file doesn't include. The
+  preview draws such text in a font of its own, wider than Edit PDF's estimate, so a box over
+  its end removed nothing. A box near such text now needs the page turned into a picture.
+- Edit PDF: the check of a **Redact area** save now reads a copy with every change the saved
+  file gets except the black boxes themselves, so a change made only while painting the boxes
+  can't slip past it.
 - Edit PDF: **Redact area** and text removal could leave the secret in the saved file when
   the file's parts can be read two ways. Edit PDF read one version of a page or link and the
   preview showed another, so the box removed the wrong one. Examples: a page or link listed
@@ -24,6 +30,16 @@ All notable changes to this project are documented here. The format is based on
   - the table points somewhere other than the object Edit PDF read;
   - the page tree could list different pages to different readers (a page count that doesn't
     match the pages under it, a page without its type, or the same page listed twice);
+  - a page takes links or comments from the page tree above it (`/Annots` on a `/Pages`
+    node): the preview shows them on the page and Edit PDF didn't see them, so a text-only
+    Redact box over one kept the link or comment, address and text included, in the download;
+  - a page takes fonts, pictures or other resources from the page tree above it that its own
+    list lacks (the preview adds them to the page's; Edit PDF didn't). Text drawn invisibly in
+    the preview could appear in the download, because drawing the black box gave the page its
+    own empty font list and the preview stopped borrowing the invisible font;
+  - a page or the page tree above it sets its size, crop, turn, resources or annotations to
+    `null` (the preview stops there and Edit PDF read on), or gives an empty or unreadable page
+    size or crop (the preview replaces it), so Edit PDF placed the box somewhere else;
   - a stream's stated length is missing, or differs from the data Edit PDF read (the two can
     then end the stream in different places);
   - a stream's data doesn't start on the line after the word `stream` (a space before the line

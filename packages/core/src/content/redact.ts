@@ -1118,7 +1118,30 @@ export async function replaceWithPicture(
   page.node.set(PDFName.of('MediaBox'), box);
   page.node.set(PDFName.of('CropBox'), ctx.obj([0, 0, W, H]));
   page.node.set(PDFName.of('Rotate'), PDFNumber.of(0));
-  page.node.set(PDFName.of('Resources'), ctx.obj({ XObject: { Pic: image } }));
+  const resources = ctx.obj({ XObject: { Pic: image } });
+  // pdf.js merges the /Resources up the page tree into the page's, key by key; an empty entry
+  // for each key there leaves it nothing to merge, so the saved page passes the first gate
+  // (`inheritedProblem` in versions.ts, review of #68). LibreOffice puts the page's
+  // /Resources on the /Pages node too.
+  const seen = new Set<string>();
+  let up: PDFObject | undefined = page.node.get(PDFName.of('Parent'));
+  for (let n = 0; up !== undefined && n < 64; n++) {
+    if (up instanceof PDFRef) {
+      if (seen.has(String(up))) break;
+      seen.add(String(up));
+    }
+    const node = ctx.lookup(up);
+    if (!(node instanceof PDFDict)) break;
+    const theirs = ctx.lookup(node.get(PDFName.of('Resources')));
+    if (theirs instanceof PDFDict) {
+      for (const [key, value] of theirs.entries()) {
+        if (resources.has(key)) continue;
+        resources.set(key, ctx.lookup(value) instanceof PDFArray ? ctx.obj([]) : ctx.obj({}));
+      }
+    }
+    up = node.get(PDFName.of('Parent'));
+  }
+  page.node.set(PDFName.of('Resources'), resources);
   page.node.set(PDFName.of('Contents'), contents);
   const existing = new Set<string>();
   for (const [ref] of ctx.enumerateIndirectObjects()) existing.add(String(ref));

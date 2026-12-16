@@ -18,6 +18,7 @@ import {
   PDFDict,
   PDFHexString,
   PDFName,
+  PDFNull,
   PDFNumber,
   PDFInvalidObject,
   type PDFObject,
@@ -773,7 +774,9 @@ export function pageTreeProblem(ctx: PDFContext, root: PDFRef): string | null {
     const type = node.get(PDFName.of('Type'));
     const kids = node.get(PDFName.of('Kids'));
     if (type === PDFName.of('Page')) {
-      return kids === undefined ? 1 : `page ${key} also has /Kids`;
+      if (kids !== undefined) return `page ${key} also has /Kids`;
+      const why = inheritedProblem(ctx, ref, node);
+      return why ? `page ${key} ${why}` : 1;
     }
     if (type !== PDFName.of('Pages')) return `page tree node ${key} is neither /Page nor /Pages`;
     const list = kids instanceof PDFRef ? ctx.lookup(kids) : kids;
@@ -795,6 +798,87 @@ export function pageTreeProblem(ctx: PDFContext, root: PDFRef): string | null {
   };
   const n = leaves(top, 0);
   return typeof n === 'string' ? n : null;
+}
+
+/** Keys pdf.js reads up a page's /Parent chain (`Page.#getInheritableProperty`). */
+const INHERITED = ['Resources', 'MediaBox', 'CropBox', 'Rotate', 'Annots'] as const;
+
+/**
+ * Why pdf.js may read a page's inheritable entries otherwise than pdf-lib, or null. pdf.js walks
+ * the page and then its /Parent chain (`getInheritableProperty`), stopping at an object met
+ * before; it takes the first entry that is present, even `null`, and MERGES /Resources key by
+ * key across the chain (`Dict.merge`, top level). pdf-lib skips `null` and takes the first
+ * /Resources whole, and reads /Annots only from the page. Refused (reviews of #57 and #68):
+ * - /Annots anywhere up the chain, whether or not the page has its own, so an edit that empties
+ *   the page's own can't uncover one;
+ * - an inheritable entry set to `null` anywhere on the chain (pdf.js stops at it);
+ * - a /Resources up the chain with a top-level key the first one lacks (pdf.js merges it in:
+ *   a font, picture or graphics state only pdf.js would use, and one that a drawing pdf-lib adds
+ *   to the page's own /Resources would hide again);
+ * - a /MediaBox or /CropBox pdf.js finds and rejects as empty or unreadable (it then uses
+ *   Letter or the media box; pdf-lib and core use the entry).
+ */
+function inheritedProblem(ctx: PDFContext, ref: PDFRef, page: PDFDict): string | null {
+  const visited = new Set<string>([String(ref)]);
+  const chain: PDFDict[] = [page];
+  let raw: PDFObject | undefined = page.get(PDFName.of('Parent'));
+  while (raw !== undefined) {
+    if (chain.length > 64) return 'has too long a /Parent chain to check';
+    if (raw instanceof PDFRef) {
+      if (visited.has(String(raw))) break;
+      visited.add(String(raw));
+    }
+    const up = ctx.lookup(raw);
+    if (!(up instanceof PDFDict)) break;
+    chain.push(up);
+    raw = up.get(PDFName.of('Parent'));
+  }
+  for (const key of INHERITED) {
+    const name = PDFName.of(key);
+    const found: PDFObject[] = [];
+    for (const [k, node] of chain.entries()) {
+      const v = node.get(name, true); // pdf-lib hides `null` unless asked
+      if (v === undefined) continue;
+      if (key === 'Annots' && k > 0) {
+        return 'inherits /Annots from its page tree, which pdf.js reads as the page’s annotations and pdf-lib does not';
+      }
+      const value = v instanceof PDFRef ? ctx.lookup(v) : v;
+      if (value === undefined || value === PDFNull) {
+        return `has /${key} set to null on its page tree, where pdf.js stops and pdf-lib reads on`;
+      }
+      found.push(value);
+    }
+    if (key === 'Resources' && found[0] instanceof PDFDict) {
+      const first = found[0];
+      for (const other of found.slice(1)) {
+        if (!(other instanceof PDFDict) || other === first) continue;
+        for (const [k] of other.entries()) {
+          if (!first.has(k)) {
+            return `takes /Resources ${k.toString()} from its page tree, which pdf.js merges into the page’s and pdf-lib does not`;
+          }
+        }
+      }
+    }
+    if ((key === 'MediaBox' || key === 'CropBox') && found.length > 0) {
+      const box = found[0];
+      const n =
+        box instanceof PDFArray && box.size() === 4
+          ? box.asArray().map((x) => {
+              const v = x instanceof PDFRef ? ctx.lookup(x) : x;
+              return v instanceof PDFNumber ? v.asNumber() : NaN;
+            })
+          : [];
+      if (
+        n.length !== 4 ||
+        !n.every(Number.isFinite) ||
+        Math.abs(n[2]! - n[0]!) <= 0 ||
+        Math.abs(n[3]! - n[1]!) <= 0
+      ) {
+        return `has an empty or unreadable /${key}, which pdf.js replaces and pdf-lib uses`;
+      }
+    }
+  }
+  return null;
 }
 
 /** Colour space names pdf.js resolves without the page's resources (ColorSpaceUtils.#parse). */

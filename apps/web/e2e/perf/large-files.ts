@@ -1,18 +1,18 @@
 // Large PDFs for the /edit timing check (plan item C1). Generated when the check runs and
-// cached in the OS temp folder, never committed: one is ~200 MB.
+// cached in this checkout's node_modules/.cache (gitignored), never committed: one is ~200 MB.
 //   - text-heavy: 500 pages, 50 lines of Helvetica each, every line its own BT..ET.
 //   - image-heavy: ~200 MB of full-page 300 dpi JPEG "scans" (noise on a gradient, so they
 //     compress badly, like real scans do) with one caption line of real text per page.
 // Run directly to (re)generate: node apps/web/e2e/perf/large-files.ts
 import { existsSync, mkdirSync, renameSync, statSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PDFDocument, StandardFonts } from 'pdf-lib';
 import { chromium } from '@playwright/test';
 
 /** Bump when a generator changes, so a stale cached file is not measured. */
 const VERSION = 1;
-const DIR = join(tmpdir(), 'paperhold-perf');
+// In this checkout, not the shared OS temp folder, where another user could plant the file.
+const DIR = join(import.meta.dirname, '../../../../node_modules/.cache/paperhold-perf');
 const MB = 1024 * 1024;
 
 export const TEXT_PAGES = 500;
@@ -107,7 +107,7 @@ export async function largeFile(name: LargeFile): Promise<string> {
   const path = join(DIR, `${name}-v${VERSION}.pdf`);
   if (!existsSync(path)) {
     const tmp = `${path}.${process.pid}.part`;
-    writeFileSync(tmp, await MAKERS[name]());
+    writeFileSync(tmp, await MAKERS[name](), { flag: 'wx' });
     renameSync(tmp, path);
   }
   return path;

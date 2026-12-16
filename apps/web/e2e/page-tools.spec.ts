@@ -96,10 +96,10 @@ test('organize: thumbnails for 1000 pages arrive progressively', async ({
   const ms = await page.evaluate(() => (window as unknown as { firstTwenty: number }).firstTwenty);
   info.annotations.push({ type: 'first 20 thumbnails', description: `${Math.round(ms)} ms` });
   // Spec target is <1s for the first 20 on a mid-range laptop; CI machines vary, so assert loosely.
-  // Only in a run of a few workers (CI runs 2): with many browsers rendering at once, the time
-  // measures the machine's load (it doubles at 16 workers), not the app. `pnpm build` then
-  // `playwright test -g "1000 pages" --workers=1` checks it locally.
-  if (!slow && info.config.workers <= 4) expect(ms).toBeLessThan(8_000);
+  // Always on CI. Locally, only in a run of a few workers: with many browsers rendering at once,
+  // the time measures the machine's load (it doubles at 16 workers), not the app. `pnpm build`
+  // then `playwright test -g "1000 pages" --workers=1` checks it locally.
+  if (!slow && (process.env.CI || info.config.workers <= 4)) expect(ms).toBeLessThan(8_000);
 });
 
 test('page numbers', async ({ page }) => {

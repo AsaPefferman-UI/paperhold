@@ -1538,6 +1538,55 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
           await o.destroy();
         }
       }
+      // Turning a page into a picture took entries out of resources other pages share, keeping
+      // what core read in those pages' content. pdf.js, drawing them before and after, must agree
+      // that none of them changed: a name that reading missed would show here, not leak.
+      const shared = (out.data as EditResult).shared;
+      if (shared.length > 0) {
+        const edited = new Set(args.edits.map((e) => e.page));
+        const { openDocument } = await import('../lib/thumbnails.ts');
+        const { changedPages } = await import('../lib/samePages.ts');
+        const original = await openDocument(await bytes!);
+        try {
+          const compare = async (saved: Uint8Array, list: number[]) => {
+            if (list.length === 0) return;
+            const s = await openDocument(saved);
+            try {
+              const changed = await changedPages(original.doc, s.doc, list, { signal });
+              if (changed.length > 0) {
+                throw new PdfToolsError(
+                  'internal',
+                  `Turning a page into a picture would have changed page ${changed[0]! + 1}, which shares parts with it, so no file was made.`,
+                );
+              }
+            } finally {
+              await s.destroy();
+            }
+          };
+          await compare(
+            out.files[0]!.bytes,
+            shared.filter((p) => !edited.has(p)),
+          );
+          // Pages with edits of their own are compared in a copy saved with only the pages
+          // turned into pictures.
+          const busy = shared.filter((p) => edited.has(p));
+          if (busy.length > 0) {
+            const again = await prepare(signal);
+            const only = await pool().run(
+              'edit',
+              {
+                ...again.args,
+                edits: again.args.edits.filter((e) => e.kind === 'redactPage'),
+                ...(pages ? { pages } : {}),
+              },
+              { transfer: again.transfer, signal },
+            );
+            await compare(only.files[0]!.bytes, busy);
+          }
+        } finally {
+          await original.destroy();
+        }
+      }
       if (removed.size === 0) return out;
       const check = await checkRemoved(await bytes!, out.files[0]!.bytes, removed, {
         signal,
@@ -1922,7 +1971,13 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
                       : result.status === 'ready'
                         ? state.status === 'done'
                           ? `Page ${page + 1} of the saved file. Choose Edit or Keep editing to change it.`
-                          : `Page ${page + 1} as it will be saved. Removed text is gone, not covered. Choose Edit to change it.`
+                          : `Page ${page + 1} as it will be saved. Removed text is gone, not covered.${
+                              // The second reader's checks run only when saving (review 3 of
+                              // #66): this preview is core's result, not yet checked.
+                              items.some((it) => it.kind === 'redact' || it.kind === 'removeText')
+                                ? ' Saving checks it again and may still refuse it.'
+                                : ''
+                            } Choose Edit to change it.`
                         : 'Making the result…'}
                 </p>
               )}

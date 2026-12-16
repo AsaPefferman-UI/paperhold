@@ -6,6 +6,17 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Security
+
+- Edit PDF: **Redact area**, turning a page into a picture, left parts of the old page in the
+  file for LibreOffice Impress and Draw files with transparent objects or form fields and more
+  than one page. The page showed clean, but its transparent shapes, with their text, and its
+  pictures were still in the saved file, where another program could read them. LibreOffice
+  lists every page's parts in one place that all pages share, and Paperhold kept whatever
+  another page's list, or one of its form fields, mentioned. It now keeps only what another page
+  actually draws, checks the saved file again for anything of the old page, and checks that
+  every page sharing those parts still looks exactly as before, before offering the file.
+
 ### Fixed
 
 - Edit PDF: **Redact area** could not remove text from a one-page file watermarked with the
@@ -16,6 +27,12 @@ All notable changes to this project are documented here. The format is based on
   removed count now, unless the same bytes are still drawn on purpose (on another page, or
   untouched on the same one). A stream of up to 1 MB that holds one of them (8 bytes or longer)
   inside it is now caught too.
+- Edit PDF: **Redact area** could not turn a page into a picture in many LibreOffice files
+  (Impress slides, Writer pages with transparent objects, and files watermarked with the
+  Watermark tool). Saving stopped with "something only the old page drew is still in the file"
+  or "shares images, fonts or other parts with a page that can't be read", although nothing of
+  the page would have been left. Anything of the old page that stays in the file still stops
+  the save.
 - Edit PDF is faster on long and large files. In Safari (WebKit), saving a 500-page file with
   text removed took about 30 s and now takes about 3 s, and Find across the document is faster
   for the same reason. On a 200 MB file, showing a page's existing text takes about half as long, and

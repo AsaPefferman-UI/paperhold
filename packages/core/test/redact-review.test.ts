@@ -593,7 +593,7 @@ describe('redact review 2: page to picture', () => {
     expect((await pageTexts(out.bytes))[1]).toContain('Page two');
   });
 
-  it('refuses when another page draws a form that borrows the shared resources', async () => {
+  it('keeps an image another page draws through a form borrowing the shared resources', async () => {
     const bytes = await sharing(
       (doc) => ({
         XObject: {
@@ -610,7 +610,16 @@ describe('redact review 2: page to picture', () => {
       drawIm,
       (doc) => doc.context.register(doc.context.stream(enc.encode('/Fm1 Do'))),
     );
-    await expect(toPicture(bytes)).rejects.toThrow(unsafe);
+    // Page 2 draws Im1 too (Fm1 has no resources: it uses page 2's), so it stays; page 1's own
+    // content goes. Before #66's review this was refused as unknowable.
+    const out = await toPicture(bytes);
+    expect(out.data.pictures).toEqual([0]);
+    expect(await rawText(out.bytes)).toContain('IMGSECRET');
+    const doc = await PDFDocument.load(out.bytes);
+    const r2 = doc.getPages()[1]!.node.Resources()!;
+    const xo = doc.context.lookup(r2.get(PDFName.of('XObject'))) as PDFDict;
+    expect(xo.has(PDFName.of('Im1'))).toBe(true);
+    expect(xo.has(PDFName.of('Fm1'))).toBe(true);
   });
 
   it('takes out a direct entry of shared resources (a soft mask drawing the image)', async () => {

@@ -7,6 +7,9 @@
 //   firstTextMs: the click on Existing text -> the first existing-text outline is in the page.
 //   saveMs:      the click on Save, with one piece of text removed -> the "Done" message. It
 //                includes the core check and the pdf.js read-back of every page (checkRemoved).
+//   pictureMs:   (shared-heavy) the click on Save, with page 1 turned into a picture -> "Done".
+//                It includes drawing every other page with pdf.js in both files, since they all
+//                share the resources the picture way changed.
 // Memory, Chromium only (WebKit has no API for it, so it reports times only):
 //   jsHeapMB:   the largest performance.memory.usedJSHeapSize, polled every 50 ms. The main
 //               thread's JS heap: no workers, no ArrayBuffer contents.
@@ -106,6 +109,50 @@ async function rendererPeak(browser: Browser): Promise<number | null> {
 }
 
 const mbOrNull = (b: number | null) => (b ? +(b / MB).toFixed(1) : null);
+
+for (let run = 1; run <= RUNS; run++) {
+  test(`shared-heavy picture run ${run}`, async ({ page, browser, browserName }, info) => {
+    test.setTimeout(10 * 60_000);
+    const path = await largeFile('shared-heavy');
+    await install(page);
+    await page.goto('/edit');
+    await page.getByLabel('Choose a PDF or drop it here').setInputFiles(path);
+    const first = page.getByRole('img', { name: /^Page 1 of \d+$/ });
+    await expect(first).toBeVisible(LONG);
+    const pages = Number((await first.getAttribute('alt'))!.split(' of ')[1]);
+    await page
+      .getByRole('group', { name: 'Add to this page' })
+      .getByRole('button', { name: 'Redact area', exact: true })
+      .click();
+    const stage = page.locator('.edit-stage');
+    await stage.evaluate((el) => el.scrollIntoView({ block: 'start' }));
+    const s = (await stage.boundingBox())!;
+    await page.mouse.move(s.x + s.width * 0.08, s.y + s.height * 0.04);
+    await page.mouse.down();
+    await page.mouse.move(s.x + s.width * 0.6, s.y + s.height * 0.1, { steps: 5 });
+    await page.mouse.up();
+    await expect(page.getByText('Checking what is under the box…')).toHaveCount(0, LONG);
+    await page.getByRole('checkbox', { name: 'Turn page 1 into a picture when saving' }).check();
+    await page.getByRole('button', { name: 'Save edited PDF' }).click();
+    await expect(page.getByText(DONE)).toBeVisible(LONG);
+    await expect
+      .poll(() => page.evaluate(() => 'saveDone' in (window as unknown as Win).__perf.marks))
+      .toBe(true);
+    const p = await page.evaluate(() => (window as unknown as Win).__perf);
+    const result = {
+      browser: browserName,
+      file: 'shared-heavy',
+      mb: +(statSync(path).size / MB).toFixed(1),
+      pages,
+      run,
+      pictureMs: Math.round(p.marks.saveDone! - p.marks.saveStart!),
+      jsHeapMB: mbOrNull(p.jsHeap),
+      rendererMB: browserName === 'chromium' ? mbOrNull(await rendererPeak(browser)) : null,
+    };
+    console.info(JSON.stringify(result));
+    await info.attach('timing', { body: JSON.stringify(result), contentType: 'application/json' });
+  });
+}
 
 for (const name of FILES) {
   for (let run = 1; run <= RUNS; run++) {

@@ -198,6 +198,94 @@ pdf.js shows is checked (another viewer reading a damaged file differently could
 else), other pages, bookmarks, attachments and metadata are not touched, and this is not
 certified redaction.
 
+### Picture way and shared resources (2026-12-16, 1.6.1)
+
+Found by the review of the LibreOffice false-refusal fix: in 1.6.0 the picture way kept the old
+page's parts whenever another page could *reach* them. LibreOffice Impress and Draw give the page
+tree, every page and every transparency group one resources dictionary R, which names every
+page's images and groups; page 2's own group has R as its /Resources, so page 1's group (with its
+text) and images counted as used and stayed in the file, though pdf.js showed page 1 clean. The
+same happened when page 2 named an image only as a marked-content tag (`/Im1 BMC`), or when page
+2's annotation appearance used R. The leftover check missed it: it was built from the same
+"used" set.
+
+- "Used by another page" now means drawn by it, read from content (`Drawing` in redact.ts): its
+  content and annotation appearances, each resource an operator names (`Do`, `Tf`, `gs`, `sh`,
+  `scn`/`SCN`, `cs`/`CS`, inline images' colour spaces, `BDC`/`DP` properties), and what forms,
+  Type 3 glyphs, tiling patterns and soft-mask groups draw in turn, each with its own resources
+  (or the drawing content's, when it has none). A /Resources reached any other way is a holder
+  only, not a use of what it names.
+- Every entry no other page draws goes from the old page's resources and from every /Resources
+  on its page tree nodes (one shadowed by the page's own stays in the file through the node).
+  An entry naming one of the old page's objects that nothing draws also goes from the other
+  pages' resources (pdf-lib, and so the Watermark tool, copies inherited resources into a page,
+  so page 2 named page 1's font).
+- Content that can't be read still refuses when it might draw something of the old page.
+- After saving, the check is made again from the saved file: what its other pages and the rest
+  of the file draw now. Anything the old page's resources reached that is still in the file and
+  drawn by nothing (the emptied holders excepted) refuses the save; tested by breaking the
+  pruning on purpose.
+- Also: a content stream one byte shorter than its /Length was unreadable (pdf-lib drops a last
+  byte 0x0D before `endstream` as a line end; LibreOffice writes such streams), so a page sharing
+  resources with it was refused. Plain Flate data complete without that byte (its deflate data
+  ends in a final block before it, and pdf.js never reads the checksum) is now read; anything
+  else stays unreadable.
+
+Sweep: the picture way on page 1 of 50 real files (LibreOffice Writer, Impress, Draw and Calc,
+pdfLaTeX, XeLaTeX, LuaLaTeX, Chromium, Word-style, Paperhold's own outputs, 20 of them
+watermarked): none refused, page 1 reads empty, every other page's text is unchanged, and no
+surviving form draws page 1's text. 1.6.0 refused 10 of them and leaked page 1's text in 2.
+
+#### Second review (2026-12-16): two blockers, fixed
+
+- **Form fields.** The rest of the file (the catalog's entries) was still counted by plain
+  reachability, so /AcroForm /Fields → page 2's widget → its appearance → /Resources R → every
+  page's images and groups counted as drawn (LibreOffice Impress with a text field per slide:
+  slide 1's text survived). Now `Drawing.rest` does not follow annotations (a page's are read
+  with the page; one on no page is drawn by nothing), reads any form it reaches as content, and
+  treats /DR as a holder pruned like the page's resources: only the fonts the fields' /DA name
+  are drawn from it. The check after saving uses the same walk.
+- **Colour spaces naming colour spaces.** pdf.js looks up a name inside a colour space array
+  (an Indexed base, a Pattern's underlying space, a Separation or DeviceN alternate) in the
+  resources' /ColorSpace, and so does an inline image's /CS array; the walker missed those, so
+  the pruning deleted entries page 2 needed and page 2 changed. Now every name in a colour
+  space, at any depth, that is no family name counts as drawn from /ColorSpace, and so does a
+  shading's or a group's named /ColorSpace.
+- **Backstop: misses damage, so they must show.** With "used" read from content, a name the
+  walker misses no longer leaks: it gets deleted and the other page changes. Core lists the
+  other pages that reach a dictionary the pruning changed (`EditResult.shared`); the app draws
+  each with pdf.js in the original and the saved file (its operator list, annotation
+  appearances included, with pdf.js's load-order ids numbered by first use) and refuses on any
+  difference. A page with edits of its own is compared in a copy saved with only the pictures.
+  On 51 real files every other page draws identically; a missing image, font (other than
+  Helvetica, which pdf.js substitutes), graphics state or colour space shows. Cost, 500 pages
+  sharing one dictionary (`shared-heavy` in the perf suite): saving goes from 3.2 to 5.0 s in
+  Chromium and from 6.1 to 13.1 s in WebKit. Files whose pages have their own resources list
+  no pages and pay nothing.
+- Known over-counts, kept on purpose (they keep the old page's parts in the file rather than
+  risk another page): a page's private data (/PieceInfo) linking the shared dictionary keeps
+  all it names, and a hidden annotation's appearance counts as drawn.
+
+#### Third review (2026-12-16): one blocker and a backstop gap, fixed
+
+- **/DR on a widget or a field.** The form's /DR was a holder, but a /DR on page 2's widget,
+  or on its parent field (not an annotation), was followed as an ordinary entry when reading
+  the page, so a /DR equal to the shared dictionary counted all of it as drawn, and page 1's
+  image and form text stayed. Now a /DR anywhere (the form's, a field's, a widget's) is a holder
+  whose fonts the default appearances name are drawn, nothing else.
+- **Default appearances everywhere.** A widget on no field list, with /NeedAppearances, draws
+  its value with its /DA's font from the form's /DR. `rest()` only met the /DA strings the
+  form's fields carry, so that font was pruned, `shared` was empty and page 2 changed with no
+  comparison. Now every /DA met (on the page's widgets, inherited from parent fields, or in the
+  form) is read against every /DR met, after all pages are read (`Drawing.finish`). A page with
+  a widget counts as reaching the form's /DR for `shared`.
+- **Only fonts from /DA.** A /DA was read as full content, so `(/F1 0 Tf /Im1 Do)` kept Im1. Only
+  `Tf` counts now.
+- **The Result view is not the checked file.** It shows core's result before the second
+  reader's checks, which run when saving. With a redaction or removed text, it now says that
+  saving checks the result again and may still refuse it. Running every check for each preview
+  would make each change to a box cost a full save.
+
 ## Alternatives rejected
 
 - **Black box plus text removal, always.** Leaves pictures, outlines, form XObjects and fields

@@ -2,7 +2,8 @@
 
 - Status: accepted. Built on `feat/edit-redact`; the fourth independent review passed (see
   "Review gate"). Not certified redaction. Amended 2026-12-15 (amendment 1: annotations under a
-  box), which failed two independent reviews, was narrowed, and awaits a third
+  box), which failed three independent reviews, was narrowed after the second, and awaits a
+  fourth
 - Date: 2026-12-09
 
 ## Context
@@ -232,6 +233,20 @@ the file whole, shown or hidden, referenced or written inside `/Annots`, when al
   side is listed or not;
 - no other page lists it in its `/Annots`, and no other page shares the page's `/Annots` array.
 
+**References are read as pdf.js reads them.** pdf-lib resolves `N G R` only to `N G obj`;
+pdf.js reads by object number (it doesn't compare the generation of an object in an object
+stream, and it caches by number). So a reference with the wrong generation was nothing to the op
+and a real annotation, page or resource to the viewer (third review). The edit op and
+`inspectText` now walk everything the file reaches from its trailer when they load it, and
+rewrite each reference whose exact object doesn't exist, but whose number belongs to exactly one
+object, to that object (`content/refs.ts`). A reference to a number no object has stays nothing,
+as it is to pdf.js. When one number names two objects the file reaches, or a wrong generation
+could mean either, any removal (redaction included) is refused. The saved file is checked to
+name every part exactly. As a second line, `pageAnnotations` treats an `/Annots` entry with a
+wrong generation as unreadable, so the text-only way refuses it and the after-save check fails
+on it, whether or not the rewrite ran. This applies to every reference the op follows: content
+streams, resources, fonts, XObjects and the page tree, not only annotations.
+
 Flattening it into the page would put its appearance into page content under the box. The
 text-only way would then have to remove it again, and can't, because an appearance is a form
 XObject. That is what the picture way is for. A refused annotation makes the box's settings say
@@ -257,13 +272,21 @@ before saving then drops the annotation and whatever only it reached.
 
 **Checked after saving.** Three checks use the op's own lists: no annotation of the page touches
 a box; none of the removed annotations or object references is in the file; and, as for every
-removal, every object in the file is reachable. A fourth does not depend on what the op decided.
-Before saving, the op records every value reachable from the removed annotations, plus the
-descriptions it took from structure elements: strings compared by their text, and streams by
-their raw and decoded bytes. Values the rest of the file still holds after the annotations are
-cut loose are left out. The saved file is then scanned, every object in it, for any of the rest.
-A copy anywhere, under any object number or encoding, fails the save. Two more checks catch the
-two kinds of bug the reviews found: no object holding a form field value (`/V` or `/DV`,
+removal, every object in the file is reachable. A fourth, the value check, catches copies of a
+removed annotation's values made by value, not leaks by reference. Before saving, the op records
+every string and stream reachable from the removed annotations, plus the descriptions it took
+from structure elements. It then leaves out every value still reachable from the trailer once
+the annotations are cut loose (the keep-set), and scans every object of the saved file for the
+rest. A string matches another string with the same text in any encoding (literal, hex,
+UTF-16); a stream matches a stream with the same raw or decoded bytes. What it can't catch:
+
+- a leak by reference. If the op wrongly kept a removed annotation, or anything that leads to
+  it, its values are in the keep-set and are left out of the scan. This is why the other checks
+  exist;
+- partial copies. It compares whole values only, so the same words as a name, inside a longer
+  string, split across strings, or in a content stream are not found.
+
+Two more checks catch the two kinds of bug the reviews found: no object holding a form field value (`/V` or `/DV`,
 indirect or written inside another object) is left with nothing on any page showing it, unless
 it was already so; and no annotation kept on the page lost a `/IRT`, `/Parent` or `/Popup`
 link. The editor's pixel check renders the page with annotations, so one left under a box would
@@ -279,11 +302,16 @@ above).
 - Annotations are matched by `/Rect`, as pdf.js draws them. Some viewers draw a note icon with
   NoZoom or NoRotate a little outside it.
 - A removed annotation goes whole, also the part outside the box (as for text runs).
+- Most sticky notes and highlights made in Acrobat carry a `/Popup`, so they take the picture
+  way. The text-only way mostly helps with links and with comments made by tools that don't add
+  pop-ups. The editor's notes say so.
 - Something kept that shares an object with a removed annotation keeps that object, because the
   kept one still uses it. For example, an appearance stream another annotation also draws, or an
   action object that another link also runs, that the page's `/AA` runs, or that the document's
-  `/Names /JavaScript` tree lists. That value is no longer under the box, but it is still in the
-  file. The value check leaves such values out on purpose.
+  `/Names /JavaScript` tree lists. Or a comment appearance whose sub-resources (a nested form,
+  an image, a font) are also in the page's `/Resources`, or another page's. That value is no
+  longer under the box, but it is still in the file. The value check leaves such values out on
+  purpose.
 - The same words in other annotations, other pages, bookmarks, attachments and metadata are not
   touched.
 
@@ -334,12 +362,34 @@ rather than patching each one. Done:
 
 The second review's leaks are now refusals, and its tagged link passes.
 
-Both reviews' attacks are tests, in `packages/core/test/redact-annotations-review.test.ts` and
-`redact-annotations-review2.test.ts`. That includes the ones that held, and the documented
-shared-object limits. Where the narrowing turned an expected removal into a refusal, the test
-says so. The amendment's own attacks and refusals are in `redact-annotations.test.ts`, including
-doctored files the value check must catch. The fuzzer redacts over random annotations of an
-annotated file (`auto: 'annots'`). A third review is required.
+**Third review (2026-12-15): failed.** It found one break in two forms, and overclaims:
+
+- an `/Annots` entry `N 3 R` naming object `N 0`. pdf-lib resolved nothing, so the op planned
+  nothing; pdf.js showed the link. A structure tree `OBJR` named it exactly, so the sweep kept
+  it, and the value check left its address out as "still held by the rest of the file". The
+  link survived under the box. With an uncompressed input, the saved file's object stream made
+  it resolvable to pdf.js;
+- the value check was described as finding "a copy anywhere, under any object number or
+  encoding". It depends on the keep-set and compares whole values only;
+- "taken out whole … written inside `/Annots`" held only for exact references;
+- a comment appearance sharing sub-resources with the page was missing from the limits.
+
+Fixes: references are read as pdf.js reads them (see Decision), the value check is described as
+what it is, and the limits name the shared appearance and Acrobat's pop-ups. The reviewer asked
+for the same mismatch to be looked for everywhere else redaction follows a reference. The probe
+(`redact-generations.test.ts`) found that the released op, on its own, accepted a box on the
+wrong page when the page tree named a page with the wrong generation and an exact reference
+elsewhere kept it. The editor's page-number check and pixel check would have refused that save.
+The rewrite closes it in the op too. Every other place probed (content, resources, fonts,
+XObjects) was already refused.
+
+All three reviews' attacks are tests, in `packages/core/test/redact-annotations-review.test.ts`,
+`redact-annotations-review2.test.ts` and `redact-annotations-review3.test.ts`. That includes the
+ones that held, the documented shared-object limits and the value check's blind spots. Where the
+narrowing turned an expected removal into a refusal, the test says so. The amendment's own
+attacks and refusals are in `redact-annotations.test.ts`, including doctored files the value
+check must catch. The reference cases are in `redact-generations.test.ts`. The fuzzer redacts
+over random annotations of an annotated file (`auto: 'annots'`). A fourth review is required.
 
 ## Alternatives rejected
 

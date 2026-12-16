@@ -302,7 +302,8 @@ export async function inspectPage(
 
 export async function inspectText(args: InspectTextArgs, ctx: OpContext): Promise<OpOutput> {
   return forFile(args.file.name, async () => {
-    const doc = await loadPdf(args.file.bytes);
+    // References are read as pdf.js reads them, so the page and its annotations match the view.
+    const doc = await loadPdf(args.file.bytes, { onRefs: () => {} });
     const all = doc.getPages();
     const wanted: unknown = args.pages ?? all.map((_, i) => i);
     if (!Array.isArray(wanted) || wanted.length > INSPECT_LIMITS.pages) {

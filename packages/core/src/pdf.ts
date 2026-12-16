@@ -1,4 +1,5 @@
 import { PDFDocument } from 'pdf-lib';
+import { canonicalizeRefs, type RefReport } from './content/refs.ts';
 import { PdfToolsError } from './errors.ts';
 import { DEFAULT_LIMITS } from './limits.ts';
 
@@ -69,6 +70,11 @@ export function preflight(bytes: Uint8Array): void {
 
 export interface LoadOptions {
   maxPages?: number;
+  /**
+   * Rewrite references with a wrong generation to the one object with their number, as pdf.js
+   * reads them, before anything reads the pages, and report what was found.
+   */
+  onRefs?: (report: RefReport) => void;
 }
 
 /**
@@ -78,7 +84,7 @@ export interface LoadOptions {
  */
 export async function loadPdf(
   input: Uint8Array | ArrayBuffer,
-  { maxPages = DEFAULT_LIMITS.maxPages }: LoadOptions = {},
+  { maxPages = DEFAULT_LIMITS.maxPages, onRefs }: LoadOptions = {},
 ): Promise<PDFDocument> {
   const bytes = input instanceof Uint8Array ? input : new Uint8Array(input);
   if (!looksLikePdf(bytes)) throw new PdfToolsError('damaged', 'This file is not a PDF.');
@@ -91,6 +97,15 @@ export async function loadPdf(
     throw new PdfToolsError('damaged');
   }
   if (doc.isEncrypted) throw new PdfToolsError('encrypted');
+  if (onRefs) {
+    let report: RefReport;
+    try {
+      report = canonicalizeRefs(doc.context);
+    } catch {
+      report = { rewritten: 0, clash: true };
+    }
+    onRefs(report);
+  }
   let count: number;
   try {
     count = doc.getPageCount();

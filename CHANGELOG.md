@@ -11,11 +11,19 @@ All notable changes to this project are documented here. The format is based on
 - Edit PDF: a **Redact area** box over a link or a simple comment no longer needs its page
   turned into a picture. Saving takes the link or comment out of the file whole, with what it
   holds (the link's address and the description a tagged file gives it, the comment's text),
-  and reads the saved file back to check none of it is left anywhere in the file. The box's
-  settings say what will go before you save. Form fields, comments with pop-up notes or
-  replies, attachments and other annotations under a box still need the page turned into a
-  picture. A **Cover** box still only hides: links and fields under it keep working, and the
-  warning now points to Redact area.
+  and reads the saved file back to check it is gone and its values are not copied elsewhere.
+  The box's settings say what will go before you save. Form fields, comments with pop-up notes
+  or replies (most sticky notes and highlights made in Acrobat have one), attachments and other
+  annotations under a box still need the page turned into a picture. A **Cover** box still only
+  hides: links and fields under it keep working, and the warning now points to Redact area.
+
+### Fixed
+
+- Edit PDF: a file that names one of its parts with the wrong generation number is now read
+  the way the viewer shows it. Before, Edit PDF could miss a page or link there that the preview
+  showed, and a removal or redaction on such a file could apply to the wrong page. The save
+  checks in the editor would have refused that redaction. A file that uses one object number
+  for two different parts is now refused for removal and redaction.
 
 ## [1.6.0] - 2026-12-14
 

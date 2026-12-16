@@ -263,9 +263,13 @@ export function proofDifference(
           (n.from[1] - o.from[1]) * before.height * dx * before.width) /
           length,
       ) <= slack;
+    // Same direction and vertical size (b, c, d), and a of the same sign. Not the horizontal
+    // scale: Paperhold's OCR layer scales each word to its box, and pdf.js gives a joined line
+    // the first word's matrix (review 11).
     const sameMatrix = (n: SeenItem) =>
       n.transform.length === o.transform.length &&
-      o.transform.slice(0, 4).every((v, i) => close(v, n.transform[i], 0.01));
+      Math.sign(n.transform[0]!) === Math.sign(o.transform[0]!) &&
+      [1, 2, 3].every((i) => close(o.transform[i]!, n.transform[i], 0.01));
     const parts = after.items
       .map((n, i) => ({ n, i, mx: (n.from[0] + n.to[0]) / 2, my: (n.from[1] + n.to[1]) / 2 }))
       .filter(

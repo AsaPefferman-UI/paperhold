@@ -491,7 +491,7 @@ describe('part 2: systemFontCache', () => {
     const bytes = systemFonts();
     expect(await systemCss(bytes, 1)).toEqual(['"Foo",ID,sans-serif']);
     expect(await systemCss(bytes, 1, [2])).toEqual(['"Foo",ID,serif']);
-    expect(await gate(bytes)).toMatch(/two fonts named Foo that are not embedded/);
+    expect(await gate(bytes)).toMatch(/two different fonts named Foo are not embedded/);
   });
 
   it('FIXED: redacting page 2 as a picture is refused by the first gate', async () => {
@@ -644,7 +644,7 @@ describe('review 10: what the gate now reads exactly (no false refusals)', () =>
     ).toMatch(refused);
   });
 
-  it('system fonts: two non-embedded fonts of one name and one class pass', async () => {
+  it('system fonts: one name and one class is refused too (review 11: the class is not modelled)', async () => {
     const font = (d: number) =>
       `<< /Type /Font /Subtype /TrueType /BaseFont /Foo /FirstChar 32 /LastChar 33 /Widths [500 500] /Encoding /WinAnsiEncoding /FontDescriptor ${d} 0 R >>`;
     const descriptor = (flags: number) =>
@@ -658,6 +658,6 @@ describe('review 10: what the gate now reads exactly (no false refusals)', () =>
           [13, descriptor(34 | 64)],
         ]),
       ),
-    ).toBe(null);
+    ).toMatch(/two different fonts named Foo are not embedded/);
   });
 });

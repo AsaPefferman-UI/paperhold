@@ -44,8 +44,8 @@ All notable changes to this project are documented here. The format is based on
   - a structure that makes the preview draw a page differently depending on which pages it
     drew before: a graphics state that is also used as a resource list, a page content stream
     with its own resources, two fonts the preview could mistake for one, a Type 3 font or
-    colour space that borrows resources from whichever page loaded it first, or two fonts of one
-    name that aren't embedded and fall back to different families.
+    colour space that borrows resources from whichever page loaded it first, a Type 3 font that
+    loads other fonts, or two different fonts of one name that aren't embedded.
 
   Edit PDF also checks that the preview's page list is its own: the same number of pages, each
   the same page. Before it offers the download, the editor reads the original and a copy of the

@@ -403,10 +403,10 @@ viewer opened at another page is covered by the gate, not the proof. The caches,
 | --- | --- | --- |
 | `nonBlendModesSet` (`hasBlendModes`) | an object is walked in two roles: an ExtGState (only its /BM read) and a resources dictionary (its /ExtGState and /XObject read) | `orderProblem` refuses an object that is both; the proof's in-order flags |
 | Content stream /Resources (`#getMergedResources`) | always: pdf.js merges them into the page's, core and pdf-lib ignore them, core's rewrite drops them | `orderProblem` refuses any page content stream with /Resources (none in the corpus) |
-| `fontAliases` on a /FontDescriptor, keyed by `preEvaluateFont`'s hash (leaves out /BaseFont and /Subtype) | two different fonts share a descriptor, a FirstChar-LastChar and an /Encoding name or reference, so their hashes can match and the first loaded is drawn for both | `orderProblem` refuses them however they are reached (a /Font map, an ExtGState's `/Font [ref size]`, a Type 0 whose /DescendantFonts is an array or not; review 10); fonts whose range or encoding differ hash differently and pass (pdfLaTeX and Chromium write them) |
-| `systemFontCache`, keyed by the normalized name (subset prefix stripped) | two different non-embedded fonts of one name: the first's `Font` appends its generic fallback (serif, sans-serif, monospace, from the descriptor's Serif and FixedPitch flags) to the cached CSS | `orderProblem` refuses two such fonts whose class differs (review 10); fonts of one class get the same CSS whatever the order |
+| `fontAliases` on a /FontDescriptor, keyed by `preEvaluateFont`'s hash (leaves out /BaseFont and /Subtype) | two different fonts share a descriptor and a FirstChar-LastChar, and their /Encoding hashes alike (pdf.js hashes a name's text, a reference's `toString()`, a dictionary's values: `/WinAnsiEncoding` and `<< /BaseEncoding /WinAnsiEncoding >>` match) | `orderProblem` refuses two fonts sharing a descriptor and a range, whatever their /Encoding (review 11), and takes as a font whatever a font position names, /Type unread: a /Font map, an ExtGState's `/Font [ref size]`, a Type 0's /DescendantFonts as an array or not. Fonts whose range differs pass (pdfLaTeX and Chromium write them) |
+| `systemFontCache`, keyed by the name pdf.js settles on (subset prefix stripped) | two different fonts reach it under one name: the first to guess a fallback appends it to the cached CSS. pdf.js's class comes from the widths (all equal: monospace, whatever /Flags says), the flags and the name, and its name is /FontName or /BaseFont by rules of its own (review 11) | `orderProblem` refuses two different fonts that may reach it under one name, the class not modelled: no font file or an empty one, not one of pdf.js's standard names (`PDFJS_STANDARD_FONT_NAMES`, checked against the worker), /FontName and /BaseFont both counted. Standard fonts repeated across dictionaries and embedded fonts of one name pass |
 | `fontCache` by reference | not order-dependent: one object, one font | — |
-| Type 3 glyphs without /Resources (`loadType3Data` uses the loading page's) | a glyph names a resource | `orderProblem` refuses it, reading the glyph with the content tokenizer: an operand of `Do`, `gs`, `Tf`, `sh`, `scn`/`SCN`, `BDC`/`DP`, a non-device space for `cs`/`CS` or an inline image's /CS (review 10: device colours, inline image keys, names in strings and comments pass) |
+| Type 3 glyphs (`loadType3Data`, built once and kept in `fontCache`) | without /Resources: a glyph names a resource (the loading page's are used). With them: the glyphs are built with the first loader's circular-reference set (a form drawn by a glyph is skipped when the font was first met inside it) and `ignoreErrors: false` for the fonts they load (a broken one becomes an ErrorFont for the document; review 11) | `orderProblem` reads each glyph with the content tokenizer and refuses a resource named without /Resources, and with them a `Tf`, or a `Do`, `gs`, `scn`/`SCN` or `sh` whose object reaches a font. Images, paths, colours and fontless forms pass (pdfTeX's bitmap fonts, Chromium's colour emoji) |
 | `globalColorSpaceCache` by reference, nested spaces included (`#subParse`: an Indexed or Pattern base, a Separation or DeviceN alternate, an ICC /Alternate) | a reference anywhere inside a colour space leads to a name the page's resources resolve (`/A [/Indexed 30 0 R …]` with object 30 `/CSX`, review 10) | `orderProblem` walks every colour space (resource maps, images' /ColorSpace, shadings' /ColorSpace, groups' /CS) and refuses one whose reference leads to a non-device name |
 | `globalImageCache` by reference, and its `#decodeFailedSet` | an image's colour space depends on resources; otherwise an image decodes (or fails to) the same on any page | `orderProblem` refuses an image whose own /ColorSpace is a named (non-device) space |
 | Per-page image caches (`LocalImageCache`, `_regionalImageCache` on each page's evaluator), inline images | not document-wide | — |
@@ -436,6 +436,17 @@ Also: the proof refused a removal under Paperhold's diagonal watermark ("text �
 run was removed"). The watermark's box crossed the removed title's and its middle lay inside
 it, so it was taken as what was left of the title. A piece of a split item must now keep its
 matrix and baseline.
+
+The eleventh review found the same family again, through the font caches: /Encoding spellings
+pdf.js hashes alike but the gate keyed apart, fonts whose /Type is not /Font, the system-font
+class (pdf.js derives it from the widths as well as the flags, and keys by a name of its own
+choosing), and Type 3 fonts with /Resources (circular references and `ignoreErrors` follow the
+first loader). The gate is now stricter rather than closer: the encoding is out of the alias
+key, any two fonts that may share a system-font name are refused, and a Type 3 glyph may not
+reach a font. The review 11 sweep (43 real files and Paperhold outputs) refuses none. The
+review also found the watermark fix refusing Paperhold's own OCR text: each OCR word has its own
+horizontal scale, and pdf.js gives a joined line the first word's. A piece of a split item now
+keeps the item's direction and vertical size, not its horizontal scale.
 
 ## Alternatives rejected
 

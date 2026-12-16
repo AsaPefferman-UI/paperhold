@@ -27,6 +27,7 @@ import {
   decodePDFRawStream,
 } from 'pdf-lib';
 import { decodeMismatch, inflateCapped } from './page.ts';
+import { PDFJS_STANDARD_FONT_NAMES } from './pdfjs-standard-fonts.ts';
 import { Tokenizer, type Token } from './tokenizer.ts';
 import {
   pdfjsEndstreamAt,
@@ -754,22 +755,33 @@ const DEVICE_SPACES = new Set([
 /** Font subtypes pdf.js loads as fonts of their own (a CID font only through a Type 0). */
 const FONT_SUBTYPES = new Set(['Type0', 'Type1', 'MMType1', 'TrueType', 'Type3', 'OpenType']);
 
+/** A resource a Type 3 glyph names: the operator and the name (a colour space for cs/CS). */
+interface GlyphUse {
+  op: string;
+  name: string;
+}
+
 /**
- * Whether a Type 3 glyph procedure names a resource: the operand of `Do`, `gs`, `Tf`, `sh`,
- * a pattern for `scn`/`SCN`, a non-device colour space for `cs`/`CS` or an inline image's
- * /CS, or a /Properties name for `BDC`/`DP`. Read with the content tokenizer, so names in
- * strings, comments and inline image data don't count. Unreadable data counts as a use.
+ * The resources a Type 3 glyph procedure names: the operand of `Do`, `gs`, `Tf`, `sh`, a
+ * pattern for `scn`/`SCN`, a non-device colour space for `cs`/`CS` or an inline image's /CS
+ * (op `BI`), or a /Properties name for `BDC`/`DP`. Read with the content tokenizer, so names in
+ * strings, comments and inline image data don't count. Null when the data can't be read
+ * surely (junk, an inline image whose end is uncertain, too many tokens).
  */
-function glyphUsesResources(data: Uint8Array): boolean {
+function glyphUses(data: Uint8Array): GlyphUse[] | null {
   const tok = new Tokenizer(data);
   const operands: Token[] = [];
+  const uses: GlyphUse[] = [];
   const name = (t: Token | undefined) => (t?.type === 'name' ? t.value : undefined);
+  const note = (op: string, n: string | undefined) => {
+    if (n !== undefined) uses.push({ op, name: n });
+  };
   try {
     for (let t = tok.next(), steps = 0; t; t = tok.next()) {
-      if (++steps > 1_000_000) return true;
-      if (t.type === 'junk') return true;
+      if (++steps > 1_000_000) return null;
+      if (t.type === 'junk') return null;
       if (t.type === 'inlineImage') {
-        if (!t.certain) return true;
+        if (!t.certain) return null;
         // The image dictionary: BI <key value>* ID. Only a named colour space uses resources.
         const head = new Tokenizer(data.subarray(t.start + 2, t.end));
         let key: string | undefined;
@@ -779,8 +791,8 @@ function glyphUsesResources(data: Uint8Array): boolean {
             continue;
           }
           if (key === 'CS' || key === 'ColorSpace') {
-            if (u.type === 'arrayStart') return true;
-            if (u.type === 'name' && !DEVICE_SPACES.has(u.value)) return true;
+            if (u.type === 'arrayStart') return null;
+            if (u.type === 'name' && !DEVICE_SPACES.has(u.value)) note('BI', u.value);
           }
           key = undefined;
         }
@@ -790,37 +802,31 @@ function glyphUsesResources(data: Uint8Array): boolean {
         operands.push(t);
         continue;
       }
-      const last = operands[operands.length - 1];
+      const last = name(operands[operands.length - 1]);
       switch (t.value) {
         case 'Do':
         case 'gs':
         case 'sh':
-          if (name(last) !== undefined) return true;
-          break;
-        case 'Tf':
-          if (name(operands[operands.length - 2]) !== undefined) return true;
-          break;
         case 'scn':
         case 'SCN':
-          if (name(last) !== undefined) return true;
-          break;
-        case 'cs':
-        case 'CS': {
-          const n = name(last);
-          if (n !== undefined && !DEVICE_SPACES.has(n)) return true;
-          break;
-        }
         case 'BDC':
         case 'DP':
-          if (name(last) !== undefined) return true;
+          note(t.value, last);
+          break;
+        case 'Tf':
+          note('Tf', name(operands[operands.length - 2]));
+          break;
+        case 'cs':
+        case 'CS':
+          if (last !== undefined && !DEVICE_SPACES.has(last)) note(t.value, last);
           break;
       }
       operands.length = 0;
     }
   } catch {
-    return true;
+    return null;
   }
-  return false;
+  return uses;
 }
 
 /**
@@ -838,14 +844,17 @@ function glyphUsesResources(data: Uint8Array): boolean {
  *   page's /Contents is checked directly, however else the stream is reached.
  * - font aliasing (`descriptor.fontAliases`): fonts sharing a /FontDescriptor and
  *   `preEvaluateFont`'s hash may be drawn with whichever was loaded first. Two different font
- *   dictionaries sharing a descriptor, a FirstChar-LastChar and an /Encoding name or reference
- *   are refused, however they are reached (a /Font map, an ExtGState's /Font, a Type 0's
- *   descendant, written as an array or not).
- * - `systemFontCache`, keyed by the font's name: the first non-embedded font of a name gives
- *   the cached CSS its generic fallback (serif, sans-serif, monospace). Two different
- *   non-embedded fonts with one name and different serif or fixed-pitch flags are refused.
- * - a Type 3 font without /Resources is drawn with the resources of the page that loaded it
- *   first (`loadType3Data`); refused when a glyph names a resource.
+ *   dictionaries sharing a descriptor and a FirstChar-LastChar are refused (the /Encoding is
+ *   left out: pdf.js hashes its spellings alike, review 11). A font is whatever a font
+ *   position names, /Type unread: a /Font map, an ExtGState's /Font, a Type 0's descendant.
+ * - `systemFontCache`, keyed by the font's name: the first font of a name to guess its
+ *   fallback (serif, sans-serif, monospace) gives it to every later one. Two different fonts
+ *   that may reach the cache under one name (no font file, or an empty one, and not one of
+ *   pdf.js's standard names; /FontName and /BaseFont both count) are refused.
+ * - Type 3 glyphs are built once for the document (`loadType3Data`): without /Resources with
+ *   the loading page's, so a glyph naming any resource is refused; with them, with the first
+ *   loader's circular-reference set and `ignoreErrors: false`, so a glyph that loads a font,
+ *   or draws a form, graphics state, pattern or shading reaching one, is refused.
  * - `globalColorSpaceCache`: every colour space parsed through a reference is cached by it,
  *   nested ones included (`#subParse`: an Indexed or Pattern base, a Separation or DeviceN
  *   alternate, an ICC /Alternate). Any reference inside a colour space (resources, an image's,
@@ -857,7 +866,7 @@ export function orderProblem(ctx: PDFContext, root: PDFRef): string | null {
   const asResources = new Set<string>();
   /** Font dictionaries (as text) by descriptor, and by system-font name with their class. */
   const byDescriptor = new Map<string, Set<string>>();
-  const bySystemName = new Map<string, Map<string, string>>();
+  const bySystemName = new Map<string, Set<string>>();
   const seen = new Set<PDFObject>();
   const key = (r: PDFRef) => `${r.objectNumber} ${r.generationNumber}`;
   const look = (o: PDFObject | undefined) => (o instanceof PDFRef ? ctx.lookup(o) : o);
@@ -908,7 +917,80 @@ export function orderProblem(ctx: PDFContext, root: PDFRef): string | null {
     }
     return null;
   };
-  const fontRole = (dict: PDFDict, subtype: string): string | null => {
+  const decoded = (o: PDFObject | undefined): Uint8Array | null => {
+    const p = look(o);
+    if (!(p instanceof PDFRawStream)) return null;
+    try {
+      return decodePDFRawStream(p).decode();
+    } catch {
+      return null;
+    }
+  };
+  /** Whether anything `o` reaches is a font, or a font map (a step limit counts as yes). */
+  const reachesFont = (o: PDFObject | undefined): boolean => {
+    const stack: (PDFObject | undefined)[] = [o];
+    const met = new Set<PDFObject>();
+    for (let steps = 0; stack.length > 0; steps++) {
+      if (steps > 100_000) return true;
+      const v = stack.pop();
+      if (v === undefined || met.has(v)) continue;
+      met.add(v);
+      if (v instanceof PDFRef) stack.push(ctx.lookup(v));
+      else if (v instanceof PDFArray) stack.push(...v.asArray());
+      else {
+        const d = v instanceof PDFDict ? v : v instanceof PDFStream ? v.dict : undefined;
+        if (!d) continue;
+        if (d.has(PDFName.of('Font')) || nameOf(d.get(PDFName.of('Type'))) === 'Font') return true;
+        for (const [k, x] of d.entries()) if (k.decodeText() !== 'Parent') stack.push(x);
+      }
+    }
+    return false;
+  };
+  /**
+   * Why a Type 3 font's glyphs could be built differently depending on where the font was first
+   * loaded, or null. `loadType3Data` builds the glyphs once for the document (`fontCache`):
+   * without /Resources with the loading page's resources, so no glyph may name a resource; with
+   * them, still with the first loader's circular-reference set and with `ignoreErrors: false`
+   * for the fonts the glyphs load (a broken one becomes an ErrorFont, cached for the document;
+   * review 11). Both need a font on the glyph's way: a form is skipped as circular only when
+   * the font was first met inside it, so the form reaches the font. So a glyph may not load a
+   * font (`Tf`), nor draw a form, graphics state, pattern or shading that reaches a font.
+   * Images, paths, colours and fontless forms stay allowed: pdfTeX's bitmap fonts and
+   * Chromium's colour emoji (a form of shadings per glyph) draw that way.
+   */
+  const type3Problem = (dict: PDFDict): string | null => {
+    const resources = dictOf(dict.get(PDFName.of('Resources')));
+    const kinds: Record<string, string> = {
+      Do: 'XObject',
+      gs: 'ExtGState',
+      scn: 'Pattern',
+      SCN: 'Pattern',
+      sh: 'Shading',
+    };
+    const procs = dictOf(dict.get(PDFName.of('CharProcs')));
+    for (const [, proc] of procs?.entries() ?? []) {
+      const data = decoded(proc);
+      const uses = data ? glyphUses(data) : null;
+      if (!uses) return 'a Type 3 font has a glyph that can’t be read';
+      for (const u of uses) {
+        if (!resources) return 'a Type 3 font without /Resources names a resource in a glyph';
+        if (u.op === 'Tf') return 'a Type 3 font’s glyph loads a font';
+        const kind = kinds[u.op];
+        if (kind === undefined) continue;
+        const entry = dictOf(resources.get(PDFName.of(kind)))?.get(PDFName.of(u.name));
+        if (entry === undefined || reachesFont(entry)) {
+          return 'a Type 3 font’s glyph draws something that loads a font';
+        }
+      }
+    }
+    return null;
+  };
+  /** Each font dictionary met (pdf.js loads whatever a font position names, /Type unread). */
+  const fontsDone = new Set<PDFDict>();
+  const fontRole = (dict: PDFDict): string | null => {
+    if (fontsDone.has(dict)) return null;
+    fontsDone.add(dict);
+    const subtype = nameOf(dict.get(PDFName.of('Subtype')));
     let font: PDFDict | undefined = dict;
     if (subtype === 'Type0') {
       // pdf.js reads /DescendantFonts as an array's first entry, or the font itself.
@@ -921,9 +1003,10 @@ export function orderProblem(ctx: PDFContext, root: PDFRef): string | null {
     const descriptor = dictOf(descriptorRaw);
     if (descriptorRaw instanceof PDFRef) {
       // pdf.js's alias key is the descriptor plus `preEvaluateFont`'s hash. Fonts whose
-      // FirstChar-LastChar (as pdf.js defaults them) or /Encoding name or reference differ hash
-      // differently and are never aliased (pdfLaTeX and Chromium share descriptors that way,
-      // review 10's sweep); the rest might be.
+      // FirstChar-LastChar (as pdf.js defaults them) differ hash differently and are never
+      // aliased (pdfLaTeX and Chromium share descriptors that way, review 10's sweep). The
+      // /Encoding is left out of the key (review 11: pdf.js hashes a name, a reference and a
+      // dictionary's values as text, so different spellings can hash alike).
       const int = (o: PDFObject | undefined, fallback: number) => {
         const v = look(o);
         return v instanceof PDFNumber && Number.isInteger(v.asNumber()) ? v.asNumber() : fallback;
@@ -931,60 +1014,42 @@ export function orderProblem(ctx: PDFContext, root: PDFRef): string | null {
       const composite = subtype === 'Type0';
       const first = int(font.get(PDFName.of('FirstChar')), 0);
       const last = int(font.get(PDFName.of('LastChar')), composite ? 0xffff : 0xff);
-      const encoding = dict.get(PDFName.of('Encoding'));
-      const spelled =
-        encoding === undefined
-          ? 'none'
-          : encoding instanceof PDFName || encoding instanceof PDFRef
-            ? encoding.toString()
-            : 'other';
-      const alias = `${key(descriptorRaw)} ${first}-${last} ${spelled} ${composite}`;
+      const alias = `${key(descriptorRaw)} ${first}-${last}`;
       const group = byDescriptor.get(alias) ?? new Set<string>();
       group.add(text);
       byDescriptor.set(alias, group);
       if (group.size > 1) return `two different fonts share font descriptor ${key(descriptorRaw)}`;
     }
-    if (subtype === 'Type3') {
-      if (!dictOf(dict.get(PDFName.of('Resources')))) {
-        const procs = dictOf(dict.get(PDFName.of('CharProcs')));
-        for (const [, proc] of procs?.entries() ?? []) {
-          const p = look(proc);
-          let data: Uint8Array | null = null;
-          if (p instanceof PDFRawStream) {
-            try {
-              data = decodePDFRawStream(p).decode();
-            } catch {
-              data = null;
-            }
-          }
-          if (!data || glyphUsesResources(data)) {
-            return 'a Type 3 font without /Resources names a resource in a glyph';
-          }
-        }
-      }
-      return null;
-    }
-    const embedded =
-      descriptor !== undefined &&
-      ['FontFile', 'FontFile2', 'FontFile3'].some((k) => descriptor.has(PDFName.of(k)));
+    if (subtype === 'Type3') return type3Problem(dict);
+    // systemFontCache: keyed by the name pdf.js settles on, the subset prefix stripped. The
+    // first font of a name to guess its fallback (serif, sans-serif or monospace, from the
+    // widths, the flags and the name) gives it to every later one. That class is not modelled:
+    // two different fonts that may reach the cache under one name are refused (review 11).
+    // A font reaches it when its file is missing or empty and its name is not one of pdf.js's
+    // standard fonts (drawn from the app's own data). Both /FontName and /BaseFont count as
+    // its name (pdf.js picks one of them).
+    const file = ['FontFile', 'FontFile2', 'FontFile3']
+      .map((k) => look(descriptor?.get(PDFName.of(k))))
+      .find((f) => f !== undefined);
+    const embedded = file instanceof PDFRawStream && file.contents.length > 0;
     if (embedded) return null;
-    const raw =
-      nameOf(descriptor?.get(PDFName.of('FontName'))) ?? nameOf(dict.get(PDFName.of('BaseFont')));
-    if (raw === undefined) return null;
-    // As getFontSubstitution keys it (the subset prefix stripped whatever the type: stricter).
-    const name = raw
-      .replace(/^[A-Z]{6}\+/, '')
-      .replaceAll(/[,_]/g, '-')
-      .replaceAll(/\s/g, '');
-    const flags = look(descriptor?.get(PDFName.of('Flags')));
-    const bits = flags instanceof PDFNumber ? flags.asNumber() : undefined;
-    const kind =
-      bits === undefined ? 'by name' : bits & 1 ? 'monospace' : bits & 2 ? 'serif' : 'sans-serif';
-    const group = bySystemName.get(name) ?? new Map<string, string>();
-    group.set(text, kind);
-    bySystemName.set(name, group);
-    if (new Set(group.values()).size > 1) {
-      return `two fonts named ${name} that are not embedded draw with different fallbacks`;
+    const names = new Set<string>();
+    for (const n of [
+      nameOf(descriptor?.get(PDFName.of('FontName'))),
+      nameOf(font.get(PDFName.of('BaseFont'))),
+    ]) {
+      if (n === undefined) continue;
+      const normal = n.replaceAll(/[,_]/g, '-').replaceAll(/\s/g, '');
+      if (PDFJS_STANDARD_FONT_NAMES.has(normal)) continue;
+      names.add(normal.replace(/^[A-Z]{6}\+/, ''));
+    }
+    for (const name of names) {
+      const group = bySystemName.get(name) ?? new Set<string>();
+      group.add(text);
+      bySystemName.set(name, group);
+      if (group.size > 1) {
+        return `two different fonts named ${name} are not embedded (pdf.js gives them one fallback)`;
+      }
     }
     return null;
   };
@@ -1019,15 +1084,29 @@ export function orderProblem(ctx: PDFContext, root: PDFRef): string | null {
         }
       }
     }
-    if ((type === 'Font' || type === undefined) && subtype && FONT_SUBTYPES.has(subtype)) {
-      if (type === 'Font' || dict.has(PDFName.of('BaseFont')) || subtype === 'Type3') {
-        const why = fontRole(dict, subtype);
-        if (why) return why;
-      }
+    if (type === 'Font' && subtype && FONT_SUBTYPES.has(subtype)) {
+      const why = fontRole(dict);
+      if (why) return why;
     }
     for (const [k, v] of dict.entries()) {
       const name = k.decodeText();
       if (name === 'Resources' && v instanceof PDFRef) asResources.add(key(v));
+      if (name === 'Font') {
+        // A font position, whatever the font's /Type says: a /Font map (resources, a form
+        // field's /DR) or an ExtGState's [font size]. A Type 0's descendant is read in fontRole.
+        const value = look(v);
+        const targets =
+          value instanceof PDFArray
+            ? [value.size() > 0 ? value.get(0) : undefined]
+            : value instanceof PDFDict
+              ? value.values()
+              : [];
+        for (const t of targets) {
+          const f = dictOf(t);
+          const why = f ? fontRole(f) : null;
+          if (why) return why;
+        }
+      }
       if (name === 'ExtGState') {
         const states = dictOf(v);
         for (const [, st] of states?.entries() ?? []) {

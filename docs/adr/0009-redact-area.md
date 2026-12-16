@@ -198,6 +198,25 @@ pdf.js shows is checked (another viewer reading a damaged file differently could
 else), other pages, bookmarks, attachments and metadata are not touched, and this is not
 certified redaction.
 
+### After release: readers that disagree on an object (1.6.1)
+
+pdf-lib, which core uses, and pdf.js, which the editor shows, can read a different object for
+the same number. pdf-lib resolves `N G R` only to `N G obj` and keeps the last definition of a
+number in the file. pdf.js follows the cross-reference table. For an object in an object
+stream it doesn't compare the generation, and it caches objects by number; for a plain object
+reached through a wrong generation it throws. In 1.6.0 a link listed with a wrong generation
+stayed under a text-only box with its address, and three files where the table and pdf-lib
+disagreed made core redact a copy of the page the user never saw, leaving the secret in the
+saved file (e2e tests in the real editor, Chromium and WebKit).
+
+1.6.1 refuses any removal from such a file (`invalid_input`); it does not try to read it the
+way pdf.js does. Core compares what pdf-lib parsed with the table before anything changes it
+(`readersDisagree`, `content/versions.ts`) and walks every reference the document reaches
+(`checkRefs`, `content/refs.ts`); the saved file passes both checks or no file is made. The
+"only what pdf.js shows is checked" limit above stands: this makes core and pdf.js agree, not
+every viewer. Files from producers with slightly-off tables are refused for removal and can
+be saved again in another app first.
+
 ## Alternatives rejected
 
 - **Black box plus text removal, always.** Leaves pictures, outlines, form XObjects and fields

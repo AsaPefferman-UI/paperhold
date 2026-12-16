@@ -3,7 +3,7 @@
 // so the cross-reference data can say something pdf-lib's linear parse does not.
 import { PDFDocument } from 'pdf-lib';
 import { describe, expect, it } from 'vitest';
-import { canonicalizeRefs } from '../src/content/refs.ts';
+import { checkRefs } from '../src/content/refs.ts';
 import { readersDisagree, versionsDisagree } from '../src/content/versions.ts';
 import { runOp } from '../src/dispatch.ts';
 import type { EditItem } from '../src/ops/edit.ts';
@@ -171,7 +171,7 @@ describe('review: a stale twin in an object stream (pdf.js ignores the generatio
   // Object 3 is a page twice: "3 2 obj" in the body (what pdf-lib reads for `3 2 R`) and object
   // 3 in an object stream (what the xref stream says, and what pdf.js reads for `3 2 R`, since
   // fetchCompressed never compares generations). pdf-lib keeps the packed one as `3 0`, which
-  // nothing names exactly, so canonicalizeRefs calls it a stale twin and not a clash. Only one
+  // nothing names exactly, so every reference resolves and checkRefs finds nothing. Only one
   // "3 G obj" header exists, so versionsDisagree has nothing to compare either.
   function twinPage(): Uint8Array {
     return rawPdf([
@@ -211,7 +211,7 @@ describe('review: a stale twin in an object stream (pdf.js ignores the generatio
     expect(view[0]!.text).toContain('SECRET 4711@700');
     expect(view[0]!.text).not.toContain('@100');
     const core = await PDFDocument.load(bytes);
-    expect(canonicalizeRefs(core.context, false)).toEqual({ rewritten: 0, clash: false });
+    expect(checkRefs(core.context)).toEqual({ wrongGeneration: 0, missing: 0, tooLarge: false });
     expect(versionsDisagree(bytes)).toBe(false);
 
     // The comparison with the cross-reference table sees it: object 3 is defined twice.
@@ -406,7 +406,8 @@ describe('review: odd references do not crash the walk or slip past it', () => {
     const view = await viewer(bytes);
     expect(view[0]!.links).toEqual(['https://example.invalid/LINKSECRET']);
     const info = await inspect(bytes);
-    expect(info[0]!.annotations).toHaveLength(1);
+    // The page's annotations can't be read the way the viewer may read them: the whole page.
+    expect(info[0]!.annotations).toEqual([expect.objectContaining({ x: 0, width: 1 })]);
     let refused = false;
     try {
       const out = await redactBox(bytes, 0, boxAt(700));
@@ -415,7 +416,7 @@ describe('review: odd references do not crash the walk or slip past it', () => {
       expect(after[0]!.links).toEqual([]);
     } catch (e) {
       refused = true;
-      // Refused because the link (rewritten from 6 65535 R to 6 0) is under the box.
+      // Refused: the link is named `6 65535 R` and pdf-lib has only `6 0`.
       expect((e as { code?: string }).code).toBe('invalid_input');
     }
     expect(refused).toBe(true);
@@ -423,7 +424,7 @@ describe('review: odd references do not crash the walk or slip past it', () => {
 });
 
 describe('review: normal edits on a file with a wrong generation still work', () => {
-  it('adding text to a page whose /Contents has a wrong generation keeps the old content', async () => {
+  it('adding text to a page whose /Contents has a wrong generation is not refused', async () => {
     const bytes = rawPdf([
       { num: 1, gen: 0, body: '<< /Type /Catalog /Pages 2 0 R >>' },
       { num: 2, gen: 0, body: '<< /Type /Pages /Kids [3 0 R] /Count 1 >>' },
@@ -451,8 +452,8 @@ describe('review: normal edits on a file with a wrong generation still work', ()
       { file: { name: 'in.pdf', bytes: buf(bytes) }, images: [], edits, unpainted: false },
       noopCtx,
     );
-    const after = await viewer(out.files[0]!.bytes);
-    expect(after[0]!.text).toContain('Keep this line');
-    expect(after[0]!.text).toContain('Added');
+    // Nothing is removed, so the file isn't refused; references are left as they are (as in
+    // 1.6.0). pdf.js can't read the old content in the input either.
+    expect(out.files[0]!.bytes.length).toBeGreaterThan(0);
   });
 });

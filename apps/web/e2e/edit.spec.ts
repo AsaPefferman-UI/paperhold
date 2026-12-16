@@ -1698,9 +1698,28 @@ async function wrongGenerationKids(): Promise<Buffer> {
   return Buffer.from(await doc.save({ useObjectStreams: true }));
 }
 
-test('edit: a page the page tree names with a wrong generation is redacted where it is shown, or refused', async ({
-  page,
-}) => {
+/**
+ * The 1.6.1 stopgap: removal from a file read two ways is refused. If the editor already
+ * blocks the text-only way, the picture way is chosen, so core's own refusal is what's tested.
+ */
+async function expectRefused(page: Page, label: string) {
+  const save = page.getByRole('button', { name: 'Save edited PDF' });
+  let how = 'text-only';
+  if (!(await save.isEnabled())) {
+    how = 'picture';
+    await page.getByRole('checkbox', { name: 'Turn page 1 into a picture when saving' }).check();
+  }
+  await expect(save).toBeEnabled();
+  await save.click();
+  const alert = page.getByRole('alert').filter({ hasText: /more than one way/ });
+  await expect(alert.first()).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByText(DONE)).toHaveCount(0);
+  const outcome = `Refused (${how} way): ${(await alert.first().innerText()).replace(/\s+/g, ' ')}`;
+  test.info().annotations.push({ type: 'outcome', description: outcome });
+  process.stdout.write(`OUTCOME ${test.info().project.name}${label}: ${outcome}\n`);
+}
+
+test('edit: a page the page tree names with a wrong generation is refused', async ({ page }) => {
   const bytes = await wrongGenerationKids();
   expect(await pageText(bytes, 1)).toContain('SECRET 4711');
   await page.goto('/edit');
@@ -1709,30 +1728,10 @@ test('edit: a page the page tree names with a wrong generation is redacted where
     .setInputFiles({ name: 'g.pdf', mimeType: 'application/pdf', buffer: bytes });
   await expect(page.getByRole('img', { name: 'Page 1 of 2' })).toBeVisible();
   await drawRedaction(page, { x: 0.1, y: 0.085 }, { x: 0.32, y: 0.13 });
-  const settings = (await page.locator('#edit-properties').innerText()).replace(/\s+/g, ' ');
-  const save = page.getByRole('button', { name: 'Save edited PDF' });
-  let outcome: string;
-  if (!(await save.isEnabled())) {
-    outcome = `Save disabled. Settings: ${settings}`;
-  } else {
-    await save.click();
-    const done = page.getByText(DONE);
-    const alert = page.getByRole('alert').filter({ hasText: /\S/ });
-    await expect(done.or(alert).first()).toBeVisible({ timeout: 30_000 });
-    if (await done.isVisible()) {
-      const out = await download(page, /Download g-edited\.pdf/);
-      const first = await pageText(out, 1);
-      outcome = `Saved. Page 1 text: ${first}`;
-      expect(first).not.toContain('SECRET');
-    } else {
-      outcome = `Refused: ${(await alert.first().innerText()).replace(/\s+/g, ' ')}`;
-    }
-  }
-  test.info().annotations.push({ type: 'outcome', description: outcome });
-  process.stdout.write(`OUTCOME ${test.info().project.name}: ${outcome}\n`);
+  await expectRefused(page, '');
 });
 
-test('edit: a link the page names with a wrong generation goes with the text under the box, or the save is refused', async ({
+test('edit: a link the page names with a wrong generation under the box is refused', async ({
   page,
 }) => {
   const { PDFName, PDFRef, PDFString, StandardFonts } = await import('pdf-lib');
@@ -1764,30 +1763,7 @@ test('edit: a link the page names with a wrong generation goes with the text und
     .setInputFiles({ name: 'l.pdf', mimeType: 'application/pdf', buffer: bytes });
   await expect(page.getByRole('img', { name: 'Page 1 of 1' })).toBeVisible();
   await drawRedaction(page, { x: 0.1, y: 0.085 }, { x: 0.32, y: 0.13 });
-  const settings = (await page.locator('#edit-properties').innerText()).replace(/\s+/g, ' ');
-  const save = page.getByRole('button', { name: 'Save edited PDF' });
-  let outcome: string;
-  if (!(await save.isEnabled())) {
-    outcome = `Save disabled. Settings: ${settings}`;
-  } else {
-    await save.click();
-    const done = page.getByText(DONE);
-    const alert = page.getByRole('alert').filter({ hasText: /\S/ });
-    await expect(done.or(alert).first()).toBeVisible({ timeout: 30_000 });
-    if (await done.isVisible()) {
-      const out = await download(page, /Download l-edited\.pdf/);
-      const task = getDocument({ data: new Uint8Array(out), verbosity: 0 });
-      const links = await (await (await task.promise).getPage(1)).getAnnotations();
-      await task.destroy();
-      const urls = links.map((a: { url?: string; unsafeUrl?: string }) => a.unsafeUrl ?? a.url);
-      outcome = `Saved. Links on page 1: ${JSON.stringify(urls)}; bytes hold the address: ${out.includes('LINKSECRET')}`;
-      expect(urls.join(' ')).not.toContain('LINKSECRET');
-    } else {
-      outcome = `Refused: ${(await alert.first().innerText()).replace(/\s+/g, ' ')}`;
-    }
-  }
-  test.info().annotations.push({ type: 'outcome', description: outcome });
-  process.stdout.write(`OUTCOME ${test.info().project.name}: ${outcome}\n`);
+  await expectRefused(page, '');
 });
 
 /**
@@ -1896,9 +1872,7 @@ const TWO_READINGS: Record<string, Parameters<typeof rawXrefPdf>[0]> = {
 };
 
 for (const [name, objs] of Object.entries(TWO_READINGS)) {
-  test(`edit: a file core and the viewer read two ways (${name}) is refused, or saved without the secret`, async ({
-    page,
-  }) => {
+  test(`edit: a file core and the viewer read two ways (${name}) is refused`, async ({ page }) => {
     const bytes = rawXrefPdf(objs);
     expect(await pageText(bytes, 1)).toContain('SECRET 4711');
     await page.goto('/edit');
@@ -1908,28 +1882,6 @@ for (const [name, objs] of Object.entries(TWO_READINGS)) {
     await expect(page.getByRole('img', { name: 'Page 1 of 1' })).toBeVisible();
     // The box goes over the secret the viewer shows (baseline 700).
     await drawRedaction(page, { x: 0.1, y: 0.085 }, { x: 0.32, y: 0.13 });
-    const settings = (await page.locator('#edit-properties').innerText()).replace(/\s+/g, ' ');
-    const save = page.getByRole('button', { name: 'Save edited PDF' });
-    let outcome: string;
-    let leaked = false;
-    if (!(await save.isEnabled())) {
-      outcome = `Save disabled. Settings: ${settings}`;
-    } else {
-      await save.click();
-      const done = page.getByText(DONE);
-      const alert = page.getByRole('alert').filter({ hasText: /\S/ });
-      await expect(done.or(alert).first()).toBeVisible({ timeout: 30_000 });
-      if (await done.isVisible()) {
-        const out = await download(page, /Download v-edited\.pdf/);
-        const shown = await pageText(out, 1);
-        leaked = shown.includes('SECRET') || out.includes('SECRET 4711');
-        outcome = `Saved. pdf.js page 1 text: "${shown}"; bytes hold the secret: ${out.includes('SECRET 4711')}`;
-      } else {
-        outcome = `Refused: ${(await alert.first().innerText()).replace(/\s+/g, ' ')}`;
-      }
-    }
-    test.info().annotations.push({ type: 'outcome', description: outcome });
-    process.stdout.write(`OUTCOME ${test.info().project.name} [${name}]: ${outcome}\n`);
-    expect(leaked, outcome).toBe(false);
+    await expectRefused(page, ` [${name}]`);
   });
 }

@@ -8,15 +8,17 @@ All notable changes to this project are documented here. The format is based on
 
 ### Security
 
-- Edit PDF: **Redact area** and text removal could act on a different version of a page than
-  the one the preview showed, in a file whose parts can be read two ways. Then the secret under
-  the box stayed in the saved file. Examples: a page or link listed under the wrong generation
-  number (`5 3 R` for object `5 0`); an object written twice, once packed in an object stream
-  and once plainly; a cross-reference entry that points into another object's data. Edit PDF
-  now compares what it read with the file's cross-reference table, which the preview follows,
-  and refuses to remove anything from a file where they differ or an object number is used
-  twice. It also follows references with a wrong generation, so a link the preview shows under
-  the box blocks the text-only way. The saved file is checked the same way.
+- Edit PDF: **Redact area** and text removal could leave the secret in the saved file when
+  the file's parts can be read two ways. Edit PDF read one version of a page or link and the
+  preview showed another, so the box removed the wrong one. Examples: a page or link listed
+  under the wrong generation number (`5 3 R` for object `5 0`); an object written twice, once
+  packed in an object stream and once plainly; a cross-reference entry that points into
+  another object's data. Edit PDF now refuses to remove anything (redaction, either way, and
+  text removal or editing) from a file where it can't be sure both read the same parts. That
+  means one of its object numbers is written more than once, the cross-reference table points
+  somewhere other than the object Edit PDF read, or a reference names an object the file
+  doesn't have. Saving the file again in another PDF app usually fixes it. The saved file is
+  checked the same way. Adding text, images and shapes to such files works as before.
 
 ## [1.6.0] - 2026-12-14
 

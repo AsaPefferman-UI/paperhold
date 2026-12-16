@@ -1,18 +1,9 @@
-import AxeBuilder from '@axe-core/playwright';
 import type { Page } from '@playwright/test';
 import { PAGES, TOOLS } from '../src/tools.ts';
+import AxeBuilder from './axe.ts';
 import { expect, fixture, test } from './fixtures.ts';
 
 const TAGS = ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'];
-
-// Quarantined in Firefox: on GitHub's Linux runners Firefox's page process crashes inside the axe
-// scan on random pages (different ones each run, empty pages included). Cause not identified;
-// tracked in docs/STATUS.md (Known gaps). Every axe scan still runs in Chromium and WebKit, and all
-// functional tests still run in Firefox.
-test.skip(
-  ({ browserName }) => browserName === 'firefox',
-  'Firefox page process crashes intermittently inside axe on CI (see STATUS)',
-);
 
 async function expectNoAxeViolations(page: Page) {
   // Let colour transitions finish first: axe measured a button halfway through its

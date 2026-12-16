@@ -13,6 +13,12 @@ All notable changes to this project are documented here. The format is based on
   for the same reason. On a 200 MB file, showing a page's existing text takes about half as long, and
   the tab needs about 400 MB less memory while saving.
 
+- Images to PDF keeps the colours of iPhone photos. Their HEIC files (and JPEGs and PNGs from
+  many phones and cameras) carry a Display P3 or other wide-gamut colour profile. The PDF used
+  to drop it, so reds and greens came out duller. The photo's profile is now embedded with
+  the image so PDF viewers show the original colours. Images without a profile, or with an
+  sRGB one, are embedded exactly as before.
+
 ## [1.6.0] - 2026-12-14
 
 ### Added

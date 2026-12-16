@@ -1,5 +1,6 @@
-import { degrees, PDFDocument, type PDFImage } from 'pdf-lib';
+import { degrees, PDFDocument, type PDFImage, type PDFRef } from 'pdf-lib';
 import { PdfToolsError } from '../errors.ts';
+import { attachIccProfile, embeddedIccProfile } from '../icc.ts';
 import {
   declaredPixels,
   jpegOrientation,
@@ -34,10 +35,13 @@ export async function imagesToPdf(args: ImagesToPdfArgs, ctx: OpContext): Promis
   if (!['fit', 'a4', 'letter'].includes(args.pageSize)) throw new PdfToolsError('invalid_input');
   const margin = Math.min(Math.max(0, Number(args.margin) || 0), 144);
   const doc = await PDFDocument.create();
+  const profiles = new Map<string, PDFRef>();
   for (const [i, file] of args.files.entries()) {
     let bytes: Uint8Array = new Uint8Array(file.bytes);
     let format = sniffImage(bytes);
     let turn: 0 | 90 | 180 | 270 = 0;
+    // Read before decoding: the HEIC decoder returns raw pixels and drops the profile.
+    const profile = embeddedIccProfile(bytes, format);
     if (format === 'jpeg') turn = orientationDegrees(jpegOrientation(bytes));
     if (format !== 'jpeg' && format !== 'png') {
       if (format === 'unknown') {
@@ -85,6 +89,7 @@ export async function imagesToPdf(args: ImagesToPdfArgs, ctx: OpContext): Promis
         `${file.name}: this image is damaged or could not be decoded.`,
       );
     }
+    if (profile) await attachIccProfile(doc, image, profile, profiles);
     // Size as displayed (after EXIF rotation).
     const sideways = turn === 90 || turn === 270;
     const iw = sideways ? image.height : image.width;

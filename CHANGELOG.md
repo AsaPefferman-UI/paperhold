@@ -45,7 +45,14 @@ All notable changes to this project are documented here. The format is based on
     drew before: a graphics state that is also used as a resource list, a page content stream
     with its own resources, two fonts the preview could mistake for one, a Type 3 font or
     colour space that borrows resources from whichever page loaded it first, a Type 3 font that
-    loads other fonts, or two different fonts of one name that aren't embedded.
+    loads other fonts, or two different fonts of one name that aren't embedded (a font file
+    the preview can't read counts as not embedded).
+
+  Turning a page into a picture (Redact area) is also refused when that page's fonts could be
+  mistaken by the preview for fonts elsewhere in the file: a different font sharing its
+  description or its name, or a Type 3 font that loads fonts or borrows resources. Most
+  multi-page files from Chrome and LaTeX are refused this way; remove text with text-only boxes
+  in them instead.
 
   Edit PDF also checks that the preview's page list is its own: the same number of pages, each
   the same page. Before it offers the download, the editor reads the original and a copy of the

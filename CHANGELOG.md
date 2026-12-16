@@ -26,6 +26,9 @@ All notable changes to this project are documented here. The format is based on
     match the pages under it, a page without its type, or the same page listed twice);
   - a stream's stated length is missing, or differs from the data Edit PDF read (the two can
     then end the stream in different places);
+  - a compressed group of objects (an object stream) or the cross-reference table is stored
+    with decoding settings Edit PDF's PDF library doesn't apply but the preview does (a
+    predictor, or the short keys `/F` and `/DP`), so the two could read different objects;
   - a reference names an object the file doesn't have.
 
   Edit PDF also checks that the preview's page list is its own: the same number of pages, each
@@ -35,7 +38,8 @@ All notable changes to this project are documented here. The format is based on
   The editor then checks the removed words are gone from all the text of every page of the
   saved file, apart from text you added. Pictures and drawings on pages you didn't edit are not
   compared. Saving the file again in another PDF app usually fixes a refused file, including
-  one with a wrong page count, a page listed twice or a wrong stream length. Adding text, images and shapes to such files works as
+  one with a wrong page count, a page listed twice, a wrong stream length or an unusual object
+  stream. Adding text, images and shapes to such files works as
   before.
 
 ### Fixed

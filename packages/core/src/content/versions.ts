@@ -773,7 +773,9 @@ export function pageTreeProblem(ctx: PDFContext, root: PDFRef): string | null {
     const type = node.get(PDFName.of('Type'));
     const kids = node.get(PDFName.of('Kids'));
     if (type === PDFName.of('Page')) {
-      return kids === undefined ? 1 : `page ${key} also has /Kids`;
+      if (kids !== undefined) return `page ${key} also has /Kids`;
+      const why = inheritedAnnots(ctx, node);
+      return why ? `page ${key} ${why}` : 1;
     }
     if (type !== PDFName.of('Pages')) return `page tree node ${key} is neither /Page nor /Pages`;
     const list = kids instanceof PDFRef ? ctx.lookup(kids) : kids;
@@ -795,6 +797,32 @@ export function pageTreeProblem(ctx: PDFContext, root: PDFRef): string | null {
   };
   const n = leaves(top, 0);
   return typeof n === 'string' ? n : null;
+}
+
+/**
+ * Why pdf.js may read a page's annotations from elsewhere than the page, or null. pdf.js reads
+ * /Annots as inheritable (`Page.annotations`, `getInheritableProperty`: up the /Parent chain,
+ * stopping at an object met before), so a page without its own takes an ancestor's; pdf-lib
+ * and core read only the page's. Any /Annots up the chain is refused, whether or not the page has its own, so
+ * an edit that empties the page's own can't uncover one (review of #57, B1).
+ */
+function inheritedAnnots(ctx: PDFContext, page: PDFDict): string | null {
+  const visited = new Set<string>();
+  let raw: PDFObject | undefined = page.get(PDFName.of('Parent'));
+  for (let n = 0; raw !== undefined; n++) {
+    if (n > 64) return 'has too long a /Parent chain to check for annotations';
+    if (raw instanceof PDFRef) {
+      if (visited.has(String(raw))) return null;
+      visited.add(String(raw));
+    }
+    const up = ctx.lookup(raw);
+    if (!(up instanceof PDFDict)) return null;
+    if (up.has(PDFName.of('Annots'))) {
+      return 'inherits /Annots from its page tree, which pdf.js reads as the page’s annotations and pdf-lib does not';
+    }
+    raw = up.get(PDFName.of('Parent'));
+  }
+  return null;
 }
 
 /** Colour space names pdf.js resolves without the page's resources (ColorSpaceUtils.#parse). */

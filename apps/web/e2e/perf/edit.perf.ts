@@ -7,6 +7,9 @@
 //   firstTextMs: the click on Existing text -> the first existing-text outline is in the page.
 //   saveMs:      the click on Save, with one piece of text removed -> the "Done" message. It
 //                includes the core check and the pdf.js read-back of every page (checkRemoved).
+//   proofMs:     of saveMs, the removal proof (lib/proof.ts): pdf.js reads every page of the
+//                original and of the saved file, and renders the edited page of each.
+// PERF_FILES picks files (comma-separated names from large-files.ts).
 // Memory, Chromium only (WebKit has no API for it, so it reports times only):
 //   jsHeapMB:   the largest performance.memory.usedJSHeapSize, polled every 50 ms. The main
 //               thread's JS heap: no workers, no ArrayBuffer contents.
@@ -23,7 +26,11 @@ import { expect, test } from '../fixtures.ts';
 import { largeFile, type LargeFile } from './large-files.ts';
 
 const RUNS = Number(process.env.PERF_RUNS ?? 3);
-const FILES: LargeFile[] = ['text-heavy', 'image-heavy'];
+const FILES: LargeFile[] = (process.env.PERF_FILES?.split(',') as LargeFile[] | undefined) ?? [
+  'text-heavy',
+  'thousand-pages',
+  'image-heavy',
+];
 const MB = 1024 * 1024;
 const LONG = { timeout: 5 * 60_000 };
 const DONE = 'Done on this device. Nothing was uploaded.';
@@ -147,6 +154,9 @@ for (const name of FILES) {
         firstPageMs: ms('pick', 'firstPage'),
         firstTextMs: ms('textOn', 'firstText'),
         saveMs: ms('saveStart', 'saveDone'),
+        proofMs: await page.evaluate(() =>
+          Math.round(performance.getEntriesByName('paperhold-proof')[0]?.duration ?? -1),
+        ),
         jsHeapMB: mbOrNull(p.jsHeap),
         rendererMB: browserName === 'chromium' ? mbOrNull(await rendererPeak(browser)) : null,
       };

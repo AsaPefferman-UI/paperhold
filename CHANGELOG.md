@@ -13,12 +13,22 @@ All notable changes to this project are documented here. The format is based on
   preview showed another, so the box removed the wrong one. Examples: a page or link listed
   under the wrong generation number (`5 3 R` for object `5 0`); an object written twice, once
   packed in an object stream and once plainly; a cross-reference entry that points into
-  another object's data. Edit PDF now refuses to remove anything (redaction, either way, and
-  text removal or editing) from a file where it can't be sure both read the same parts. That
-  means one of its object numbers is written more than once, the cross-reference table points
-  somewhere other than the object Edit PDF read, or a reference names an object the file
-  doesn't have. Saving the file again in another PDF app usually fixes it. The saved file is
-  checked the same way. Adding text, images and shapes to such files works as before.
+  another object's data; a damaged table the preview rebuilds its own way. Edit PDF now
+  refuses to remove anything (redaction, either way, and text removal or editing) when one of
+  these is true:
+  - something comes before the `%PDF-` header;
+  - the cross-reference table can't be read, or its newest section names no catalog;
+  - an object number is written more than once, in any generation (this includes a freed
+    number reused by a later update);
+  - an object header can be read more than one way (split by a comment, or a number too long);
+  - the table points somewhere other than the object Edit PDF read;
+  - a reference names an object the file doesn't have.
+
+  Before it offers the download, the editor also reads the original and a copy of the result
+  with the preview's own reader. Every page must be the same, apart from the text Edit PDF
+  removed. If anything else differs, nothing is saved. Saving the file again in another PDF
+  app usually fixes a refused file. Adding text, images and shapes to such files works as
+  before.
 
 ### Fixed
 

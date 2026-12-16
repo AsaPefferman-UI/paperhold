@@ -108,3 +108,36 @@ export async function expectMatchesGolden(
     tolerance,
   );
 }
+
+/** pdf.js's reading of every page (the removal proof's input), as the editor gathers it. */
+export async function proofReadings(
+  bytes: Uint8Array,
+): Promise<import('../src/proof.ts').PageReading[]> {
+  const { readPage } = await import('../src/proof.ts');
+  const task = openWithPdfjs(bytes);
+  const doc = await task.promise;
+  const out = [];
+  for (let i = 1; i <= doc.numPages; i++) out.push(await readPage(await doc.getPage(i)));
+  await task.destroy();
+  return out;
+}
+
+/**
+ * The editor's proof, without rendering: page count, then every page compared, with the runs
+ * core reported removed (boxes from inspectText) allowed to be gone. Null when it passes.
+ */
+export async function proofOf(
+  original: Uint8Array,
+  saved: Uint8Array,
+  removed: Map<number, import('../src/ops/inspect-text.ts').FractionBox[]> = new Map(),
+  pictures: Set<number> = new Set(),
+): Promise<string | null> {
+  const { proofDifference } = await import('../src/proof.ts');
+  const [a, b] = await Promise.all([proofReadings(original), proofReadings(saved)]);
+  if (a.length !== b.length) return 'the page count differs';
+  for (let i = 0; i < a.length; i++) {
+    const why = proofDifference(a[i]!, b[i]!, removed.get(i) ?? [], pictures.has(i));
+    if (why) return `page ${i + 1}: ${why}`;
+  }
+  return null;
+}

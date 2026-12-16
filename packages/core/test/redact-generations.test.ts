@@ -5,7 +5,7 @@
 import { PDFArray, PDFDict, PDFDocument, PDFName, PDFRef, PDFString, StandardFonts } from 'pdf-lib';
 import { describe, expect, it } from 'vitest';
 import { checkRefs, wrongGeneration } from '../src/content/refs.ts';
-import { readersDisagree } from '../src/content/versions.ts';
+import { readersDisagree, strayHeader } from '../src/content/versions.ts';
 import { allAnnotationRects } from '../src/content/redact.ts';
 import { runOp } from '../src/dispatch.ts';
 import type { EditItem } from '../src/ops/edit.ts';
@@ -372,16 +372,50 @@ describe("readersDisagree: pdf-lib's objects against the cross-reference table",
     expect(readersDisagree(b, (await load(b)).context)).toMatch(/differs/);
   });
 
-  it('an unreadable table is not a disagreement unless some number is written twice', async () => {
+  it('an unreadable table is refused (how pdf.js would rebuild it is not modelled)', async () => {
     const doc = await PDFDocument.create();
     doc.addPage([612, 792]);
     const good = latin1(await doc.save({ useObjectStreams: false }));
     const broken = good.replace(/startxref\s+\d+/, 'startxref\n999999999');
     const b = Uint8Array.from(broken, (c) => c.charCodeAt(0));
-    expect(readersDisagree(b, (await load(b)).context)).toBe(null);
-    const twice = broken.replace('%%EOF', '%%EOF\n1 0 obj\n<< /Twin true >>\nendobj\n');
-    const t = Uint8Array.from(twice, (c) => c.charCodeAt(0));
-    expect(readersDisagree(t, (await load(t)).context)).toMatch(/written twice/);
+    expect(readersDisagree(b, (await load(b)).context)).toMatch(/can't be read/);
+  });
+
+  describe('the first gate refuses what it cannot compare', () => {
+    const base = async () => {
+      const doc = await PDFDocument.create();
+      doc.addPage([612, 792]);
+      return latin1(await doc.save({ useObjectStreams: false }));
+    };
+    const bytes = (s: string) => Uint8Array.from(s, (c) => c.charCodeAt(0));
+    const why = async (s: string) => readersDisagree(bytes(s), (await load(bytes(s))).context);
+
+    it('bytes before %PDF-', async () => {
+      expect(await why(`junk\n${await base()}`)).toMatch(/before the %PDF- header/);
+    });
+
+    it('a newest trailer without /Root', async () => {
+      const s = (await base()).replace(/\/Root \d+ 0 R/, '');
+      // pdf-lib still finds the catalog by scanning; the table names none.
+      expect(await why(s)).not.toBe(null);
+    });
+
+    for (const [name, header] of [
+      ['a generation of six digits', '3 000000 obj'],
+      ['an object number of eleven digits', '12345678901 0 obj'],
+      ['a header split by a comment', '3 0 %x\nobj'],
+    ] as const) {
+      it(`an "obj" keyword the header scan does not count: ${name}`, async () => {
+        const s = (await base()).replace('%%EOF', `%%EOF\n% ${header} << >>\n`);
+        expect(strayHeader(bytes(s))).not.toBe(null);
+        expect(await why(s)).toMatch(/object header at byte \d+/);
+      });
+    }
+
+    it('the word "obj" in text, and "endobj", are not headers', async () => {
+      const s = `${await base()}\n(an obj here) (3 0 endobj)\n`;
+      expect(strayHeader(bytes(s))).toBe(null);
+    });
   });
 });
 

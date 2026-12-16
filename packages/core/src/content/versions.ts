@@ -7,9 +7,11 @@
 // file can make them disagree; then the editor would show (and pdf.js check) one version of a
 // page while core edits another. Removal is refused for such a file.
 //
-// Only objects defined more than once can disagree, so the table is read only when there are
-// duplicates. An unreadable table means pdf.js rebuilds it by scanning the file, keeping the
-// last definition like pdf-lib, so that is not a disagreement.
+// `versionsDisagree` (the older check) reads the table only when an object number has two
+// headers. `readersDisagree` compares every object the document reaches with the table, and
+// refuses whatever it can't compare: an unreadable table, bytes before the header, a header it
+// doesn't count. How pdf.js reads a damaged file is not modelled; such files are refused, and
+// the editor then compares what pdf.js shows of the original and of the saved file.
 import {
   PDFArray,
   PDFContext,
@@ -88,6 +90,56 @@ export function definitions(bytes: Uint8Array): Map<number, number[]> {
   }
   return out;
 }
+
+/**
+ * The offset of an "obj" keyword that a reader could take as an object header but `definitions`
+ * doesn't count, or null: one right after digits that don't make a counted header (a
+ * generation of 6 or more digits, a number of 11 or more), or one on the line after a comment
+ * (pdf.js skips comments between a header's tokens, so `3 0 %x` + newline + `obj` is a header to
+ * it). Other "obj" words (in text, after letters) are not headers to anyone.
+ */
+export function strayHeader(bytes: Uint8Array): number | null {
+  const counted = new Set<number>();
+  for (const list of definitions(bytes).values()) for (const at of list) counted.add(at);
+  for (let p = bytes.indexOf(0x6f); p !== -1; p = bytes.indexOf(0x6f, p + 1)) {
+    if (bytes[p + 1] !== 0x62 || bytes[p + 2] !== 0x6a) continue;
+    if (p + 3 < bytes.length && isWord(bytes[p + 3]!)) continue;
+    if (p > 0 && isWord(bytes[p - 1]!)) continue; // "endobj", or a longer word
+    let i = p - 1;
+    let lines = 0;
+    while (i >= 0 && isSpace(bytes[i]!)) {
+      if (bytes[i] === 0x0a || bytes[i] === 0x0d) lines++;
+      i--;
+    }
+    if (i < 0) continue;
+    if (isDigit(bytes[i]!)) {
+      // The header `definitions` would count ends here: find where its number starts.
+      let k = i;
+      while (k >= 0 && isDigit(bytes[k]!)) k--;
+      while (k >= 0 && isSpace(bytes[k]!)) k--;
+      let start = k;
+      while (start >= 0 && isDigit(bytes[start]!)) start--;
+      if (!counted.has(start + 1)) return p;
+      continue;
+    }
+    if (lines > 0) {
+      // Does the line that ends at i hold a comment?
+      for (let k = i; k >= 0 && bytes[k] !== 0x0a && bytes[k] !== 0x0d; k--) {
+        if (bytes[k] === 0x25) return p;
+      }
+    }
+  }
+  return null;
+}
+
+/** Whether the file starts with its header, as pdf-lib and pdf.js count offsets alike. */
+const startsWithHeader = (bytes: Uint8Array) =>
+  bytes.length >= 5 &&
+  bytes[0] === 0x25 &&
+  bytes[1] === 0x50 &&
+  bytes[2] === 0x44 &&
+  bytes[3] === 0x46 &&
+  bytes[4] === 0x2d;
 
 const latin1 = (bytes: Uint8Array, from: number, to: number) =>
   new TextDecoder('latin1').decode(bytes.subarray(Math.max(0, from), Math.min(bytes.length, to)));
@@ -422,12 +474,14 @@ function sameObject(a: PDFObject, b: PDFObject): boolean {
  * reached or not), that the table lists it in use, at an offset holding that same object with
  * that generation or at that index of an object stream, and that the two are the same object.
  * Also that both take /Root from the same place. Run on what pdf-lib parsed, before anything
- * changes it.
- *
- * An unreadable table makes pdf.js rebuild one by scanning the file; then any object number
- * written more than once could be read either way, and the rest is checked without the table.
- * Either way, an object pdf-lib could not parse, or one that would not read back the same once
+ * changes it. An object pdf-lib could not parse, or one that would not read back the same once
  * saved, is a disagreement.
+ *
+ * What this can't compare is refused rather than guessed: a table it can't read, a newest
+ * trailer without /Root, bytes before `%PDF-` (pdf.js counts offsets from the header), and an
+ * "obj" keyword `definitions` doesn't count (`strayHeader`). This does not model how pdf.js
+ * reads a damaged file. It is a first gate; the editor's proof (`proofDifference`, proof.ts)
+ * compares what pdf.js shows of the original and of the saved file.
  */
 export function readersDisagree(bytes: Uint8Array, ctx: PDFContext): string | null {
   const mine = new Map<number, [PDFRef, PDFObject]>();
@@ -435,20 +489,15 @@ export function readersDisagree(bytes: Uint8Array, ctx: PDFContext): string | nu
     if (mine.has(ref.objectNumber)) return `object ${ref.objectNumber} is defined more than once`;
     mine.set(ref.objectNumber, [ref, obj]);
   }
+  if (!startsWithHeader(bytes)) return 'something comes before the %PDF- header';
+  const stray = strayHeader(bytes);
+  if (stray !== null) return `an object header at byte ${stray} can be read in more than one way`;
   const table = readTables(bytes);
-  if (!table) {
-    for (const [num, list] of definitions(bytes)) {
-      if (list.length > 1)
-        return `the cross-reference table can't be read and object ${num} is written twice`;
-    }
-  }
+  if (!table) return "the cross-reference table can't be read";
+  if (table.root === null) return 'the newest trailer names no /Root';
   const root = ctx.trailerInfo.Root;
   if (!(root instanceof PDFRef)) return 'the document has no /Root reference';
-  if (
-    table &&
-    table.root !== null &&
-    table.root !== `${root.objectNumber} ${root.generationNumber}`
-  ) {
+  if (table.root !== `${root.objectNumber} ${root.generationNumber}`) {
     return 'the cross-reference table names a different /Root';
   }
   const packs = new Map<number, { data: Uint8Array; first: number; pairs: number[] } | null>();
@@ -468,21 +517,19 @@ export function readersDisagree(bytes: Uint8Array, ctx: PDFContext): string | nu
     seen.add(num);
     if (seen.size > MAX_COMPARED) return 'the file is too large to compare';
     const kept = mine.get(num);
-    const listed = table?.entries.get(num);
+    const listed = table.entries.get(num);
     if (!kept) {
       if (listed && listed.type !== 0) return `object ${num} is listed but not read`;
       continue; // nothing to either reader
     }
     // pdf-lib keeps an object it can't parse as raw bytes; pdf.js may read something there.
     if (kept[1] instanceof PDFInvalidObject) return `object ${num} can't be read`;
-    if (table) {
-      const theirs = tableObject(bytes, table, num, ctx, packs);
-      if (!theirs) return `object ${num} is not where the cross-reference table says`;
-      if (theirs.gen !== kept[0].generationNumber) {
-        return `object ${num} has another generation in the cross-reference table`;
-      }
-      if (!sameObject(kept[1], theirs.obj)) return `object ${num} differs from the one listed`;
+    const theirs = tableObject(bytes, table, num, ctx, packs);
+    if (!theirs) return `object ${num} is not where the cross-reference table says`;
+    if (theirs.gen !== kept[0].generationNumber) {
+      return `object ${num} has another generation in the cross-reference table`;
     }
+    if (!sameObject(kept[1], theirs.obj)) return `object ${num} differs from the one listed`;
     // What is saved must read back as the same object, or the output's readers may disagree.
     if (!roundTrips(kept[1], ctx)) return `object ${num} would not read back the same once saved`;
     visit(kept[1]);

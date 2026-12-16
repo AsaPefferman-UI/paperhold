@@ -26,4 +26,15 @@ export type {
 export type { FontRefusal, PreparedFontInfo } from './ops/prepare-font.ts';
 export type { HarfBuzzSubset } from './content/harfbuzz.ts';
 export * from './ocr.ts';
+export {
+  PROOF,
+  READ_TWO_WAYS,
+  pixelDifference,
+  proofDifference,
+  readPage,
+  type PageReading,
+  type PdfjsPage,
+  type SeenAnnotation,
+  type SeenItem,
+} from './proof.ts';
 export type { TextLayerPage } from './ops/text-layer.ts';

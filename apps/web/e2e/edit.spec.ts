@@ -1870,3 +1870,31 @@ for (const [name, objs] of Object.entries(TWO_READINGS)) {
     await expectRefused(page, ` [${name}]`);
   });
 }
+
+/**
+ * The second review's files (written by packages/core/test/ref-generation-review2.test.ts): each
+ * one pdf.js shows with the secret at the top, while pdf-lib reads a page with it at the bottom.
+ * Core's first gate refuses them all; the proof in the editor would refuse the rest.
+ */
+for (const name of [
+  'startxref-far-from-end',
+  'bad-prev',
+  'startxref-at-nothing',
+  'newest-trailer-no-root',
+  'six-digit-generation',
+  'junk-before-header',
+]) {
+  test(`edit: a file read two ways from the second review (${name}) is refused`, async ({
+    page,
+  }) => {
+    const bytes = readFileSync(new URL(`./review2/${name}.pdf`, import.meta.url));
+    expect(await pageText(bytes, 1)).toContain('SECRET 4711');
+    await page.goto('/edit');
+    await page
+      .getByLabel(PICK)
+      .setInputFiles({ name: 'v.pdf', mimeType: 'application/pdf', buffer: bytes });
+    await expect(page.getByRole('img', { name: 'Page 1 of 1' })).toBeVisible();
+    await drawRedaction(page, { x: 0.1, y: 0.085 }, { x: 0.32, y: 0.13 });
+    await expectRefused(page, ` [${name}]`);
+  });
+}

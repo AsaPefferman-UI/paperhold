@@ -1,6 +1,7 @@
 import {
   EDIT_LIMITS,
   PdfToolsError,
+  READ_TWO_WAYS,
   unsupportedCharacters,
   type EditArgs,
   type EditItem,
@@ -1451,28 +1452,63 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
           textBoxes.set(it.page, [...(textBoxes.get(it.page) ?? []), it]);
         }
       }
-      const checked = (p: number) => textBoxes.has(p) || picturePages.has(p);
-      if (textBoxes.size > 0 || picturePages.size > 0) {
-        // A second reader, on a copy saved for this check only: the same removals, with the
-        // text-only boxes left unpainted and nothing else added on the pages checked. Whatever
-        // pdf.js then draws inside a box was left behind, whichever reader read the page
-        // wrongly; and a page saved as a picture has no text at all.
-        const again = await prepare(signal);
-        const edits = again.args.edits.filter(
-          (e) =>
-            !checked(e.page) ||
-            e.kind === 'redact' ||
-            e.kind === 'removeText' ||
-            e.kind === 'rewriteText' ||
-            e.kind === 'redactPage',
+      const outcome = out.data as EditResult;
+      if (outcome.proof) {
+        // The removal proof (ADR 0009, 1.6.1), on a copy saved for checks only: the same
+        // removals, text-only boxes left unpainted, nothing added, and an edited line removed
+        // rather than rewritten. pdf.js must read it as the original minus exactly the runs core
+        // removed; otherwise core edited another document than the one shown. A save that only
+        // removes text is its own proof copy.
+        const onlyRemovals = args.edits.every((e) => e.kind === 'removeText');
+        let proofBytes = out.files[0]!.bytes;
+        let proofData = outcome.proof;
+        if (!onlyRemovals) {
+          const again = await prepare(signal);
+          const edits = again.args.edits.flatMap((e): EditItem[] =>
+            e.kind === 'rewriteText'
+              ? [{ kind: 'removeText', page: e.page, hash: e.hash, runs: [e.run] }]
+              : e.kind === 'redact' || e.kind === 'removeText' || e.kind === 'redactPage'
+                ? [e]
+                : [],
+          );
+          const proof = await pool().run(
+            'edit',
+            { ...again.args, edits, unpainted: true, ...(pages ? { pages } : {}) },
+            { transfer: again.transfer, signal },
+          );
+          proofBytes = proof.files[0]!.bytes;
+          proofData = (proof.data as EditResult).proof ?? { removedRuns: [] };
+        }
+        const removedBoxes = new Map<number, FractionBox[]>();
+        for (const { page, ids } of proofData.removedRuns) {
+          const runs = text.pages.get(page)?.runs ?? [];
+          removedBoxes.set(
+            page,
+            ids.map((id) => {
+              const run = runs.find((x) => x.id === id);
+              if (!run) throw new PdfToolsError('invalid_input', READ_TWO_WAYS);
+              return run.box;
+            }),
+          );
+        }
+        const { proveRemoval } = await import('../lib/proof.ts');
+        await proveRemoval(
+          await bytes!,
+          proofBytes,
+          {
+            removed: removedBoxes,
+            pictures: new Set(picturePages),
+          },
+          { signal },
         );
-        const proof = await pool().run(
-          'edit',
-          { ...again.args, edits, unpainted: true, ...(pages ? { pages } : {}) },
-          { transfer: again.transfer, signal },
-        );
+        await checkUnderBoxes(proofBytes, onlyRemovals);
+      }
+      async function checkUnderBoxes(proofBytes: Uint8Array, own: boolean) {
+        if (textBoxes.size === 0 && picturePages.size === 0) return;
+        // Whatever pdf.js draws inside a box in the proof copy was left behind, whichever reader
+        // read the page wrongly; and a page saved as a picture has no text at all.
         const { openDocument, drawnUnder } = await import('../lib/thumbnails.ts');
-        const o = await openDocument(proof.files[0]!.bytes, true);
+        const o = await openDocument(own ? proofBytes.slice() : proofBytes, !own);
         try {
           for (const [p, boxes] of textBoxes) {
             if (

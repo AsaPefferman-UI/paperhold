@@ -27,6 +27,9 @@ function special(ch: number): 0 | 1 | 2 {
   return 0;
 }
 
+/** pdf.js's `isWhiteSpace` (core_utils.js): fewer characters than `specialChars` 1. */
+const isWhiteSpace = (ch: number) => ch === 0x20 || ch === 0x09 || ch === 0x0d || ch === 0x0a;
+
 function toHexDigit(ch: number): number {
   if (ch >= 0x30 && ch <= 0x39) return ch & 0x0f;
   if ((ch >= 0x41 && ch <= 0x46) || (ch >= 0x61 && ch <= 0x66)) return (ch & 0x0f) + 9;
@@ -78,6 +81,10 @@ class Lexer {
     this.currentChar = this.pos < this.bytes.length ? this.bytes[this.pos++]! : -1;
     return this.currentChar;
   }
+  /** The offset of the next byte the lexer will read. */
+  here(): number {
+    return this.currentChar < 0 ? this.bytes.length : this.pos - 1;
+  }
   peekChar(): number {
     return this.pos < this.bytes.length ? this.bytes[this.pos]! : -1;
   }
@@ -102,7 +109,7 @@ class Lexer {
       ch = this.nextChar();
     }
     if (ch < 0x30 || ch > 0x39) {
-      if (special(ch) === 1 || ch === 0x28 || ch === 0x3c || ch === -1) return 0;
+      if (isWhiteSpace(ch) || ch === 0x28 || ch === 0x3c || ch === -1) return 0;
       throw new FormatError(`Invalid number: ${ch}`);
     }
     let baseValue = ch - 0x30;
@@ -460,5 +467,135 @@ export function pdfjsObject(
     return isDict && parser.streamFollows ? { value, streamAt: parser.buf2Start } : { value };
   } catch {
     return undefined;
+  }
+}
+
+const isInt = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v);
+const isCmdValue = (v: PdfjsValue, cmd: string) =>
+  typeof v === 'object' && v !== null && 'cmd' in v && v.cmd === cmd;
+
+/**
+ * The object header "num gen obj" pdf.js reads at `offset` (XRef.fetchUncompressed), and where
+ * the object's body starts, or undefined. pdf.js takes "objN" as the number N and throws on
+ * any other word starting "obj" (such as "obj.5"); both are refused here, as is anything but
+ * two integers and "obj".
+ */
+export function pdfjsHeader(
+  bytes: Uint8Array,
+  offset: number,
+): { num: number; gen: number; body: number } | undefined {
+  try {
+    const lexer = new Lexer(bytes, offset);
+    const num = lexer.getObj();
+    const gen = lexer.getObj();
+    const obj = lexer.getObj();
+    if (!isInt(num) || !isInt(gen) || !(obj instanceof Cmd) || obj.cmd !== 'obj') return undefined;
+    return { num, gen, body: lexer.here() };
+  } catch {
+    return undefined;
+  }
+}
+
+/** One entry of a classic cross-reference table, as pdf.js reads it. */
+export interface PdfjsTableEntry {
+  num: number;
+  free: boolean;
+  offset: number;
+  gen: number;
+}
+
+/**
+ * A classic "xref" table at `offset` and its trailer dictionary, read as pdf.js 6.5 reads them
+ * (XRef.readXRef, processXRefTable, readXRefTable), or undefined where pdf.js throws. Entries
+ * are in file order; pdf.js keeps the first one it reads for each number.
+ */
+export function pdfjsXrefTable(
+  bytes: Uint8Array,
+  offset: number,
+): { entries: PdfjsTableEntry[]; trailer: Map<string, PdfjsValue> } | undefined {
+  try {
+    const parser = new Parser(new Lexer(bytes, offset));
+    if (!isCmdValue(parser.getObj(), 'xref')) return undefined;
+    const entries: PdfjsTableEntry[] = [];
+    for (;;) {
+      const head = parser.getObj();
+      if (isCmdValue(head, 'trailer')) break;
+      let first = head;
+      const count = parser.getObj();
+      if (!isInt(first) || !isInt(count)) return undefined;
+      for (let i = 0; i < count; i++) {
+        const at = parser.getObj();
+        const gen = parser.getObj();
+        const type = parser.getObj();
+        const free = isCmdValue(type, 'f');
+        if (!isInt(at) || !isInt(gen) || !(free || isCmdValue(type, 'n'))) return undefined;
+        // pdf.js: a subsection "1 n" whose first entry is free starts at object 0.
+        if (i === 0 && free && first === 1) first = 0;
+        entries.push({ num: first + i, free, offset: at, gen });
+      }
+    }
+    const trailer = parser.getObj();
+    if (typeof trailer !== 'object' || trailer === null || !('dict' in trailer)) return undefined;
+    return { entries, trailer: new Map(trailer.dict) };
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * The header of an object stream's decoded data, as pdf.js reads it (XRef.fetchCompressed):
+ * `n` pairs of object number and offset, all integers, or undefined where pdf.js throws.
+ */
+export function pdfjsObjStmHeader(
+  data: Uint8Array,
+  n: number,
+): { nums: number[]; offsets: number[] } | undefined {
+  try {
+    const parser = new Parser(new Lexer(data, 0));
+    const nums: number[] = [];
+    const offsets: number[] = [];
+    for (let i = 0; i < n; i++) {
+      const num = parser.getObj();
+      const at = parser.getObj();
+      if (!isInt(num) || !isInt(at)) return undefined;
+      nums.push(num);
+      offsets.push(at);
+    }
+    return { nums, offsets };
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Where a stream's data starts in `bytes`, given where its keyword `stream` starts: pdf.js
+ * (Parser.makeStream) skips to the next line (`Lexer.skipToNextLine`: past the first CR, LF or
+ * CR LF).
+ */
+export function pdfjsStreamData(bytes: Uint8Array, streamAt: number): number {
+  let p = streamAt + 6;
+  while (p < bytes.length) {
+    const ch = bytes[p]!;
+    if (ch === 0x0d) {
+      p++;
+      if (bytes[p] === 0x0a) p++;
+      return p;
+    }
+    p++;
+    if (ch === 0x0a) return p;
+  }
+  return p;
+}
+
+/**
+ * Whether the next token pdf.js reads at `pos` is `endstream` (Parser.makeStream checks this
+ * after /Length bytes of data, and otherwise searches for the keyword itself).
+ */
+export function pdfjsEndstreamAt(bytes: Uint8Array, pos: number): boolean {
+  try {
+    const token = new Lexer(bytes, pos).getObj();
+    return token instanceof Cmd && token.cmd === 'endstream';
+  } catch {
+    return false;
   }
 }

@@ -34,7 +34,12 @@ All notable changes to this project are documented here. The format is based on
     reads differently: Edit PDF reads each part as the preview does, before and after its own
     library writes it, and the two must match (for example a name like `/G#6a` with a lowercase
     `#` code, `true`, `false` or `null` run into other letters, or `8 0 R0`, which only Edit
-    PDF's library reads as a link).
+    PDF's library reads as a link);
+  - an object stream whose objects the preview reads differently: offsets out of order, an
+    object listed twice, or an object the preview reads only up to the next one, or past the
+    stream's end;
+  - a cross-reference table, trailer or object header the preview reads differently (such as
+    `/Prev` inside a text string).
 
   Edit PDF also checks that the preview's page list is its own: the same number of pages, each
   the same page. Before it offers the download, the editor reads the original and a copy of the
@@ -42,7 +47,8 @@ All notable changes to this project are documented here. The format is based on
   and links, apart from the text Edit PDF removed. If anything else differs, nothing is saved.
   Every page you didn't edit must also draw exactly the same things: the preview's list of
   drawing operations, with fonts and pictures compared by their content, each layer (optional
-  content) shown or hidden as before, and the same visible area of the page. These checks take time on large files: in Safari, a 1,000-page file takes about 18 s to save
+  content) shown or hidden as before, the same visible area of the page, and the same choice the
+  preview makes about drawing the page with transparency. These checks take time on large files: in Safari, a 1,000-page file takes about 18 s to save
   with text removed, and a 200 MB file of scanned pages about 36 s, with progress shown. The editor then
   checks the removed words are gone from all the text of every page of the saved file, apart
   from text you added. Saving the file again in another PDF app usually fixes a refused file, including

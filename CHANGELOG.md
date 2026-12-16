@@ -8,13 +8,15 @@ All notable changes to this project are documented here. The format is based on
 
 ### Security
 
-- Edit PDF: a **Redact area** box could leave a link under it in the saved file, with its web
-  address, when the page listed the link under the wrong generation number (`5 3 R` for object
-  `5 0`). The preview showed the link, but the redaction didn't see it, so it neither blocked
-  the text-only way nor took the link out. Edit PDF now reads such references by object
-  number, as the preview does, so the link is handled like any other annotation under a box. The same applies to pages, page content, fonts and images named this way. A file that
-  uses one object number for two different parts is refused for removal and redaction, and the
-  saved file is checked to name every part exactly.
+- Edit PDF: **Redact area** and text removal could act on a different version of a page than
+  the one the preview showed, in a file whose parts can be read two ways. Then the secret under
+  the box stayed in the saved file. Examples: a page or link listed under the wrong generation
+  number (`5 3 R` for object `5 0`); an object written twice, once packed in an object stream
+  and once plainly; a cross-reference entry that points into another object's data. Edit PDF
+  now compares what it read with the file's cross-reference table, which the preview follows,
+  and refuses to remove anything from a file where they differ or an object number is used
+  twice. It also follows references with a wrong generation, so a link the preview shows under
+  the box blocks the text-only way. The saved file is checked the same way.
 
 ### Changed
 

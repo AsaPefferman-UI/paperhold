@@ -233,19 +233,25 @@ the file whole, shown or hidden, referenced or written inside `/Annots`, when al
   side is listed or not;
 - no other page lists it in its `/Annots`, and no other page shares the page's `/Annots` array.
 
-**References are read as pdf.js reads them.** pdf-lib resolves `N G R` only to `N G obj`;
-pdf.js reads by object number (it doesn't compare the generation of an object in an object
-stream, and it caches by number). So a reference with the wrong generation was nothing to the op
-and a real annotation, page or resource to the viewer (third review). The edit op and
-`inspectText` now walk everything the file reaches from its trailer when they load it, and
-rewrite each reference whose exact object doesn't exist, but whose number belongs to exactly one
-object, to that object (`content/refs.ts`). A reference to a number no object has stays nothing,
-as it is to pdf.js. When one number names two objects the file reaches, or a wrong generation
-could mean either, any removal (redaction included) is refused. The saved file is checked to
-name every part exactly. As a second line, `pageAnnotations` treats an `/Annots` entry with a
-wrong generation as unreadable, so the text-only way refuses it and the after-save check fails
-on it, whether or not the rewrite ran. This applies to every reference the op follows: content
-streams, resources, fonts, XObjects and the page tree, not only annotations.
+**Both readers must agree on every object (PR #61).** pdf-lib resolves `N G R` only to
+`N G obj`, and keeps the last definition of each number in the file. pdf.js follows the
+cross-reference table. For an object in an object stream it doesn't compare the generation, and it
+caches by number. For a plain object reached through a wrong generation it throws. So a reference
+with the wrong generation could be nothing to the op and a real annotation or page to the viewer
+(third review). Separately, the table could point at a different copy of a number than the one
+pdf-lib kept (the review of #61). For any removal the edit op now does two things:
+
+- it compares what pdf-lib parsed with the table before anything changes it
+  (`readersDisagree`, `content/versions.ts`). Every object the document reaches must be defined
+  once, be listed in use, and be the same object the table points to; otherwise the op refuses;
+- it rewrites each reference whose exact object doesn't exist, but whose number has exactly one
+  object, to that object (`content/refs.ts`; `inspectText` does too), so core follows every
+  reference pdf.js might resolve by number.
+
+A reference to a number no object has stays nothing, and new objects don't take its number. The
+saved file is checked the same way. As a second line, `pageAnnotations` treats an `/Annots`
+entry with a wrong generation as unreadable, so the text-only way refuses it and the after-save
+check fails on it, whether or not the rewrite ran.
 
 Flattening it into the page would put its appearance into page content under the box. The
 text-only way would then have to remove it again, and can't, because an appearance is a form
@@ -374,14 +380,19 @@ The second review's leaks are now refusals, and its tagged link passes.
 - "taken out whole … written inside `/Annots`" held only for exact references;
 - a comment appearance sharing sub-resources with the page was missing from the limits.
 
-Fixes: references are read as pdf.js reads them (see Decision), the value check is described as
-what it is, and the limits name the shared appearance and Acrobat's pop-ups. The reviewer asked
-for the same mismatch to be looked for everywhere else redaction follows a reference. The probe
-(`redact-generations.test.ts`) found that the released op, on its own, accepted a box on the
-wrong page when the page tree named a page with the wrong generation and an exact reference
-elsewhere kept it. The editor's page-number check and pixel check would have refused that save.
-The rewrite closes it in the op too. Every other place probed (content, resources, fonts,
-XObjects) was already refused.
+Fixes: both readers must agree on every object (see Decision, and PR #61). The value check is
+described as what it is, and the limits name the shared appearance and Acrobat's pop-ups. The
+reviewer asked for the same mismatch to be looked for everywhere else redaction follows a
+reference. That search found leaks in the released editor (1.6.0), confirmed by e2e tests on
+main:
+
+- a link listed with a wrong generation stayed under a text-only box, with its address;
+- after #61's own review: a stale twin in an object stream, an object both packed and plain, and
+  a table entry inside another stream's data each made core redact a different copy of the page
+  than the one shown, and the saved file showed the secret.
+
+A page tree naming a page with a wrong generation was refused by the editor's page-number check.
+They are fixed apart from this amendment, in PR #61, which this one builds on.
 
 All three reviews' attacks are tests, in `packages/core/test/redact-annotations-review.test.ts`,
 `redact-annotations-review2.test.ts` and `redact-annotations-review3.test.ts`. That includes the

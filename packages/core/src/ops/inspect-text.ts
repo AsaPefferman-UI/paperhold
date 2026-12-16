@@ -302,7 +302,8 @@ export async function inspectPage(
 
 export async function inspectText(args: InspectTextArgs, ctx: OpContext): Promise<OpOutput> {
   return forFile(args.file.name, async () => {
-    // References are read as pdf.js reads them, so the page and its annotations match the view.
+    // References with a wrong generation are rewritten (content/refs.ts), so pages and
+    // annotations pdf.js may show by object number are seen here too.
     const doc = await loadPdf(args.file.bytes, { onRefs: () => {} });
     const all = doc.getPages();
     const wanted: unknown = args.pages ?? all.map((_, i) => i);

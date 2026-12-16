@@ -1,5 +1,6 @@
 import { PDFDocument } from 'pdf-lib';
 import { canonicalizeRefs, type RefReport } from './content/refs.ts';
+import { readersDisagree } from './content/versions.ts';
 import { PdfToolsError } from './errors.ts';
 import { DEFAULT_LIMITS } from './limits.ts';
 
@@ -71,10 +72,15 @@ export function preflight(bytes: Uint8Array): void {
 export interface LoadOptions {
   maxPages?: number;
   /**
-   * Rewrite references with a wrong generation to the one object with their number, as pdf.js
-   * reads them, before anything reads the pages, and report what was found.
+   * Rewrite references with a wrong generation to the one object with their number (pdf.js
+   * may resolve them by number), before anything reads the pages, and report what was found.
    */
   onRefs?: (report: RefReport) => void;
+  /**
+   * Compare what pdf-lib parsed with the cross-reference table pdf.js follows, before anything
+   * changes it (content/versions.ts), and report why they disagree, or null.
+   */
+  onReaders?: (disagreement: string | null) => void;
 }
 
 /**
@@ -84,7 +90,7 @@ export interface LoadOptions {
  */
 export async function loadPdf(
   input: Uint8Array | ArrayBuffer,
-  { maxPages = DEFAULT_LIMITS.maxPages, onRefs }: LoadOptions = {},
+  { maxPages = DEFAULT_LIMITS.maxPages, onRefs, onReaders }: LoadOptions = {},
 ): Promise<PDFDocument> {
   const bytes = input instanceof Uint8Array ? input : new Uint8Array(input);
   if (!looksLikePdf(bytes)) throw new PdfToolsError('damaged', 'This file is not a PDF.');
@@ -97,6 +103,15 @@ export async function loadPdf(
     throw new PdfToolsError('damaged');
   }
   if (doc.isEncrypted) throw new PdfToolsError('encrypted');
+  if (onReaders) {
+    let why: string | null;
+    try {
+      why = readersDisagree(bytes, doc.context);
+    } catch {
+      why = 'the file could not be compared with its cross-reference table';
+    }
+    onReaders(why);
+  }
   if (onRefs) {
     let report: RefReport;
     try {

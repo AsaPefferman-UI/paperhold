@@ -99,7 +99,8 @@ describe('versionsDisagree', () => {
         },
         noopCtx,
       ),
-    ).rejects.toThrow(/versions/);
+      // The comparison with the cross-reference table (readersDisagree) may refuse first.
+    ).rejects.toThrow(/versions|more than one way/);
   });
 
   it('removes text from a real incremental update and drops the old revision', async () => {

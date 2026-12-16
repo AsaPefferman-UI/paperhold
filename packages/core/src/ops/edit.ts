@@ -60,7 +60,7 @@ import {
   verifyRemovals,
 } from '../content/remove.ts';
 import { canonicalizeRefs, type RefReport } from '../content/refs.ts';
-import { versionsDisagree } from '../content/versions.ts';
+import { readersDisagree, versionsDisagree } from '../content/versions.ts';
 import { PdfToolsError } from '../errors.ts';
 import { jpegOrientation, sniffImage, validatePng } from '../images.ts';
 import { baseName, PDF_MIME } from '../output.ts';
@@ -540,10 +540,16 @@ export async function edit(args: EditArgs, ctx: OpContext): Promise<OpOutput> {
   }
 
   return forFile(args.file.name, async () => {
-    // References are read as pdf.js reads them (see content/refs.ts): otherwise a page, an
-    // annotation or a part of a page that the viewer shows could be nothing to this op.
+    // pdf-lib's objects are compared with the cross-reference table pdf.js follows, and
+    // references with a wrong generation are rewritten (content/versions.ts, content/refs.ts):
+    // otherwise a page, an annotation or a part of a page that the viewer shows could be
+    // another object, or nothing, to this op.
     let refs: RefReport = { rewritten: 0, clash: false };
-    const doc = await loadPdf(args.file.bytes, { onRefs: (r) => (refs = r) });
+    let readers: string | null = null;
+    const doc = await loadPdf(args.file.bytes, {
+      onReaders: (why) => (readers = why),
+      onRefs: (r) => (refs = r),
+    });
     const removing = (edits as unknown[]).some((e) => {
       const kind = (e as { kind?: unknown } | null)?.kind;
       return (
@@ -553,9 +559,9 @@ export async function edit(args: EditArgs, ctx: OpContext): Promise<OpOutput> {
         kind === 'rewriteText'
       );
     });
-    if (removing && refs.clash) {
+    if (removing && (refs.clash || readers !== null)) {
       throw bad(
-        'This file uses one object number for different parts, which PDF readers can read in different ways, so nothing can be removed from it safely.',
+        'Parts of this file can be read in more than one way (its object numbers or cross-reference table disagree with its contents), so PDF readers may not show the same thing and nothing can be removed from it safely.',
       );
     }
     if (args.pages !== undefined) {
@@ -1027,7 +1033,7 @@ export async function edit(args: EditArgs, ctx: OpContext): Promise<OpOutput> {
       ctx.progress(0.85);
       const out = await loadPdf(bytes);
       const named = canonicalizeRefs(out.context, false);
-      if (named.rewritten > 0 || named.clash) {
+      if (named.rewritten > 0 || named.clash || readersDisagree(bytes, out.context) !== null) {
         throw new PdfToolsError(
           'internal',
           'The saved file names some of its parts in a way PDF readers can read differently. No file was made.',

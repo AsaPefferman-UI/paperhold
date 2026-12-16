@@ -360,7 +360,8 @@ describe('review 9: other per-document caches whose result depends on page order
   });
 
   it('fonts sharing a descriptor with different character ranges are not refused', async () => {
-    // Their `preEvaluateFont` hashes differ (FirstChar-LastChar), so pdf.js never aliases them.
+    // Their `preEvaluateFont` hashes differ (FirstChar-LastChar), so pdf.js never aliases them;
+    // pdfLaTeX and Chromium write such fonts (review 10's sweep).
     const file = build([
       '<< /Type /Catalog /Pages 2 0 R >>',
       '<< /Type /Pages /Kids [4 0 R] /Count 1 >>',
@@ -407,9 +408,7 @@ describe('review 9: other per-document caches whose result depends on page order
       page('/ColorSpace << /CS1 3 0 R /CS0 /DeviceRGB >>', '5 0 R'),
       stream('/CS1 cs 1 sc 0 0 10 10 re f'),
     ]);
-    expect(await gate(file)).toMatch(
-      /colour space 3 0 names a colour space from the page's resources/,
-    );
+    expect(await gate(file)).toMatch(/a colour space cached by object names \/CS0/);
   });
 
   it('device colour spaces by object are not refused', async () => {

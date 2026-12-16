@@ -2,7 +2,7 @@
 // Decoding is capped (a "zip bomb" stream cannot allocate more than the cap), resource lookups
 // are depth-capped and cycle-safe, and nothing here throws on malformed input: problems become
 // a refusal reason, so one odd page never fails the file.
-import { Inflate, Unzlib } from 'fflate';
+import { FlateCapError, pdfjsInflate, zlibHeader } from './flate.ts';
 import {
   type PDFContext,
   type PDFDocument,
@@ -30,6 +30,8 @@ import {
 
 /** Decoded content per page, at most. */
 export const MAX_CONTENT_BYTES = 32 * 1024 * 1024;
+/** Any other stream `decodeChecked` decodes (object streams, glyphs, font files), at most. */
+const MAX_DECODED_BYTES = 128 * 1024 * 1024;
 
 /**
  * 'conflicting-versions': the file defines some object twice and its cross-reference table
@@ -47,8 +49,6 @@ export interface PageContent {
   /** Why no text on the page can be removed, if so. */
   refuse: PageReason | null;
 }
-
-class CapError extends Error {}
 
 const lookup = (ctx: PDFContext, v: PDFObject | undefined): PDFObject | undefined => {
   try {
@@ -73,52 +73,21 @@ const dictOf = (ctx: PDFContext, v: PDFObject | undefined): PDFDict | undefined 
 };
 const get = (d: PDFDict | undefined, key: string) => d?.get(PDFName.of(key));
 
-function collect(chunks: Uint8Array[], total: number): Uint8Array {
-  const out = new Uint8Array(total);
-  let at = 0;
-  for (const c of chunks) {
-    out.set(c, at);
-    at += c.length;
-  }
-  return out;
-}
-
-/** Whether data starts with a zlib header pdf.js's FlateStream accepts (deflate, no dictionary). */
-const zlibHeader = (d: Uint8Array) =>
-  d.length >= 2 && (d[0]! & 0x0f) === 8 && ((d[0]! << 8) | d[1]!) % 31 === 0 && !(d[1]! & 0x20);
-
 /** Flate data pdf.js's FlateStream refuses: a bad method, FCHECK or FDICT. */
 export class FlateHeaderError extends Error {}
 
 /**
- * Inflate zlib data as pdf.js's FlateStream reads it, refusing output beyond `cap`. Data
- * without a header FlateStream accepts throws `FlateHeaderError`: pdf.js reads nothing there
- * (makeFilter catches the error and returns an empty stream), so it is never read as raw
- * deflate (review 17 K). Data with a valid header whose checksum is missing or wrong is read
- * as pdf.js reads it: the deflate data after the header, to its final block (FlateStream
- * never reads the checksum). Empty data is empty, as pdf.js reads a /Length 0 stream.
+ * Inflate zlib data with pdf.js's own FlateStream logic (`flate.ts`, review 18 L), refusing
+ * output beyond `cap` (`FlateCapError`). Data without a header FlateStream accepts throws
+ * `FlateHeaderError`: pdf.js reads nothing there, so it is never read as raw deflate (review
+ * 17 K). Data pdf.js would read only in part, or into bytes the data doesn't define, throws
+ * `FlateFormatError`. A missing or wrong checksum is read as pdf.js reads it (never checked).
+ * Empty data is empty, as pdf.js reads a /Length 0 stream.
  */
 export function inflateCapped(data: Uint8Array, cap: number): Uint8Array {
   if (data.length === 0) return data;
   if (!zlibHeader(data)) throw new FlateHeaderError('no zlib header pdf.js accepts');
-  const run = (raw: boolean, input = data) => {
-    const chunks: Uint8Array[] = [];
-    let total = 0;
-    const onData = (chunk: Uint8Array) => {
-      total += chunk.length;
-      if (total > cap) throw new CapError();
-      chunks.push(chunk);
-    };
-    const s = raw ? new Inflate(onData) : new Unzlib(onData);
-    s.push(input, true);
-    return collect(chunks, total);
-  };
-  try {
-    return run(false);
-  } catch (err) {
-    if (err instanceof CapError) throw err;
-    return run(true, data.subarray(2));
-  }
+  return pdfjsInflate(data, cap);
 }
 
 /**
@@ -196,7 +165,8 @@ export function decodeMismatch(ctx: PDFContext, dict: PDFDict): string | null {
 }
 
 /**
- * A stream decoded with pdf-lib's decoders (Flate, LZW, ASCII85, ASCIIHex, RunLength), or null
+ * A stream decoded as pdf.js decodes it (Flate with pdf.js's own decoder, `inflateCapped`;
+ * LZW, ASCII85, ASCIIHex, RunLength with pdf-lib's), or null
  * when pdf-lib can't decode it or pdf.js might decode it differently (`decodeMismatch`: a
  * predictor, /F or /DP, parameters of another shape). Every decode core does of file data that
  * is not `decodeStream` goes through this (review 16 J: a /Predictor 10 glyph, its row breaks
@@ -204,8 +174,35 @@ export function decodeMismatch(ctx: PDFContext, dict: PDFDict): string | null {
  */
 export function decodeChecked(ctx: PDFContext, stream: PDFRawStream): Uint8Array | null {
   if (decodeMismatch(ctx, stream.dict)) return null;
+  const filter = lookup(ctx, get(stream.dict, 'Filter'));
+  const parms = lookup(ctx, get(stream.dict, 'DecodeParms'));
+  const steps: [PDFObject | undefined, PDFObject | undefined][] =
+    filter instanceof PDFArray
+      ? filter
+          .asArray()
+          .map((f, i) => [
+            lookup(ctx, f),
+            parms instanceof PDFArray ? lookup(ctx, parms.get(i)) : undefined,
+          ])
+      : filter === undefined
+        ? []
+        : [[filter, parms]];
   try {
-    return decodePDFRawStream(stream).decode();
+    let data = stream.contents;
+    for (const [f, p] of steps) {
+      if (!(f instanceof PDFName)) return null;
+      const name = f.decodeText();
+      if (name === 'FlateDecode' || name === 'Fl') {
+        // pdf.js's decoder, not pdf-lib's port of an older one (review 18 L).
+        data = inflateCapped(data, MAX_DECODED_BYTES);
+        continue;
+      }
+      const one = ctx.obj({}) as unknown as PDFDict;
+      one.set(PDFName.of('Filter'), f);
+      if (p instanceof PDFDict) one.set(PDFName.of('DecodeParms'), p);
+      data = decodePDFRawStream(PDFRawStream.of(one, data)).decode();
+    }
+    return data;
   } catch {
     return null;
   }
@@ -243,7 +240,7 @@ export function decodeStream(
   try {
     return inflateCapped(raw, budget);
   } catch (err) {
-    return err instanceof CapError ? 'too-complex' : 'malformed';
+    return err instanceof FlateCapError ? 'too-complex' : 'malformed';
   }
 }
 

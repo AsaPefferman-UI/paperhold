@@ -343,16 +343,19 @@ function readStream(
     if (typeof parms !== 'object' || !('dict' in parms)) return false;
     const p = new Map(parms.dict);
     // unpredict handles one 8-bit colour per sample, as xref streams use.
+    // pdf.js reads /BPC before /BitsPerComponent: both, when there, must be 8.
     const colors = p.get('Colors');
-    const bits = p.get('BitsPerComponent') ?? p.get('BPC');
     if (colors !== undefined && colors !== 1) return false;
-    if (bits !== undefined && bits !== 8) return false;
+    for (const key of ['BPC', 'BitsPerComponent']) {
+      if (p.get(key) !== undefined && p.get(key) !== 8) return false;
+    }
     const predictor = p.get('Predictor');
     const columns = p.get('Columns');
     if (predictor !== undefined && int(predictor) === undefined) return false;
     if (columns !== undefined && int(columns) === undefined) return false;
     const pr = int(predictor) ?? 1;
-    if (pr >= 10) {
+    // pdf.js refuses predictors other than 1, 2 and 10-15 (and rebuilds its table).
+    if (pr >= 10 && pr <= 15) {
       const un = unpredict(data, int(columns) ?? 1);
       if (!un) return false;
       data = un;

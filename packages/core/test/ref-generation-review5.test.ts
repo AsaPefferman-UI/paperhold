@@ -329,4 +329,28 @@ describe('review 5 sweep: core reads an xref stream only as pdf.js would', () =>
       expect(await gate(withTable(decoding, png)), decoding).toBe(refused);
     }
   });
+
+  it('review 18: /BPC read before /BitsPerComponent, and predictors above 15, as pdf.js does', async () => {
+    const refused = "the cross-reference table can't be read";
+    // pdf.js reads /BPC 4 here; core read /BitsPerComponent 8.
+    expect(
+      await gate(
+        withTable(
+          '/Filter /FlateDecode /DecodeParms << /Predictor 12 /Columns 7 /BitsPerComponent 8 /BPC 4 >>',
+          png,
+        ),
+      ),
+    ).toBe(refused);
+    // pdf.js throws "Unsupported predictor" and rebuilds its table; core read it as PNG.
+    expect(
+      await gate(
+        withTable('/Filter /FlateDecode /DecodeParms << /Predictor 16 /Columns 7 >>', png),
+      ),
+    ).toBe(refused);
+    expect(
+      await gate(
+        withTable('/Filter /FlateDecode /DecodeParms << /Predictor 15 /Columns 7 >>', png),
+      ),
+    ).toBeNull();
+  });
 });

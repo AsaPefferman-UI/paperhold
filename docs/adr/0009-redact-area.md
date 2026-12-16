@@ -533,6 +533,30 @@ read, as pdf.js never reads it), so such a page is unreadable and nothing on it 
 and a cross-reference stream without a valid header makes the table unreadable (refused;
 pdf.js would rebuild its table instead).
 
+The eighteenth review found the decoder itself was the last place core read file data with a
+different implementation than pdf.js: a stored block whose NLEN doesn't match its LEN stops
+pdf.js's FlateStream (it catches its own FormatError and keeps what it has), while fflate
+ignores NLEN and reads on, so a red bar in a final stored block was invisible in the preview
+and in the download after removing a line. Rather than patch fflate's differences one at a
+time, core's Flate decoder is now pdf.js 6.5.438's FlateStream, ported (`content/flate.ts`,
+Apache-2.0, its header kept), with every error pdf.js would swallow turned into a refusal: a
+bad stored length or block header, a bad code, an unknown block type, input running out, and
+three cases where pdf.js reads on without an error into bytes the data doesn't define (a stored
+block cut short, distance codes 30 and 31, a distance before the start). One quirk of pdf.js's
+own makes it read a stream two ways: after a Huffman block it may hold whole input bytes in its
+bit buffer and drop them before a stored block's length, where zlib (which pdf.js uses for
+content streams of 1 KB or more, through DecompressionStream) reads them as the length; core
+refuses a stored block in that state. Every Flate decode of file data uses it: page content,
+fonts and CMaps (`decodeStream`), cross-reference streams (`readStream`), and object streams,
+glyphs and font files (`decodeChecked`, which until now used pdf-lib's port of an older
+FlateStream). The cross-reference stream reader also follows pdf.js's predictor reading: /BPC
+before /BitsPerComponent, and predictors above 15 refused. fflate stays for data that isn't
+from the file being edited (the user's PNGs and ICC profiles, the editor's picture) and for
+Compress. A differential test decodes 400 random and mutated deflate streams with both
+decoders, pdf.js's through a real document (`getAttachmentContent`), and requires core to
+return exactly pdf.js's bytes or refuse, and to refuse whenever pdf.js stops early; a test pins
+the pdf.js version the port came from.
+
 **The cost is plain: picturing is refused on many ordinary files.** In the reviewer's sweep of
 106 real files, 18 are refused: Chromium and Google Docs 7, TeX 4, Paperhold's merged outputs
 6, Word 2016 1, Microsoft Print to PDF 1. These producers share one font descriptor across

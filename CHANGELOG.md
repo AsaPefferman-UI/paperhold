@@ -36,6 +36,9 @@ All notable changes to this project are documented here. The format is based on
   - (text on a page) the page's compressed content has no valid compression header: the
     preview shows nothing there, while Edit PDF read the data anyway, so any edit made the
     hidden content visible in the download. Such a page's text can't be edited now;
+  - (text on a page) the page's compressed content is damaged in a way the preview stops
+    reading at, while Edit PDF read on: Edit PDF now decompresses with the preview's own
+    method, and refuses wherever the preview would stop early;
   - a compressed group of objects (an object stream) or the cross-reference table is stored
     with decoding settings Edit PDF's PDF library doesn't apply but the preview does (a
     predictor, or the short keys `/F` and `/DP`), so the two could read different objects;

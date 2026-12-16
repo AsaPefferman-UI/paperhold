@@ -27,3 +27,24 @@ unmodified as a separate, replaceable WASM file and JS loader, and list it in
   same timeout/terminate rules and CSP as every other op.
 - No HEVC sample can be generated (the build has no HEVC encoder), so the HEVC path needs a
   licence-clean sample from the owner to be covered by an automated test.
+
+## Addendum (2026-12-15): colour profiles
+
+libheif-js returns raw RGB and ignores the image's colour profile, and iPhone HEICs carry a
+Display P3 ICC profile (`colr` box, type `prof`). Read as sRGB, those pixels look dull.
+`packages/core/src/icc.ts` reads the profile from the HEIF container itself (the primary item's
+`colr` property, or the first `dimg` tile's when a grid has none), and from JPEG APP2 and PNG
+`iCCP`. Images to PDF attaches it to the image as `/ICCBased` (with the device space as
+`/Alternate`), one shared stream per distinct profile. Viewers then colour-manage the image.
+
+- Chosen over converting P3 to sRGB in the worker: no gamut clipping, no per-pixel work, and
+  the same code fixes JPEG and PNG, which reach the PDF without passing through a canvas.
+- Profiles are only attached when valid (header, `acsp`, tag table in bounds, at most 1 MiB, a
+  PNG `iCCP` inflated in pieces that stop at that cap), of a class and version PDF allows
+  (input, display, output or colour space; ICC v2 to v4), RGB or grey, and matching the image's components. Matrix profiles with sRGB primaries are
+  skipped, so sRGB and profile-less images are unchanged.
+- The parser is ours, not libheif's `heif_image_handle_get_raw_color_profile`, which libheif-js
+  exposes only as a raw export on a private handle. Ours runs in core and is unit-tested
+  without WASM.
+- Not handled: `nclx`-only colour (common in AVIF), which would need a generated profile, and
+  HDR (PQ/HLG) transfer functions.

@@ -43,15 +43,42 @@ export async function expectValidPdf(bytes: Uint8Array): Promise<number> {
 
 const pdfjsRoot = new URL('../node_modules/pdfjs-dist/', import.meta.url);
 
-/** Render one page to RGBA pixels with pdf.js + @napi-rs/canvas (for golden tests). */
+/**
+ * pdf.js loads its qcms build with a synchronous XMLHttpRequest, which Node lacks. This stand-in
+ * serves local files only, for tests.
+ */
+function installSyncFileXhr() {
+  const g = globalThis as { XMLHttpRequest?: unknown };
+  g.XMLHttpRequest ??= class {
+    url = '';
+    response: ArrayBuffer | null = null;
+    responseType = '';
+    open(_method: string, url: string) {
+      this.url = url;
+    }
+    send() {
+      const file = readFileSync(this.url);
+      this.response = file.buffer.slice(file.byteOffset, file.byteOffset + file.byteLength);
+    }
+  };
+}
+
+/**
+ * Render one page to RGBA pixels with pdf.js + @napi-rs/canvas (for golden tests).
+ * `colourManaged` loads pdf.js's qcms build so /ICCBased images are converted to sRGB.
+ */
 export async function renderPage(
   bytes: Uint8Array,
   pageNumber = 1,
   scale = 0.5,
+  colourManaged = false,
 ): Promise<{ width: number; height: number; data: Uint8ClampedArray; png: Uint8Array }> {
+  const dir = (name: string) => fileURLToPath(new URL(name, pdfjsRoot)).replaceAll('\\', '/');
+  if (colourManaged) installSyncFileXhr();
   const task = getDocument({
     data: bytes.slice(),
-    standardFontDataUrl: fileURLToPath(new URL('standard_fonts/', pdfjsRoot)).replaceAll('\\', '/'),
+    standardFontDataUrl: dir('standard_fonts/'),
+    ...(colourManaged ? { wasmUrl: dir('wasm/'), useWorkerFetch: true } : {}),
     verbosity: 0,
   });
   const doc = await task.promise;

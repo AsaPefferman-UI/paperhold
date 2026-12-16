@@ -28,7 +28,7 @@ import {
   PDFString,
   decodePDFRawStream,
 } from 'pdf-lib';
-import { decodeMismatch, inflateCapped } from './page.ts';
+import { decodeMismatch, inflateCapped, oneByteShort } from './page.ts';
 import { PDFJS_STANDARD_FONT_NAMES } from './pdfjs-standard-fonts.ts';
 import { Tokenizer, type Token } from './tokenizer.ts';
 import {
@@ -688,7 +688,9 @@ export function lengthProblem(ctx: PDFContext, stream: PDFRawStream): string | n
   if (!(length instanceof PDFNumber)) return '/Length is not a number';
   const n = length.asNumber();
   if (!Number.isInteger(n) || n < 0) return `/Length ${n} is not a whole number of bytes`;
-  if (n !== stream.contents.length) {
+  // LibreOffice's Flate streams ending in 0x0D, which pdf-lib takes for a line end, decode the
+  // same in both readers (`oneByteShort`).
+  if (n !== stream.contents.length && !oneByteShort(ctx, stream)) {
     return `/Length says ${n} bytes but ${stream.contents.length} were read`;
   }
   return null;

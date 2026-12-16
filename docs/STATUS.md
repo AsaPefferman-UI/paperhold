@@ -166,9 +166,9 @@ Still missed, and what it would take:
   pages, snapping, a fit warning for replacement text, and text read per page. Measured locally
   (Chromium, Windows laptop, Dec 2026): a 1,000-page file shows its first page in 0.6 s and a
   page's existing text in 0.2 s, and saves one removal with the read-back in 1.4 s; a 500-page
-  text-heavy file (45 lines a page) takes 1.1 s, 0.2 s and 1.9 s, JS heap 37 MB. Not done: the
-  coverage gate for LibreOffice, XeTeX/LuaTeX, design tools and OCR output (B4), which needs
-  those tools to make samples, and a 200 MB image-heavy timing.
+  text-heavy file (45 lines a page) takes 1.1 s, 0.2 s and 1.9 s, JS heap 37 MB. Since done: the
+  coverage gate for LibreOffice, XeTeX/LuaTeX, design tools and OCR output (B4, ADR 0008), and
+  the 200 MB image-heavy timing ("Edit PDF on large files" above).
 - Edit PDF (release 5, 1.6): tick, cross, today's date and a signature picture, for forms
   without fields.
 - Edit PDF (release 6, Redact area, ADR 0009): built, needs an independent review before it is

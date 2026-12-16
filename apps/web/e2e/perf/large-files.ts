@@ -4,10 +4,14 @@
 //   - thousand-pages: the same, 1,000 pages.
 //   - image-heavy: ~200 MB of full-page 300 dpi JPEG "scans" (noise on a gradient, so they
 //     compress badly, like real scans do) with one caption line of real text per page.
+//   - shared-heavy: LibreOffice Impress's shape, large: 500 pages, one resources dictionary on
+//     the page tree and every page, naming every page's font and picture; 50 lines of text and
+//     a 256 x 256 picture of its own on each page. Turning one page into a picture changes that
+//     dictionary, so the app compares every other page before and after.
 // Run directly to (re)generate: node apps/web/e2e/perf/large-files.ts
 import { existsSync, mkdirSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { PDFDocument, StandardFonts } from 'pdf-lib';
+import { PDFDict, PDFDocument, PDFName, StandardFonts } from 'pdf-lib';
 import { chromium } from '@playwright/test';
 
 /** Bump when a generator changes, so a stale cached file is not measured. */
@@ -100,10 +104,52 @@ async function imageHeavy(): Promise<Uint8Array> {
   return doc.save({ useObjectStreams: true });
 }
 
+async function sharedHeavy(): Promise<Uint8Array> {
+  const doc = await PDFDocument.create();
+  doc.setCreationDate(new Date('2024-01-01T00:00:00Z'));
+  doc.setModificationDate(new Date('2024-01-01T00:00:00Z'));
+  const font = await doc.embedFont(StandardFonts.Helvetica);
+  const ctx = doc.context;
+  const xobjects = ctx.register(ctx.obj({}));
+  const shared = ctx.register(ctx.obj({ Font: { F1: font.ref }, XObject: xobjects }));
+  const enc = new TextEncoder();
+  for (let p = 1; p <= TEXT_PAGES; p++) {
+    const px = new Uint8Array(256 * 256 * 3);
+    for (let i = 0; i < px.length; i++) px[i] = (i * 7 + p * 31 + ((i / 768) | 0)) & 255;
+    const img = ctx.register(
+      ctx.flateStream(px, {
+        Type: 'XObject',
+        Subtype: 'Image',
+        Width: 256,
+        Height: 256,
+        ColorSpace: 'DeviceRGB',
+        BitsPerComponent: 8,
+      }),
+    );
+    ctx.lookup(xobjects, PDFDict).set(PDFName.of(`Im${p}`), img);
+    const ops = [`BT /F1 16 Tf 54 750 Td (Page ${p} heading) Tj ET`];
+    for (let l = 0; l < TEXT_LINES; l++) {
+      ops.push(`BT /F1 10 Tf 54 ${725 - l * 13.5} Td (${line(p * 1000 + l)}) Tj ET`);
+    }
+    ops.push(`q 120 0 0 120 440 40 cm /Im${p} Do Q`);
+    const page = doc.addPage([612, 792]);
+    page.node.set(
+      PDFName.of('Contents'),
+      ctx.register(ctx.flateStream(enc.encode(ops.join('\n')))),
+    );
+    page.node.set(PDFName.of('Resources'), shared);
+  }
+  ctx
+    .lookup(doc.getPages()[0]!.node.get(PDFName.of('Parent')), PDFDict)
+    .set(PDFName.of('Resources'), shared);
+  return doc.save({ useObjectStreams: true });
+}
+
 const MAKERS = {
   'text-heavy': () => textHeavy(),
   'thousand-pages': () => textHeavy(THOUSAND_PAGES),
   'image-heavy': imageHeavy,
+  'shared-heavy': sharedHeavy,
 } as const;
 export type LargeFile = keyof typeof MAKERS;
 

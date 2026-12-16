@@ -938,7 +938,10 @@ a page's `/Annots`, a structure `/K` or `/Obj`, a form's `/Fields` or `/CO`, an 
 annotation's box less where a kept annotation draws (`subtractBox`). The nit: a no-appearance
 Ink, Line or polygon comment whose padded points meet its `/Rect` is clipped to it by pdf.js,
 and is now matched by its `/Rect` alone, not padded past it. The attacks are in
-`redact-annotations-review6.test.ts`. A seventh review is required.
+`redact-annotations-review6.test.ts`. The seventh review (2026-12-16) found no blocker, and
+amendment 1 shipped in 1.6.1. It found one false refusal (a kept annotation's box unmasks a
+removed one's pixels even where the kept one draws nothing, such as a link with no appearance)
+and nits, left for a follow-up; its tests are in `review57-7.test.ts` outside the repo.
 
 ## Alternatives rejected
 

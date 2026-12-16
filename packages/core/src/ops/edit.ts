@@ -584,6 +584,22 @@ export function checkPages(doc: PDFDocument, seen: NonNullable<EditArgs['pages']
 }
 
 /**
+ * Give a page that inherits its /Resources a copy of its own (the same entries) before anything
+ * is drawn on it. Drawing makes pdf-lib normalise the page, which adds empty /Font, /XObject and
+ * /ExtGState to the /Resources it finds; on an inherited dictionary that changes every page
+ * sharing it, and a page with resources of its own then takes the new keys from its page tree,
+ * which the saved file's first gate refuses (review of #68, nit B). The page reads the same:
+ * the first gate already refuses a page tree whose /Resources pdf.js would merge.
+ */
+function ownResources(page: PDFPage): void {
+  if (page.node.get(PDFName.of('Resources')) !== undefined) return;
+  const inherited = page.node.Resources();
+  if (inherited instanceof PDFDict) {
+    page.node.set(PDFName.of('Resources'), inherited.clone(page.doc.context));
+  }
+}
+
+/**
  * The edit op. When it removes anything (`redact`, `redactPage`, `removeText`, `rewriteText`),
  * its result is not proven until the caller has compared pdf.js's reading of the original with
  * its reading of the result (`EditResult.proof`): core reads what pdf-lib reads, and a damaged
@@ -837,6 +853,7 @@ export async function edit(args: EditArgs, ctx: OpContext): Promise<OpOutput> {
       }
       const page = pages[pageIndex];
       if (!page) throw bad('A change is on a page that does not exist.');
+      ownResources(page);
 
       switch (item.kind) {
         case 'removeText':

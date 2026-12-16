@@ -276,7 +276,14 @@ it:
    key; and the proof copy gets everything drawing the box does but the box
    (`page.pushOperators()`: the same normalisation and an empty content stream), so the
    editor renders a page with a box even when the box took nothing, instead of comparing it
-   operation by operation. (F3) An inheritable entry set to `null` stops pdf.js and not
+   operation by operation. Such a page (a box and no removed text) loses what comparing the
+   drawing checks (`readDrawing`: font and image digests, optional content shown or hidden,
+   pdf.js's transparency flag) and relies on the pixel compare outside the boxes and the text
+   and annotation comparison; its crop box, unit and turn are still compared
+   (`proofDifference`). Drawing also normalises the /Resources the page inherits, so a page
+   with none of its own first gets a copy (`ownResources` in ops/edit.ts): normalising the
+   shared dictionary had added keys a sibling with its own /Resources then took from the page
+   tree, and the saved file was refused (the second review of #68). (F3) An inheritable entry set to `null` stops pdf.js and not
    pdf-lib, so /Rotate, /CropBox or /MediaBox `null` over an inherited value gave core another
    geometry: refused anywhere on the chain, as is a /MediaBox or /CropBox pdf.js rejects
    (empty or unreadable; it then uses Letter or the media box).
@@ -935,11 +942,26 @@ so the comment showed, and the proof passed (`getAnnotations` lists no optional 
 1 masked the link's box and render 2 draws no annotations). Now an annotation whose `/Type` is
 not `/Annot`, or that something names from a place the sweep isn't meant to cut (anything but
 a page's `/Annots`, a structure `/K` or `/Obj`, a form's `/Fields` or `/CO`, an action's
-`/Annotation`, `/AN` or `/T`; `EXPECTED_REFS`), is locked; and render 1 masks a removed
+`/Annotation`, `/AN` or `/T`; `expectedRef`), is locked; and render 1 masks a removed
 annotation's box less where a kept annotation draws (`subtractBox`). The nit: a no-appearance
 Ink, Line or polygon comment whose padded points meet its `/Rect` is clipped to it by pdf.js,
 and is now matched by its `/Rect` alone, not padded past it. The attacks are in
-`redact-annotations-review6.test.ts`. A seventh review is required.
+`redact-annotations-review6.test.ts`.
+
+**Seventh review** (blocker-free; fixed after 1.6.1). The places a reference may be were
+matched by key name anywhere, so a resource named `/T` (an ExtGState that was the link)
+counted as a Hide action's target and the sweep cut it (the proof caught it). `expectedRef`
+now checks the container's role: /Annots of a page, /K of a structure element, /Obj of an
+object reference, /Fields and /CO of the document's form, /Annotation of a Movie action, /AN
+of a Rendition action, /T of a Hide action; an indirect array counts where it is named. A
+SubmitForm or ResetForm action's /Fields no longer counts: cutting the link left `/Fields []`,
+which a viewer may read as every field. A /Dests entry named `T` is now stray too. And
+`subtractBox` cut out every kept annotation, so a removed highlight with a link further along
+the line was a false refusal; now only kept annotations that draw on the canvas are cut out
+(with an appearance stream, or of a kind pdf.js draws without one; a link, pop-up or note
+with no appearance stream draws nothing). A kept annotation whose appearance stream draws
+nothing still counts as drawing (a false refusal, not a leak). The attacks are in
+`redact-annotations-review7.test.ts`.
 
 ## Alternatives rejected
 

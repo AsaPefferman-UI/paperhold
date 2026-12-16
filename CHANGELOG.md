@@ -20,7 +20,7 @@ All notable changes to this project are documented here. The format is based on
 - Edit PDF: **Redact area** no longer refuses to save a page that shares its fonts with the rest
   of the document while another page has its own.
 
-## [Unreleased]
+## [1.6.1] - 2026-12-16
 
 ### Security
 
@@ -518,7 +518,8 @@ First public release.
 - Landing hero screenshot regenerated with the new header, now `merge-tool.webp` (67 KB; the
   grain made the PNG 323 KB).
 
-[Unreleased]: https://github.com/AsaPefferman-UI/paperhold/compare/v1.6.0...HEAD
+[Unreleased]: https://github.com/AsaPefferman-UI/paperhold/compare/v1.6.1...HEAD
+[1.6.1]: https://github.com/AsaPefferman-UI/paperhold/compare/v1.6.0...v1.6.1
 [1.6.0]: https://github.com/AsaPefferman-UI/paperhold/compare/v1.5.0...v1.6.0
 [1.5.0]: https://github.com/AsaPefferman-UI/paperhold/compare/v1.4.0...v1.5.0
 [1.4.0]: https://github.com/AsaPefferman-UI/paperhold/compare/v1.3.1...v1.4.0

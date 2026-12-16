@@ -1,9 +1,8 @@
 # 0009: Redact an area (text-only removal, or the page as a picture)
 
-- Status: accepted. Built on `feat/edit-redact`; the fourth independent review passed (see
-  "Review gate"). Not certified redaction. Amended 2026-12-15 (amendment 1: annotations under a
-  box), which failed four independent reviews, was narrowed after the second, and awaits a
-  fifth
+- Status: accepted. Shipped in Paperhold 1.6.0; the reader-agreement checks and amendment 1
+  (annotations under a box) shipped in 1.6.1, each after a blocker-free independent review (see
+  "Review gate" and the review sections below). Not certified redaction.
 - Date: 2026-12-09
 
 ## Context
@@ -946,7 +945,10 @@ a page's `/Annots`, a structure `/K` or `/Obj`, a form's `/Fields` or `/CO`, an 
 annotation's box less where a kept annotation draws (`subtractBox`). The nit: a no-appearance
 Ink, Line or polygon comment whose padded points meet its `/Rect` is clipped to it by pdf.js,
 and is now matched by its `/Rect` alone, not padded past it. The attacks are in
-`redact-annotations-review6.test.ts`.
+`redact-annotations-review6.test.ts`. The seventh review (2026-12-16) found no blocker, and
+amendment 1 shipped in 1.6.1. It found one false refusal (a kept annotation's box unmasks a
+removed one's pixels even where the kept one draws nothing, such as a link with no appearance)
+and nits, left for a follow-up; its tests are in `review57-7.test.ts` outside the repo.
 
 **Seventh review** (blocker-free; fixed after 1.6.1). The places a reference may be were
 matched by key name anywhere, so a resource named `/T` (an ExtGState that was the link)

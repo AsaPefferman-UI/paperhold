@@ -195,10 +195,11 @@ export interface EditResult {
    * - pass `pages` (pdf.js's count and every page's object), so core can refuse a page list
    *   that differs from its own;
    * - read the original and a proof copy with pdf.js, and compare the page count and each
-   *   page's size and turn, then the content of each page with removals (`readPage`,
+   *   page's size and turn, then the content of every page (`readPage`,
    *   `proofDifference`), with `removedRuns` as the text that may be gone and `pictures` as
    *   the pages that may have no text;
-   * - search every page for copies of the removed words (the editor's `checkRemoved`).
+   * - search all the saved file's text on every page for the removed words (the editor's
+   *   `checkRemoved`).
    * Offering the file without these defeats the 1.6.1 fix.
    */
   proof: { removedRuns: { page: number; ids: number[] }[] } | null;
@@ -220,9 +221,9 @@ export interface EditArgs {
   unpainted?: boolean;
   /**
    * The pages as the editor's reader (pdf.js) found them: how many, and the object number and
-   * generation of each it names (the editor names every page for any removing edit). Readers
-   * can walk a damaged page tree differently; then an edit on one page would land on another,
-   * or text would stay on a page only one reader shows, so the edit is refused.
+   * generation of every page, each index from 0 to count - 1 once. Required for any removing
+   * edit. Readers can walk a damaged page tree differently; then an edit on one page would land
+   * on another, or text would stay on a page only one reader shows, so the edit is refused.
    */
   pages?: { count: number; refs: [index: number, num: number, gen: number][] };
 }
@@ -532,19 +533,26 @@ function textLabel(text: string, page: number): string {
 }
 
 /**
- * Refuses unless the editor's page list (pdf.js's) is core's: the same count, and each page it
- * names the same object. The editor names every page for a removing edit, so a page only one
- * reader sees, or pages in another order, refuse.
+ * Refuses unless the editor's page list (pdf.js's) is core's: the same count, every page from
+ * 0 to count - 1 named exactly once, and each the same object. A page only one reader sees, or
+ * pages in another order, refuse.
  */
 export function checkPages(doc: PDFDocument, seen: NonNullable<EditArgs['pages']>): void {
   const all = doc.getPages();
+  const named = new Set<number>();
   const same =
+    seen !== null &&
+    typeof seen === 'object' &&
     Array.isArray(seen.refs) &&
     seen.count === all.length &&
-    seen.refs.every(
-      ([index, num, gen]) =>
-        all[index]?.ref.objectNumber === num && all[index]?.ref.generationNumber === gen,
-    );
+    seen.refs.length === seen.count &&
+    seen.refs.every((entry) => {
+      if (!Array.isArray(entry) || entry.length !== 3) return false;
+      const [index, num, gen] = entry;
+      if (!Number.isInteger(index) || named.has(index)) return false;
+      named.add(index);
+      return all[index]?.ref.objectNumber === num && all[index]?.ref.generationNumber === gen;
+    });
   if (!same) {
     throw bad('This file’s pages can be read in more than one way, so it can’t be edited safely.');
   }
@@ -590,6 +598,11 @@ export async function edit(args: EditArgs, ctx: OpContext): Promise<OpOutput> {
     });
     if (removing && (refsUnsafe(refs) || readers !== null)) {
       throw bad(READ_TWO_WAYS);
+    }
+    // A removal needs the viewer's page list: without it, text could stay on a page only one
+    // reader shows (review 3).
+    if (removing && args.pages === undefined) {
+      throw bad('A removal needs the list of pages the viewer shows.');
     }
     if (args.pages !== undefined) checkPages(doc, args.pages);
     const pages = doc.getPages();

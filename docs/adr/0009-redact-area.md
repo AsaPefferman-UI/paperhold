@@ -254,12 +254,26 @@ it:
    /Kids as a page; pdf-lib skips it), a node reached twice (a cycle or a shared kid), and a
    /Page with /Kids.
 2. For every removal, not only redaction boxes, the editor sends pdf.js's page count and every
-   page's object, and core refuses unless they are its own list (`checkPages`).
+   page's object, and core refuses unless they are its own list (`checkPages`). Core requires
+   the list on every removing edit, covering every page once.
 
-Text and annotations on pages without removals are not compared. On a 1,000-page file that
-cost 1.4 s in Chromium and 6.4 s in WebKit, against 0.27 s and 1.0 s for the narrowed check.
-Those pages are still searched for copies of the removed words (`checkRemoved`). Graphics on
-pages without removals are not compared.
+The fourth review found a stream the two readers end in different places. Its /Length was an
+indirect object; pdf.js used it, while pdf-lib 1.17 ignores an indirect /Length and scans for
+`endstream`, counting a `%stream` comment as nesting. So pdf-lib kept a hidden line on a page
+the user never edited, and its full rewrite showed that line to pdf.js on the download.
+Three checks close the class:
+
+1. `lengthProblem` (in `readersDisagree`, on the original and the saved file) refuses a
+   reached stream whose /Length, direct or indirect, is not a non-negative integer equal to the
+   data pdf-lib read.
+2. The proof compares text and annotations on every page.
+3. `checkRemoved` searches all of the saved file's text on every page for the removed words,
+   not only text pdf.js had read there in the original. Text the user added is left out.
+
+Text and annotations are compared on every page. (After the second review only pages with
+removals were, to save time; the fourth review showed why that is not enough, below.) On a
+1,000-page file the proof costs about 1.4 s in Chromium and 6.4 s in WebKit, with progress
+shown. Graphics on pages without removals are not compared.
 
 ## Alternatives rejected
 

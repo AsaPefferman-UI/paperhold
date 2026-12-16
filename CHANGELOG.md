@@ -23,22 +23,26 @@ All notable changes to this project are documented here. The format is based on
   - an object header can be read more than one way (split by a comment, or a number too long);
   - the table points somewhere other than the object Edit PDF read;
   - the page tree could list different pages to different readers (a page count that doesn't
-    match the pages under it, a page without its type, or a page reached twice);
+    match the pages under it, a page without its type, or the same page listed twice);
+  - a stream's stated length is missing, or differs from the data Edit PDF read (the two can
+    then end the stream in different places);
   - a reference names an object the file doesn't have.
 
   Edit PDF also checks that the preview's page list is its own: the same number of pages, each
   the same page. Before it offers the download, the editor reads the original and a copy of the
-  result with the preview's own reader. Every page must keep its size and turn. On the pages
-  with removals, the text and links must be the same apart from the text Edit PDF removed. If
-  anything else differs, nothing is saved. As before, the editor then checks the removed words
-  are gone, on every page the preview shows. Saving the file again in another PDF
-  app usually fixes a refused file. Adding text, images and shapes to such files works as
+  result with the preview's own reader. Every page must keep its size and turn, and its text
+  and links, apart from the text Edit PDF removed. If anything else differs, nothing is saved.
+  The editor then checks the removed words are gone from all the text of every page of the
+  saved file, apart from text you added. Pictures and drawings on pages you didn't edit are not
+  compared. Saving the file again in another PDF app usually fixes a refused file, including
+  one with a wrong page count, a page listed twice or a wrong stream length. Adding text, images and shapes to such files works as
   before.
 
 ### Fixed
 
 - Edit PDF is faster on long and large files. In Safari (WebKit), saving a 500-page file with
-  text removed took about 30 s and now takes about 3 s, and Find across the document is faster
+  text removed took about 30 s and now takes about 7 s, including the new checks under
+  Security (about 3 s without them), and Find across the document is faster
   for the same reason. On a 200 MB file, showing a page's existing text takes about half as long, and
   the tab needs about 400 MB less memory while saving.
 

@@ -5,7 +5,7 @@ import { PDFDict, PDFDocument, PDFName, StandardFonts } from 'pdf-lib';
 import { describe, expect, it } from 'vitest';
 import { checkRefs } from '../src/content/refs.ts';
 import { readersDisagree } from '../src/content/versions.ts';
-import { runOp } from '../src/dispatch.ts';
+import { runOp } from './run-op.ts';
 import type { EditItem, EditResult } from '../src/ops/edit.ts';
 import type { FractionBox, InspectTextResult } from '../src/ops/inspect-text.ts';
 import { noopCtx, pageTexts, proofOf } from './helpers.ts';

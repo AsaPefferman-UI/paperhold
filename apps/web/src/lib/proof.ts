@@ -30,11 +30,12 @@ export interface ProofPlan {
 /**
  * Whether every page's text and annotations are compared, or only those of the pages with
  * removals (every page's size and turn are always compared, which checks the page order).
- * Off: on a 1,000-page file, reading every page's text twice more cost 1.4 s in Chromium and
- * 6.4 s in WebKit (PR #61). Text on other pages is still searched for copies of the removed
- * words by `checkRemoved`.
+ * On: a page the user didn't edit can show other text in the saved file than in the original
+ * (review 3b: a stream pdf-lib and pdf.js end in different places). On a 1,000-page file this
+ * costs about 1.4 s in Chromium and 6.4 s in WebKit, with progress shown (PR #61). Graphics on
+ * unedited pages are still not compared.
  */
-export const PROOF_ALL_PAGES = false;
+export const PROOF_ALL_PAGES = true;
 
 const refuse = (why: string): never => {
   // The reason is for whoever debugs a refusal; the user sees the plain message.

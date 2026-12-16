@@ -2,7 +2,7 @@ import { unzipSync } from 'fflate';
 import { degrees, PDFDocument } from 'pdf-lib';
 import { describe, expect, it } from 'vitest';
 import { fixtureBuffer, readFixture } from '../fixtures/corpus.ts';
-import { runOp } from '../src/dispatch.ts';
+import { runOp } from './run-op.ts';
 import { bundle } from '../src/output.ts';
 import { parsePageRanges, rangeIndices } from '../src/ranges.ts';
 import { expectMatchesGolden, expectValidPdf, noopCtx, pageTexts, renderPage } from './helpers.ts';

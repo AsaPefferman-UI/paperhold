@@ -2,7 +2,7 @@
 // bytes themselves (qpdf, streams uncompressed) and what pdf.js reads.
 import { PDFDocument, PDFName, StandardFonts } from 'pdf-lib';
 import { describe, expect, it } from 'vitest';
-import { runOp } from '../src/dispatch.ts';
+import { runOp } from './run-op.ts';
 import type { EditItem, EditResult } from '../src/ops/edit.ts';
 import type { InspectTextResult, PageTextInfo } from '../src/ops/inspect-text.ts';
 import { noopCtx, pageTexts } from './helpers.ts';

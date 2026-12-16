@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { runOp } from '../src/dispatch.ts';
+import { runOp } from './run-op.ts';
 import { declaredPixels } from '../src/images.ts';
 import { preflight } from '../src/pdf.ts';
 import { noopCtx } from './helpers.ts';

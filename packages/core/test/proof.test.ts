@@ -2,7 +2,7 @@
 // saved file. These model what the editor runs before it offers a download.
 import { PDFDict, PDFDocument, PDFName, StandardFonts } from 'pdf-lib';
 import { describe, expect, it } from 'vitest';
-import { runOp } from '../src/dispatch.ts';
+import { runOp } from './run-op.ts';
 import type { EditItem, EditResult } from '../src/ops/edit.ts';
 import type { FractionBox, InspectTextResult } from '../src/ops/inspect-text.ts';
 import { PROOF, pixelDifference } from '../src/proof.ts';
@@ -140,10 +140,8 @@ describe('the proof refuses what the user did not see removed', () => {
   it('a page that differs where nothing was edited, and a different page count', async () => {
     const before = await pdf([`${SECRET}\n${KEEP}`, KEEP]);
     const after = await pdf([`${SECRET}\n${KEEP}`, `${KEEP}\n${SECRET}`]);
-    // Text on a page without removals is not compared (the narrowed proof; checkRemoved still
-    // searches it for the removed words), but its size and turn are.
-    expect(await proofOf(before, after)).toBe(null);
-    expect(await proofOf(before, after, new Map(), new Set(), new Set([1]))).toMatch(/^page 2:/);
+    // Every page's text is compared (review 3b: content a page the user didn't edit shows).
+    expect(await proofOf(before, after)).toMatch(/^page 2:/);
     const wide = await PDFDocument.load(after);
     wide.getPage(1).setSize(792, 612);
     expect(await proofOf(before, await wide.save())).toMatch(/page 2 has another size/);

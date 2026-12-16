@@ -11,7 +11,7 @@ import {
 } from 'pdf-lib';
 import { describe, expect, it } from 'vitest';
 import { fixtureBuffer } from '../fixtures/corpus.ts';
-import { runOp } from '../src/dispatch.ts';
+import { runOp } from './run-op.ts';
 import type { OpContext } from '../src/protocol.ts';
 import { expectValidPdf, noopCtx, pageTexts } from './helpers.ts';
 import { qpdf } from './qpdf.ts';

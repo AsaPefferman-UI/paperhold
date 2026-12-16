@@ -14,7 +14,7 @@ import { describe, expect, it } from 'vitest';
 import { interpret, type Resources } from '../src/content/interpreter.ts';
 import { removeRuns, splice, sweepUnreachable, verifyRemovals } from '../src/content/remove.ts';
 import { loadPdf, savePdf } from '../src/pdf.ts';
-import { runOp } from '../src/dispatch.ts';
+import { runOp } from './run-op.ts';
 import type { EditItem, EditResult } from '../src/ops/edit.ts';
 import type { InspectTextResult, PageTextInfo, TextRun } from '../src/ops/inspect-text.ts';
 import { expectValidPdf, noopCtx, openWithPdfjs, pageTexts, renderPage } from './helpers.ts';

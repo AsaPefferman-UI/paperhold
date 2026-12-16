@@ -1,7 +1,7 @@
 import { degrees, PDFDocument } from 'pdf-lib';
 import { describe, expect, it } from 'vitest';
 import { ENCRYPTED_PASSWORD, fixtureBuffer, readFixture } from '../fixtures/corpus.ts';
-import { runOp } from '../src/dispatch.ts';
+import { runOp } from './run-op.ts';
 import type { FormField } from '../src/ops/forms.ts';
 import type { OpContext } from '../src/protocol.ts';
 import {

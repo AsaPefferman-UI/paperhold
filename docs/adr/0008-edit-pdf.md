@@ -1,8 +1,9 @@
 # 0008: Edit PDF (additive first, true text removal next)
 
 - Status: accepted. Release 1 (additive editing) shipped in 1.1.0; release 2 (removing and
-  replacing existing text) accepted with the coverage gate marked *partial* (see below)
-- Date: 2026-12-04, release 2 section 2026-12-05
+  replacing existing text) accepted with the coverage gate marked *partial*, completed
+  2026-12-15 (see below)
+- Date: 2026-12-04, release 2 section 2026-12-05, coverage gate completed 2026-12-15
 
 ## Context
 
@@ -107,7 +108,7 @@ XObjects (embedded graphics; their area is reported and their text is not offere
 comments and other annotations, bookmarks, attachments, document metadata, and glyph shapes left
 in embedded fonts. It is not a certified redaction tool.
 
-*Coverage gate: partial.* The planned spike measured how much of the text pdf.js extracts falls
+*Coverage gate: completed 2026-12-15 (partial until then).* The planned spike measured how much of the text pdf.js extracts falls
 in a removable chain (`packages/core/scripts/text-coverage.ts`), and a render-diff acceptance
 check (`packages/core/scripts/text-remove-check.ts`) removed up to five random chains per page
 (first 10 pages), one per save, and required every changed pixel to lie in the removed chain's
@@ -122,6 +123,12 @@ box plus 3 px. Files were kept outside the repo and never uploaded.
 | pdfTeX (arXiv 1706.03762, 1512.03385, 1810.04805) | 3 | 7,615 | 96.3–98.2% | figures drawn as Form XObjects | 149/150 |
 | Adobe LiveCycle Designer 6.5 (IRS W-9, W-4, 1040) | 3 | 3,983 | 100% | - | 65/65 |
 | Word via Acrobat PDFMaker 17 and 9 (NIST SP 800-63-3, W3C WAI table example) | 2 | 3,085 | 96.4–100% | `tagged-alt-text` (structure-tree `/Alt`) | 55/55 |
+| LibreOffice 26.8.3 Writer (plain and tagged PDF/UA), Calc, Impress (made locally) | 4 | 137 | 100% | - | 35/35 |
+| XeLaTeX (xdvipdfmx) and LuaLaTeX, MiKTeX 25.12, fontspec OpenType fonts (made locally) | 2 | 176 | 100% | - | 30/30 |
+| Adobe InDesign CC 13.1, 15.1, 17.1, 21.2 (IRS Publications 1660, 3498-A, 1546, 5136) | 4 | 2,340 | 99.6–100% | a running header drawn as a Form XObject | 120/120 |
+| Adobe Illustrator CS6 and 24.2 (IRS Publications 1 and 4524) | 2 | 351 | 100% | - | 15/15 |
+| Paperhold OCR (Tesseract via `addTextLayer`, made locally: the `scanned.pdf` fixture and rasterized Writer and XeLaTeX samples) | 3 | 310 | 100% | - | 35/35 |
+| Antenna House XSL Formatter 6.4 and 6.6 (IRS Publications 947 and 3) | 2 | 8,371 | 97.7–98.4% | `tagged-alt-text` (`/Link` elements whose `/Alt` repeats the link text), Form XObjects | 100/100 |
 
 Downloaded samples (public, each under 5 MB): `1706.03762.pdf` (https://arxiv.org/pdf/1706.03762,
 2.2 MB), `1512.03385.pdf` (https://arxiv.org/pdf/1512.03385, 0.8 MB), `1810.04805.pdf`
@@ -140,9 +147,39 @@ descent. The changed pixels were the removed glyph's own, just outside its repor
 had verified every surviving chain unchanged), so only the on-screen outline is slightly short
 for such glyphs.
 
-Still not measured: LibreOffice, XeTeX/LuaTeX, InDesign/Illustrator and OCR tools (the planned
-LibreOffice and OCR samples were not found at stable public URLs). The gate stays partial until
-those are added.
+*Completing the gate (2026-12-15).* The producers still missing were measured the same way.
+LibreOffice and TeX samples were made locally from one test document each (headings, bold,
+italic, underline and strike-through, letter spacing, superscript, ligatures, accented Latin,
+Greek and Cyrillic, a footnote, a link, a table, lists, a text frame or display maths, rotated
+text, two or three pages): `soffice --headless --convert-to pdf` for Writer (once with tagged
+PDF/UA on), Calc and Impress, and `xelatex` and `lualatex` with `fontspec` (Latin Modern
+OpenType, embedded as Identity-H CID fonts). OCR samples are Paperhold's own output: each page
+rendered at 144 DPI, read by the same Tesseract build the site uses, and given an invisible text
+layer by the `addTextLayer` op. The design-tool samples are public IRS publications: `p1660.pdf`
+(https://www.irs.gov/pub/irs-pdf/p1660.pdf, 672 KB), `p3498a.pdf`
+(https://www.irs.gov/pub/irs-pdf/p3498a.pdf, 127 KB), `p1546.pdf`
+(https://www.irs.gov/pub/irs-pdf/p1546.pdf, 589 KB), `p5136.pdf`
+(https://www.irs.gov/pub/irs-pdf/p5136.pdf, 270 KB), `p1.pdf`
+(https://www.irs.gov/pub/irs-pdf/p1.pdf, 324 KB) and `p4524.pdf`
+(https://www.irs.gov/pub/irs-pdf/p4524.pdf, 216 KB), with Antenna House as a bonus producer:
+`p947.pdf` (https://www.irs.gov/pub/irs-pdf/p947.pdf, 1.4 MB) and `p3.pdf`
+(https://www.irs.gov/pub/irs-pdf/p3.pdf, 1.5 MB). Producers were read from the Info dictionary
+and, where it is missing (`p3498a`) or disagrees (`p4524`, whose Info names InDesign 15.1 and
+whose XMP names Illustrator 24.2), from the XMP `CreatorTool`.
+
+`text-remove-check.ts` gained `--all`: on each of the first 10 pages, every removable run
+(groups included) is also removed in one save and pdf.js must find no text item left inside any
+removed run's box. This matters for OCR output, whose text is invisible, so the render diff
+alone can't fail there. Every checked page of every new sample passed (5,793 runs on 67 pages).
+
+Findings: none that needed a fix. The only uncovered text is text the tool already refuses by
+design: running headers drawn as Form XObjects, and Antenna House's `/Link` structure elements,
+whose `/Alt` repeats the link text (`tagged-alt-text`; checked by reading the structure tree,
+not a false match).
+
+Still not measured: OCR from other tools (Acrobat, ABBYY FineReader, OCRmyPDF) and other design
+tools (Affinity, QuarkXPress, Canva). They are not expected to differ in kind from the Tesseract
+and Adobe PDF Library output above, and are not a gate.
 
 *Independent review fixes (release 2).* An outside review of the first cut found, and these
 were fixed with regression tests:

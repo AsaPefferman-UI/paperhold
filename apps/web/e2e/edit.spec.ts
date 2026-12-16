@@ -3,7 +3,7 @@ import { PDFDocument } from 'pdf-lib';
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import type { Page } from '@playwright/test';
-import AxeBuilder from '@axe-core/playwright';
+import AxeBuilder from './axe.ts';
 import { expect, fixture, test } from './fixtures.ts';
 
 const DONE = 'Done on this device. Nothing was uploaded.';
@@ -226,8 +226,7 @@ test('edit: ?page= opens that page', async ({ page }) => {
   await expect(page.getByRole('img', { name: 'Page 2 of 3' })).toBeVisible();
 });
 
-test('no axe violations on edit with items placed', async ({ page, browserName }) => {
-  test.skip(browserName === 'firefox', 'axe is skipped in Firefox, see a11y.spec.ts');
+test('no axe violations on edit with items placed', async ({ page }) => {
   await page.goto('/edit');
   await page.getByLabel(PICK).setInputFiles(fixture('simple.pdf'));
   await expect(page.getByRole('img', { name: 'Page 1 of 3' })).toBeVisible();
@@ -336,10 +335,7 @@ const kept = (page: Page) =>
       }),
   );
 
-test('edit: kept edits come back after a reload, and are deleted when saved', async ({
-  page,
-  browserName,
-}) => {
+test('edit: kept edits come back after a reload, and are deleted when saved', async ({ page }) => {
   await page.goto('/edit');
   await page.getByLabel(PICK).setInputFiles(fixture('simple.pdf'));
   await expect(page.getByRole('img', { name: 'Page 1 of 3' })).toBeVisible();
@@ -357,13 +353,11 @@ test('edit: kept edits come back after a reload, and are deleted when saved', as
   await page.reload();
   await page.getByLabel(PICK).setInputFiles(fixture('simple.pdf'));
   await expect(page.getByText(/There are 2 edits to this file kept on this device/)).toBeVisible();
-  if (browserName !== 'firefox') {
-    const results = await new AxeBuilder({ page })
-      .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
-      .options({ resultTypes: ['violations'] })
-      .analyze();
-    expect(results.violations).toEqual([]);
-  }
+  const results = await new AxeBuilder({ page })
+    .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
+    .options({ resultTypes: ['violations'] })
+    .analyze();
+  expect(results.violations).toEqual([]);
   await page.getByRole('button', { name: 'Restore edits' }).click();
   await expect(items(page)).toHaveCount(2);
   await expect(page.locator('.edit-text')).toHaveText(TYPED);
@@ -532,8 +526,7 @@ test('edit: edit text, with the keyboard only', async ({ page }) => {
   expect(text).not.toContain('Hello from page 1');
 });
 
-test('no axe violations on edit with existing text shown', async ({ page, browserName }) => {
-  test.skip(browserName === 'firefox', 'axe is skipped in Firefox, see a11y.spec.ts');
+test('no axe violations on edit with existing text shown', async ({ page }) => {
   await page.goto('/edit');
   await page.getByLabel(PICK).setInputFiles(fixture('simple.pdf'));
   await expect(page.getByRole('img', { name: 'Page 1 of 3' })).toBeVisible();
@@ -747,8 +740,7 @@ test('edit: drag a side handle to resize from that side', async ({ page }) => {
   expect(Number(await field(page, 'Width (%)').inputValue())).toBeCloseTo(30, 0);
 });
 
-test('no axe violations on edit while typing on the page', async ({ page, browserName }) => {
-  test.skip(browserName === 'firefox', 'axe is skipped in Firefox, see a11y.spec.ts');
+test('no axe violations on edit while typing on the page', async ({ page }) => {
   await page.goto('/edit');
   await page.getByLabel(PICK).setInputFiles(fixture('simple.pdf'));
   await expect(page.getByRole('img', { name: 'Page 1 of 3' })).toBeVisible();
@@ -897,11 +889,7 @@ test('edit: small existing text has a target at least 24 px tall', async ({ page
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375);
 });
 
-test('no axe violations on edit zoomed in, with the result shown', async ({
-  page,
-  browserName,
-}) => {
-  test.skip(browserName === 'firefox', 'axe is skipped in Firefox, see a11y.spec.ts');
+test('no axe violations on edit zoomed in, with the result shown', async ({ page }) => {
   await page.goto('/edit');
   await page.getByLabel(PICK).setInputFiles(fixture('simple.pdf'));
   await expect(page.getByRole('img', { name: 'Page 1 of 3' })).toBeVisible();
@@ -1299,8 +1287,7 @@ test('edit: Find says when the words are only inside embedded graphics', async (
   await expect(page.getByText(/was not found/)).toHaveCount(0);
 });
 
-test('no axe violations on edit with Find results shown', async ({ page, browserName }) => {
-  test.skip(browserName === 'firefox', 'axe is skipped in Firefox, see a11y.spec.ts');
+test('no axe violations on edit with Find results shown', async ({ page }) => {
   await openRaw(page, 'line.pdf', await rawPdf([LINE_PIECES]));
   await page.getByRole('search').getByLabel('Words to find').fill('number');
   await page.getByRole('search').getByRole('button', { name: 'Find' }).click();
@@ -1452,8 +1439,7 @@ test('edit: a moved item snaps to the middle of the page and shows a guide', asy
   expect(await fieldNum(page, 'From left (%)')).toBeCloseTo(35, 1);
 });
 
-test('no axe violations on edit with several items selected', async ({ page, browserName }) => {
-  test.skip(browserName === 'firefox', 'axe is skipped in Firefox, see a11y.spec.ts');
+test('no axe violations on edit with several items selected', async ({ page }) => {
   await page.goto('/edit');
   await page.getByLabel(PICK).setInputFiles(fixture('simple.pdf'));
   await expect(page.getByRole('img', { name: 'Page 1 of 3' })).toBeVisible();
@@ -1635,8 +1621,7 @@ test('edit: a redaction over a drawing needs the page turned into a picture', as
   expect((await PDFDocument.load(out)).getPageCount()).toBe(1);
 });
 
-test('no axe violations on edit with a redaction box selected', async ({ page, browserName }) => {
-  test.skip(browserName === 'firefox', 'axe is skipped in Firefox, see a11y.spec.ts');
+test('no axe violations on edit with a redaction box selected', async ({ page }) => {
   const bytes = await rawPdf([`${SECRET_LINE} 0 g 70 695 40 20 re f`]);
   await page.goto('/edit');
   await page
@@ -1749,9 +1734,28 @@ async function wrongGenerationKids(): Promise<Buffer> {
   return Buffer.from(await doc.save({ useObjectStreams: true }));
 }
 
-test('edit: a page the page tree names with a wrong generation is redacted where it is shown, or refused', async ({
-  page,
-}) => {
+/**
+ * The 1.6.1 stopgap: removal from a file read two ways is refused. If the editor already
+ * blocks the text-only way, the picture way is chosen, so core's own refusal is what's tested.
+ */
+async function expectRefused(page: Page, label: string) {
+  const save = page.getByRole('button', { name: 'Save edited PDF' });
+  let how = 'text-only';
+  if (!(await save.isEnabled())) {
+    how = 'picture';
+    await page.getByRole('checkbox', { name: 'Turn page 1 into a picture when saving' }).check();
+  }
+  await expect(save).toBeEnabled();
+  await save.click();
+  const alert = page.getByRole('alert').filter({ hasText: /more than one way/ });
+  await expect(alert.first()).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByText(DONE)).toHaveCount(0);
+  const outcome = `Refused (${how} way): ${(await alert.first().innerText()).replace(/\s+/g, ' ')}`;
+  test.info().annotations.push({ type: 'outcome', description: outcome });
+  process.stdout.write(`OUTCOME ${test.info().project.name}${label}: ${outcome}\n`);
+}
+
+test('edit: a page the page tree names with a wrong generation is refused', async ({ page }) => {
   const bytes = await wrongGenerationKids();
   expect(await pageText(bytes, 1)).toContain('SECRET 4711');
   await page.goto('/edit');
@@ -1760,30 +1764,10 @@ test('edit: a page the page tree names with a wrong generation is redacted where
     .setInputFiles({ name: 'g.pdf', mimeType: 'application/pdf', buffer: bytes });
   await expect(page.getByRole('img', { name: 'Page 1 of 2' })).toBeVisible();
   await drawRedaction(page, { x: 0.1, y: 0.085 }, { x: 0.32, y: 0.13 });
-  const settings = (await page.locator('#edit-properties').innerText()).replace(/\s+/g, ' ');
-  const save = page.getByRole('button', { name: 'Save edited PDF' });
-  let outcome: string;
-  if (!(await save.isEnabled())) {
-    outcome = `Save disabled. Settings: ${settings}`;
-  } else {
-    await save.click();
-    const done = page.getByText(DONE);
-    const alert = page.getByRole('alert').filter({ hasText: /\S/ });
-    await expect(done.or(alert).first()).toBeVisible({ timeout: 30_000 });
-    if (await done.isVisible()) {
-      const out = await download(page, /Download g-edited\.pdf/);
-      const first = await pageText(out, 1);
-      outcome = `Saved. Page 1 text: ${first}`;
-      expect(first).not.toContain('SECRET');
-    } else {
-      outcome = `Refused: ${(await alert.first().innerText()).replace(/\s+/g, ' ')}`;
-    }
-  }
-  test.info().annotations.push({ type: 'outcome', description: outcome });
-  process.stdout.write(`OUTCOME ${test.info().project.name}: ${outcome}\n`);
+  await expectRefused(page, '');
 });
 
-test('edit: a link the page names with a wrong generation goes with the text under the box, or the save is refused', async ({
+test('edit: a link the page names with a wrong generation under the box is refused', async ({
   page,
 }) => {
   const { PDFName, PDFRef, PDFString, StandardFonts } = await import('pdf-lib');
@@ -1815,30 +1799,7 @@ test('edit: a link the page names with a wrong generation goes with the text und
     .setInputFiles({ name: 'l.pdf', mimeType: 'application/pdf', buffer: bytes });
   await expect(page.getByRole('img', { name: 'Page 1 of 1' })).toBeVisible();
   await drawRedaction(page, { x: 0.1, y: 0.085 }, { x: 0.32, y: 0.13 });
-  const settings = (await page.locator('#edit-properties').innerText()).replace(/\s+/g, ' ');
-  const save = page.getByRole('button', { name: 'Save edited PDF' });
-  let outcome: string;
-  if (!(await save.isEnabled())) {
-    outcome = `Save disabled. Settings: ${settings}`;
-  } else {
-    await save.click();
-    const done = page.getByText(DONE);
-    const alert = page.getByRole('alert').filter({ hasText: /\S/ });
-    await expect(done.or(alert).first()).toBeVisible({ timeout: 30_000 });
-    if (await done.isVisible()) {
-      const out = await download(page, /Download l-edited\.pdf/);
-      const task = getDocument({ data: new Uint8Array(out), verbosity: 0 });
-      const links = await (await (await task.promise).getPage(1)).getAnnotations();
-      await task.destroy();
-      const urls = links.map((a: { url?: string; unsafeUrl?: string }) => a.unsafeUrl ?? a.url);
-      outcome = `Saved. Links on page 1: ${JSON.stringify(urls)}; bytes hold the address: ${out.includes('LINKSECRET')}`;
-      expect(urls.join(' ')).not.toContain('LINKSECRET');
-    } else {
-      outcome = `Refused: ${(await alert.first().innerText()).replace(/\s+/g, ' ')}`;
-    }
-  }
-  test.info().annotations.push({ type: 'outcome', description: outcome });
-  process.stdout.write(`OUTCOME ${test.info().project.name}: ${outcome}\n`);
+  await expectRefused(page, '');
 });
 
 /**
@@ -1947,9 +1908,7 @@ const TWO_READINGS: Record<string, Parameters<typeof rawXrefPdf>[0]> = {
 };
 
 for (const [name, objs] of Object.entries(TWO_READINGS)) {
-  test(`edit: a file core and the viewer read two ways (${name}) is refused, or saved without the secret`, async ({
-    page,
-  }) => {
+  test(`edit: a file core and the viewer read two ways (${name}) is refused`, async ({ page }) => {
     const bytes = rawXrefPdf(objs);
     expect(await pageText(bytes, 1)).toContain('SECRET 4711');
     await page.goto('/edit');
@@ -1959,29 +1918,7 @@ for (const [name, objs] of Object.entries(TWO_READINGS)) {
     await expect(page.getByRole('img', { name: 'Page 1 of 1' })).toBeVisible();
     // The box goes over the secret the viewer shows (baseline 700).
     await drawRedaction(page, { x: 0.1, y: 0.085 }, { x: 0.32, y: 0.13 });
-    const settings = (await page.locator('#edit-properties').innerText()).replace(/\s+/g, ' ');
-    const save = page.getByRole('button', { name: 'Save edited PDF' });
-    let outcome: string;
-    let leaked = false;
-    if (!(await save.isEnabled())) {
-      outcome = `Save disabled. Settings: ${settings}`;
-    } else {
-      await save.click();
-      const done = page.getByText(DONE);
-      const alert = page.getByRole('alert').filter({ hasText: /\S/ });
-      await expect(done.or(alert).first()).toBeVisible({ timeout: 30_000 });
-      if (await done.isVisible()) {
-        const out = await download(page, /Download v-edited\.pdf/);
-        const shown = await pageText(out, 1);
-        leaked = shown.includes('SECRET') || out.includes('SECRET 4711');
-        outcome = `Saved. pdf.js page 1 text: "${shown}"; bytes hold the secret: ${out.includes('SECRET 4711')}`;
-      } else {
-        outcome = `Refused: ${(await alert.first().innerText()).replace(/\s+/g, ' ')}`;
-      }
-    }
-    test.info().annotations.push({ type: 'outcome', description: outcome });
-    process.stdout.write(`OUTCOME ${test.info().project.name} [${name}]: ${outcome}\n`);
-    expect(leaked, outcome).toBe(false);
+    await expectRefused(page, ` [${name}]`);
   });
 }
 

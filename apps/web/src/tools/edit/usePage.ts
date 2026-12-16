@@ -63,7 +63,7 @@ export function usePage(file: File | null, page: number, width = 800): PageView 
     (async () => {
       const { annotationBoxes, openDocument, renderThumbnail } =
         await import('../../lib/thumbnails.ts');
-      const o = await openDocument(await file.arrayBuffer());
+      const o = await openDocument(await file.arrayBuffer(), true);
       destroy = o.destroy;
       if (cancelled) return void destroy();
       const fields = (await o.doc.getFieldObjects().catch(() => null)) as Record<

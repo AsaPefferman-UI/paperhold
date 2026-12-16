@@ -1424,7 +1424,7 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
       let pages: EditArgs['pages'];
       if (redacted.length > 0) {
         const { openDocument } = await import('../lib/thumbnails.ts');
-        const d = await openDocument((await bytes!).slice(0));
+        const d = await openDocument(await bytes!);
         try {
           const refs = await Promise.all(
             redacted.map(async (p) => {
@@ -1473,7 +1473,7 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
           { transfer: again.transfer, signal },
         );
         const { openDocument, drawnUnder } = await import('../lib/thumbnails.ts');
-        const o = await openDocument(proof.files[0]!.bytes.slice().buffer);
+        const o = await openDocument(proof.files[0]!.bytes, true);
         try {
           for (const [p, boxes] of textBoxes) {
             if (
@@ -1500,7 +1500,7 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
         }
       }
       if (removed.size === 0) return out;
-      const check = await checkRemoved((await bytes!).slice(0), out.files[0]!.bytes, removed, {
+      const check = await checkRemoved(await bytes!, out.files[0]!.bytes, removed, {
         signal,
         onProgress: (f) => onProgress(share + f * (1 - share)),
       });
@@ -1572,7 +1572,7 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
     const info = (await text.load([index])).get(index);
     if (!info || !bytes) return;
     const { openDocument } = await import('../lib/thumbnails.ts');
-    const d = await openDocument((await bytes).slice(0));
+    const d = await openDocument(await bytes);
     try {
       const found = phraseRuns(labelRuns(info.runs, await seenText(d.doc, index + 1)), phrases);
       setSelectedRuns(found.map((l) => l.run.id));

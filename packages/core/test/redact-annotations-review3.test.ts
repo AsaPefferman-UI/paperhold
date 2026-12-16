@@ -195,12 +195,9 @@ describe('BREAKS: a secret survives a text-only redaction the op accepted', () =
     // The input: pdf.js shows the link under the box.
     const before = await pdfjsAnnots(bytes);
     expect(before.some((a) => a.subtype === 'Link' && overlapsUnder(a.rect))).toBe(true);
-    const out = await redact(bytes); // accepted
-    const after = await pdfjsAnnots(out.bytes);
-    // Documents the break: the link is still under the box in the saved file, URI and all.
-    const left = after.filter((a) => a.subtype === 'Link' && overlapsUnder(a.rect));
-    expect(left, `pdf.js still shows ${JSON.stringify(left)}`).toEqual([]);
-    expect(await rawText(out.bytes)).not.toContain('GENSECRET');
+    // The 1.6.1 stopgap (PR #61) refuses any removal from a file with a wrong-generation
+    // reference, so the break is closed by refusal.
+    await expect(redact(bytes)).rejects.toMatchObject({ code: 'invalid_input' });
   });
 
   it('R3-B1b: the same with a plain (uncompressed) input object: the op keeps it and the output resolves it', async () => {

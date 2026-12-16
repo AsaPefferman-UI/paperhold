@@ -1,5 +1,5 @@
 import { PDFDocument } from 'pdf-lib';
-import { canonicalizeRefs, type RefReport } from './content/refs.ts';
+import { checkRefs, type RefReport } from './content/refs.ts';
 import { readersDisagree } from './content/versions.ts';
 import { PdfToolsError } from './errors.ts';
 import { DEFAULT_LIMITS } from './limits.ts';
@@ -72,8 +72,8 @@ export function preflight(bytes: Uint8Array): void {
 export interface LoadOptions {
   maxPages?: number;
   /**
-   * Rewrite references with a wrong generation to the one object with their number (pdf.js
-   * may resolve them by number), before anything reads the pages, and report what was found.
+   * Report the references pdf-lib can't resolve exactly (a wrong generation, or a missing
+   * object), which pdf.js may read differently (content/refs.ts). Nothing is changed.
    */
   onRefs?: (report: RefReport) => void;
   /**
@@ -115,9 +115,9 @@ export async function loadPdf(
   if (onRefs) {
     let report: RefReport;
     try {
-      report = canonicalizeRefs(doc.context);
+      report = checkRefs(doc.context);
     } catch {
-      report = { rewritten: 0, clash: true };
+      report = { wrongGeneration: 0, missing: 0, tooLarge: true };
     }
     onRefs(report);
   }

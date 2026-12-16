@@ -1,17 +1,16 @@
 // References whose generation doesn't match the object with their number (`N 3 R` naming
-// `N 0 obj`). pdf-lib resolves nothing for them; pdf.js reads by object number. Redaction reads
-// such files with the references rewritten (content/refs.ts), so what it removes is what pdf.js
-// shows, and it refuses a file where one number names two objects.
+// `N 0 obj`), or that name no object. pdf-lib resolves nothing for them; pdf.js may read a
+// packed or cached object by number. Removal (redaction included) is refused for such files
+// (content/refs.ts), and for files where one number names two objects (content/versions.ts).
 import { PDFArray, PDFDict, PDFDocument, PDFName, PDFRef, PDFString, StandardFonts } from 'pdf-lib';
 import { describe, expect, it } from 'vitest';
-import { canonicalizeRefs, wrongGeneration } from '../src/content/refs.ts';
+import { checkRefs, wrongGeneration } from '../src/content/refs.ts';
 import { readersDisagree } from '../src/content/versions.ts';
 import { allAnnotationRects } from '../src/content/redact.ts';
 import { runOp } from '../src/dispatch.ts';
 import type { EditItem } from '../src/ops/edit.ts';
 import type { InspectTextResult } from '../src/ops/inspect-text.ts';
-import { noopCtx, pageTexts } from './helpers.ts';
-import { qpdf } from './qpdf.ts';
+import { noopCtx } from './helpers.ts';
 
 const enc = new TextEncoder();
 const buf = (b: Uint8Array) => b.slice().buffer as ArrayBuffer;
@@ -97,17 +96,7 @@ async function redact(bytes: Uint8Array) {
   return out.files[0]!.bytes;
 }
 
-async function plain(bytes: Uint8Array): Promise<string> {
-  const r = await qpdf(
-    ['--qdf', '--object-streams=disable', '--stream-data=uncompress', '/in.pdf', '/out.pdf'],
-    { 'in.pdf': bytes },
-    ['out.pdf'],
-  );
-  expect(r.code === 0 || r.code === 3, r.stderr).toBe(true);
-  return new TextDecoder('latin1').decode(r.files['out.pdf']);
-}
-
-describe('redaction reads references by object number, as pdf.js does', () => {
+describe('a reference with a wrong generation refuses removal, wherever it is', () => {
   for (const where of [
     'contents',
     'contentsArray',
@@ -118,44 +107,84 @@ describe('redaction reads references by object number, as pdf.js does', () => {
     'annots',
   ] as Where[]) {
     for (const objectStreams of [false, true]) {
-      it(`a wrong generation in ${where} (object streams: ${objectStreams}) leaves nothing under the box`, async () => {
+      it(`a wrong generation in ${where} (object streams: ${objectStreams}) is refused`, async () => {
         const bytes = await build(where, objectStreams);
         // (qpdf drops an object named only with the wrong generation, so look at the bytes.)
         expect(new TextDecoder('latin1').decode(bytes)).toContain('SECRET 4711');
-        let out: Uint8Array;
-        try {
-          out = await redact(bytes);
-        } catch (e) {
-          expect((e as { code?: string }).code, String(e)).toBe('invalid_input');
-          return;
-        }
-        const raw = await plain(out);
-        expect(raw).not.toContain('SECRET 4711');
-        expect(raw).not.toContain('GENLINK');
-        const texts = await pageTexts(out);
-        expect(texts.join(' ')).not.toContain('SECRET');
-        expect(texts.join(' ')).toContain('Keep this line');
-        // The saved file names every part exactly: both readers read it the same way.
-        expect(canonicalizeRefs((await PDFDocument.load(out)).context, false)).toEqual({
-          rewritten: 0,
-          clash: false,
+        const doc = await PDFDocument.load(bytes, { updateMetadata: false });
+        expect(checkRefs(doc.context).wrongGeneration).toBeGreaterThan(0);
+        await expect(redact(bytes)).rejects.toMatchObject({
+          code: 'invalid_input',
+          message: expect.stringContaining('can be read in more than one way'),
         });
       });
     }
   }
 
-  it('inspectText sees a link named with a wrong generation, as the viewer does', async () => {
+  it('inspectText marks the page of a link named with a wrong generation as unreadable', async () => {
+    // The editor then needs the page as a picture for a box there, before core refuses.
     const pages = await inspect(await build('annots', true));
     expect(pages[0]!.annotations).toEqual([
-      expect.objectContaining({ kind: 'link', locked: false }),
+      expect.objectContaining({ x: 0, y: 0, width: 1, height: 1 }),
     ]);
   });
 
-  it('the kids case: page 0 is the page pdf.js shows first', async () => {
-    const pages = await inspect(await build('kids', true));
-    expect(pages.length).toBe(2);
-    // The first page has the secret line and the kept line; the second only the kept line.
-    expect(pages.map((p) => p.runs.length)).toEqual([2, 1]);
+  it('removing text, not only redacting, is refused', async () => {
+    const bytes = await build('contents', false);
+    const info = await inspect(bytes);
+    const edits: EditItem[] = [{ kind: 'removeText', page: 0, hash: info[0]!.hash, runs: [0] }];
+    await expect(
+      runOp(
+        'edit',
+        { file: { name: 'in.pdf', bytes: buf(bytes) }, images: [], edits, unpainted: false },
+        noopCtx,
+      ),
+    ).rejects.toMatchObject({ code: 'invalid_input' });
+  });
+
+  it('a reference to a number no object has is refused too', async () => {
+    const doc = await PDFDocument.create();
+    const ctx = doc.context;
+    const font = await doc.embedFont(StandardFonts.Helvetica);
+    const page = doc.addPage([612, 792]);
+    page.node.set(
+      PDFName.of('Contents'),
+      ctx.register(ctx.stream(enc.encode(`${SECRET}\n${KEEP}`))),
+    );
+    page.node.set(PDFName.of('Resources'), ctx.obj({ Font: { F1: font.ref } }) as PDFDict);
+    // Saving makes new objects (an object stream, a content stream) that could take this number.
+    doc.catalog.set(PDFName.of('X'), PDFRef.of(ctx.largestObjectNumber + 1));
+    const bytes = await doc.save({ useObjectStreams: false });
+    expect(checkRefs((await PDFDocument.load(bytes)).context).missing).toBe(1);
+    await expect(redact(bytes)).rejects.toMatchObject({ code: 'invalid_input' });
+  });
+
+  it('adding text to such a file is still allowed (nothing is removed)', async () => {
+    const bytes = await build('annots', false);
+    const out = await runOp(
+      'edit',
+      {
+        file: { name: 'in.pdf', bytes: buf(bytes) },
+        images: [],
+        edits: [
+          {
+            kind: 'text',
+            page: 0,
+            x: 0.1,
+            y: 0.1,
+            text: 'Added',
+            font: 'sans',
+            bold: false,
+            italic: false,
+            size: 12,
+            color: '#000000',
+          } as EditItem,
+        ],
+        unpainted: false,
+      },
+      noopCtx,
+    );
+    expect(out.files[0]!.bytes.length).toBeGreaterThan(0);
   });
 });
 
@@ -184,8 +213,6 @@ describe('one number naming two objects is refused', () => {
       mismatch ? 'a wrong generation that could mean either object' : 'both objects reached',
       async () => {
         const bytes = await twoGenerations(mismatch);
-        const doc = await PDFDocument.load(bytes);
-        expect(canonicalizeRefs(doc.context).clash).toBe(true);
         await expect(redact(bytes)).rejects.toMatchObject({
           code: 'invalid_input',
           message: expect.stringContaining('can be read in more than one way'),
@@ -194,7 +221,7 @@ describe('one number naming two objects is refused', () => {
     );
   }
 
-  it('a stale twin no reference reaches: no clash for the rewrite, but the op still refuses', async () => {
+  it('a stale twin no reference reaches is still refused', async () => {
     // The review of the first version of this fix: pdf.js may read the twin (an object in an
     // object stream is read without its generation), so any number defined twice is refused,
     // reached or not, by the comparison with the cross-reference table.
@@ -204,14 +231,13 @@ describe('one number naming two objects is refused', () => {
     const a = ctx.register(ctx.obj({ Old: true } as never));
     ctx.assign(PDFRef.of(a.objectNumber, 1), ctx.obj({ New: true } as never));
     doc.catalog.set(PDFName.of('X'), PDFRef.of(a.objectNumber, 1));
-    expect(canonicalizeRefs(doc.context)).toEqual({ rewritten: 0, clash: false });
     const bytes = await doc.save({ useObjectStreams: false });
     const loaded = await PDFDocument.load(bytes, { updateMetadata: false });
     expect(readersDisagree(bytes, loaded.context)).toMatch(/defined more than once/);
   });
 });
 
-describe('checks that do not rely on the rewrite', () => {
+describe('the reference checks', () => {
   it('allAnnotationRects treats an /Annots entry with a wrong generation as unreadable', async () => {
     const doc = await PDFDocument.create();
     const ctx = doc.context;
@@ -227,16 +253,17 @@ describe('checks that do not rely on the rewrite', () => {
     expect(allAnnotationRects(page)).toEqual([]);
   });
 
-  it('the write-free walk reports a mismatch without changing the file', async () => {
+  it('checkRefs counts and changes nothing', async () => {
     const doc = await PDFDocument.create();
     const ctx = doc.context;
     doc.addPage([612, 792]);
+    expect(checkRefs(ctx)).toEqual({ wrongGeneration: 0, missing: 0, tooLarge: false });
     const x = ctx.register(ctx.obj({ Y: true } as never));
-    doc.catalog.set(PDFName.of('X'), wrong(x));
-    expect(canonicalizeRefs(ctx, false)).toEqual({ rewritten: 1, clash: false });
-    expect(doc.catalog.get(PDFName.of('X'))).toBe(wrong(x));
-    expect(canonicalizeRefs(ctx)).toEqual({ rewritten: 1, clash: false });
-    expect(doc.catalog.get(PDFName.of('X'))).toBe(x);
+    doc.catalog.set(PDFName.of('X'), ctx.obj([wrong(x), PDFRef.of(99999), wrong(x)]));
+    expect(checkRefs(ctx)).toEqual({ wrongGeneration: 1, missing: 1, tooLarge: false });
+    expect(String(doc.catalog.get(PDFName.of('X')))).toBe(
+      `[ ${x.objectNumber} 3 R 99999 0 R ${x.objectNumber} 3 R ]`,
+    );
   });
 });
 
@@ -294,7 +321,7 @@ describe("readersDisagree: pdf-lib's objects against the cross-reference table",
       const bytes = await build('annots', objectStreams);
       const doc = await load(bytes);
       // (This file has a wrong generation in /Annots: a reference, not an object, so the
-      // readers agree on every object; the rewrite handles the reference.)
+      // readers agree on every object; checkRefs refuses the reference.)
       expect(readersDisagree(bytes, doc.context)).toBe(null);
       const plain = await PDFDocument.create();
       plain.addPage([612, 792]);
@@ -402,27 +429,5 @@ describe('what fuzzing found in the comparison', () => {
     expect(before).toContain('6 0 R');
     expect(readersDisagree(bytes, doc.context)).toBe(null);
     expect(String(stream.dict)).toBe(before);
-  });
-
-  it('a reference to a number no object has stays nothing in the saved file', async () => {
-    const doc = await PDFDocument.create();
-    const ctx = doc.context;
-    const font = await doc.embedFont(StandardFonts.Helvetica);
-    const page = doc.addPage([612, 792]);
-    page.node.set(
-      PDFName.of('Contents'),
-      ctx.register(ctx.stream(enc.encode(`${SECRET}\n${KEEP}`))),
-    );
-    page.node.set(PDFName.of('Resources'), ctx.obj({ Font: { F1: font.ref } }) as PDFDict);
-    const next = ctx.largestObjectNumber + 1;
-    // Numbers the saved file's new objects (content, object streams) would otherwise take.
-    doc.catalog.set(
-      PDFName.of('X'),
-      ctx.obj([PDFRef.of(next), PDFRef.of(next + 1), PDFRef.of(next + 2), PDFRef.of(next + 3)]),
-    );
-    const out = await PDFDocument.load(await redact(await doc.save({ useObjectStreams: false })), {
-      updateMetadata: false,
-    });
-    for (let n = next; n < next + 4; n++) expect(out.context.lookup(PDFRef.of(n))).toBeUndefined();
   });
 });

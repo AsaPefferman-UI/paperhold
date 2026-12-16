@@ -320,9 +320,7 @@ export async function inspectPage(
 
 export async function inspectText(args: InspectTextArgs, ctx: OpContext): Promise<OpOutput> {
   return forFile(args.file.name, async () => {
-    // References with a wrong generation are rewritten (content/refs.ts), so pages and
-    // annotations pdf.js may show by object number are seen here too.
-    const doc = await loadPdf(args.file.bytes, { onRefs: () => {} });
+    const doc = await loadPdf(args.file.bytes);
     const all = doc.getPages();
     const wanted: unknown = args.pages ?? all.map((_, i) => i);
     if (!Array.isArray(wanted) || wanted.length > INSPECT_LIMITS.pages) {

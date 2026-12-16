@@ -22,12 +22,18 @@ export interface PageInfo {
   height: number;
 }
 
+/**
+ * Open a PDF with pdf.js, which takes ownership of (detaches) the buffer it is given: so `bytes`
+ * is copied, unless the caller gives it up with `take` (a buffer read for this call only). Large
+ * files make each copy count, so callers pass their bytes as they are and let this copy once.
+ */
 export async function openDocument(
-  bytes: ArrayBuffer,
+  bytes: ArrayBuffer | Uint8Array,
+  take = false,
 ): Promise<{ doc: PDFDocumentProxy; destroy: () => Promise<void> }> {
+  const data = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
   const task = getDocument({
-    // A copy: pdf.js takes ownership of the buffer it is given.
-    data: new Uint8Array(bytes.slice(0)),
+    data: take ? data : data.slice(),
     wasmUrl: `${__PDFJS_BASE__}wasm/`,
     cMapUrl: `${__PDFJS_BASE__}cmaps/`,
     standardFontDataUrl: `${__PDFJS_BASE__}standard_fonts/`,

@@ -43,25 +43,48 @@ interface Table {
   root: string | null;
 }
 
-/** Byte offsets of every "N G obj" header, by object number, in file order. */
-function definitions(bytes: Uint8Array): Map<number, number[]> {
-  const CHUNK = 4 * 1024 * 1024;
-  const OVERLAP = 64;
-  const decoder = new TextDecoder('latin1');
+const isDigit = (c: number) => c >= 0x30 && c <= 0x39;
+/** JavaScript's \s, for bytes read as latin1: tab, LF, VT, FF, CR, space and no-break space. */
+const isSpace = (c: number) => c === 0x20 || (c >= 0x09 && c <= 0x0d) || c === 0xa0;
+/** JavaScript's \w. */
+const isWord = (c: number) =>
+  isDigit(c) || (c >= 0x41 && c <= 0x5a) || (c >= 0x61 && c <= 0x7a) || c === 0x5f;
+
+/**
+ * Byte offsets of every "N G obj" header, by object number, in file order: what the regular
+ * expression /(?<![\w.+-])(\d{1,10})\s+(\d{1,5})\s+obj\b/g finds in the file read as latin1.
+ * Scanned as bytes from each "obj" backwards: decoding a 200 MB file to text and running the
+ * expression over it took most of a second, on every inspect and every save.
+ */
+export function definitions(bytes: Uint8Array): Map<number, number[]> {
   const out = new Map<number, number[]>();
-  const header = /(?<![\w.+-])(\d{1,10})\s+(\d{1,5})\s+obj\b/g;
-  for (let start = 0; start < bytes.length; start += CHUNK) {
-    const text = decoder.decode(
-      bytes.subarray(start, Math.min(bytes.length, start + CHUNK + OVERLAP)),
-    );
-    for (const m of text.matchAll(header)) {
-      // A header starting in the overlap belongs to the next chunk.
-      if (m.index >= CHUNK) continue;
-      const num = Number(m[1]);
-      const list = out.get(num);
-      if (list) list.push(start + m.index);
-      else out.set(num, [start + m.index]);
+  for (let p = bytes.indexOf(0x6f); p !== -1; p = bytes.indexOf(0x6f, p + 1)) {
+    // "obj", not followed by a word character.
+    if (bytes[p + 1] !== 0x62 || bytes[p + 2] !== 0x6a) continue;
+    if (p + 3 < bytes.length && isWord(bytes[p + 3]!)) continue;
+    // Backwards: spaces, the generation (1-5 digits), spaces, the number (1-10 digits). Each
+    // run is taken whole, as the expression must: a digit run is bounded by spaces or by a
+    // character that is not part of a number.
+    let i = p - 1;
+    if (i < 0 || !isSpace(bytes[i]!)) continue;
+    while (i >= 0 && isSpace(bytes[i]!)) i--;
+    let digits = 0;
+    for (; i >= 0 && isDigit(bytes[i]!) && digits <= 5; i--) digits++;
+    if (digits === 0 || digits > 5 || i < 0 || !isSpace(bytes[i]!)) continue;
+    while (i >= 0 && isSpace(bytes[i]!)) i--;
+    digits = 0;
+    for (; i >= 0 && isDigit(bytes[i]!) && digits <= 10; i--) digits++;
+    if (digits === 0 || digits > 10) continue;
+    if (i >= 0) {
+      const c = bytes[i]!;
+      if (isWord(c) || c === 0x2e || c === 0x2b || c === 0x2d) continue;
     }
+    const start = i + 1;
+    let num = 0;
+    for (let k = start; k < start + digits; k++) num = num * 10 + bytes[k]! - 0x30;
+    const list = out.get(num);
+    if (list) list.push(start);
+    else out.set(num, [start]);
   }
   return out;
 }

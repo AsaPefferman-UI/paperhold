@@ -201,6 +201,25 @@ pdf.js shows is checked (another viewer reading a damaged file differently could
 else), other pages, bookmarks, attachments and metadata are not touched, and this is not
 certified redaction.
 
+### After release: readers that disagree on an object (1.6.1)
+
+pdf-lib, which core uses, and pdf.js, which the editor shows, can read a different object for
+the same number. pdf-lib resolves `N G R` only to `N G obj` and keeps the last definition of a
+number in the file. pdf.js follows the cross-reference table. For an object in an object
+stream it doesn't compare the generation, and it caches objects by number; for a plain object
+reached through a wrong generation it throws. In 1.6.0 a link listed with a wrong generation
+stayed under a text-only box with its address, and three files where the table and pdf-lib
+disagreed made core redact a copy of the page the user never saw, leaving the secret in the
+saved file (e2e tests in the real editor, Chromium and WebKit).
+
+1.6.1 refuses any removal from such a file (`invalid_input`); it does not try to read it the
+way pdf.js does. Core compares what pdf-lib parsed with the table before anything changes it
+(`readersDisagree`, `content/versions.ts`) and walks every reference the document reaches
+(`checkRefs`, `content/refs.ts`); the saved file passes both checks or no file is made. The
+"only what pdf.js shows is checked" limit above stands: this makes core and pdf.js agree, not
+every viewer. Files from producers with slightly-off tables are refused for removal and can
+be saved again in another app first.
+
 ## Amendment 1 (2026-12-15): annotations under a box
 
 ### Context
@@ -233,25 +252,16 @@ the file whole, shown or hidden, referenced or written inside `/Annots`, when al
   side is listed or not;
 - no other page lists it in its `/Annots`, and no other page shares the page's `/Annots` array.
 
-**Both readers must agree on every object (PR #61).** pdf-lib resolves `N G R` only to
-`N G obj`, and keeps the last definition of each number in the file. pdf.js follows the
-cross-reference table. For an object in an object stream it doesn't compare the generation, and it
-caches by number. For a plain object reached through a wrong generation it throws. So a reference
-with the wrong generation could be nothing to the op and a real annotation or page to the viewer
-(third review). Separately, the table could point at a different copy of a number than the one
-pdf-lib kept (the review of #61). For any removal the edit op now does two things:
-
-- it compares what pdf-lib parsed with the table before anything changes it
-  (`readersDisagree`, `content/versions.ts`). Every object the document reaches must be defined
-  once, be listed in use, and be the same object the table points to; otherwise the op refuses;
-- it rewrites each reference whose exact object doesn't exist, but whose number has exactly one
-  object, to that object (`content/refs.ts`; `inspectText` does too), so core follows every
-  reference pdf.js might resolve by number.
-
-A reference to a number no object has stays nothing, and new objects don't take its number. The
-saved file is checked the same way. As a second line, `pageAnnotations` treats an `/Annots`
-entry with a wrong generation as unreadable, so the text-only way refuses it and the after-save
-check fails on it, whether or not the rewrite ran.
+**Both readers must agree on every object (PR #61, the 1.6.1 stopgap).** pdf-lib resolves
+`N G R` only to `N G obj`, and keeps the last definition of each number in the file. pdf.js
+follows the cross-reference table. For an object in an object stream it doesn't compare the
+generation, and it caches by number. For a plain object reached through a wrong generation it
+throws. So a reference with the wrong generation could be nothing to the op and a real
+annotation or page to the viewer (third review), and the table could point at a different copy
+of a number than the one pdf-lib kept (the review of #61). Any removal from such a file is
+refused (see "After release: readers that disagree on an object" above); nothing is
+rewritten. As a second line, `pageAnnotations` treats an `/Annots` entry with a wrong
+generation as unreadable, so the editor asks for the picture way before core refuses.
 
 Flattening it into the page would put its appearance into page content under the box. The
 text-only way would then have to remove it again, and can't, because an appearance is a form

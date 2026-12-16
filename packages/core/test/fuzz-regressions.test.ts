@@ -183,9 +183,13 @@ describe('fuzz-found removal and picture failures stay typed', () => {
     it(`${name}: removal is refused before saving, not by the verification`, async () => {
       const { page, runs } = await firstRemovable(name);
       const edits = [{ kind: 'removeText', page: page.index, hash: page.hash, runs }];
+      // (The junk-key file also names an object it doesn't have, which refuses any removal
+      // first, as invalid_input: see content/refs.ts.)
       await expect(
         runOp('edit', { file: file(name), images: [], edits } as never, ctx),
-      ).rejects.toMatchObject({ code: 'unsupported' });
+      ).rejects.toMatchObject({
+        code: name === 'remove-content-under-junk-key.pdf' ? 'invalid_input' : 'unsupported',
+      });
     });
   }
 

@@ -141,7 +141,7 @@ query to read the totals: [ADR 0007](adr/0007-feedback-votes.md).
 | Typecheck, lint, format | `pnpm typecheck`, `pnpm lint` | strict TS, ESLint strict with zero warnings, Prettier |
 | Unit | `pnpm test` | ops against the corpus, golden images (pdf.js + @napi-rs/canvas in Node), real OCR, pool, config |
 | Fuzz | `pnpm fuzz` (CI short pass; nightly long pass) | parser hangs and crashes; each case runs in a killable worker thread |
-| E2E | `pnpm build && pnpm test:e2e` | every tool in Chromium, Firefox and WebKit under the network and CSP guards; axe (Chromium and WebKit) |
+| E2E | `pnpm build && pnpm test:e2e` | every tool in Chromium, Firefox and WebKit under the network and CSP guards; axe in all three |
 | Lighthouse | `pnpm lighthouse` against `pnpm preview` | performance ≥ 90, accessibility 100 on every page |
 | Security | CI | gitleaks (full history), `pnpm audit`, licence allowlist, CodeQL, Trivy on the image |
 
@@ -188,7 +188,8 @@ Rules of thumb:
 ## Known maintenance hotspots
 - Adding a tool touches 6+ files (above). If tools keep growing, a single registry that also
   holds the lazy component would remove step 6.
-- Firefox axe scans are quarantined in CI (see [STATUS.md](STATUS.md), Known gaps).
+- Firefox axe scans rely on a workaround for a Firefox crash until Playwright ships Firefox 163
+  (see [STATUS.md](STATUS.md), Known gaps).
 
 ## Reading and removing page text
 

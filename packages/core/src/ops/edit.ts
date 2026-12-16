@@ -20,6 +20,7 @@ import {
   type PDFImage,
   PDFNumber,
   type PDFPage,
+  PDFRef,
   popGraphicsState,
   pushGraphicsState,
   rgb,
@@ -55,7 +56,11 @@ import {
 } from '../content/remove.ts';
 import { checkRefs, type RefReport, refsUnsafe } from '../content/refs.ts';
 import { READ_TWO_WAYS } from '../proof.ts';
-import { readersDisagree, versionsDisagree } from '../content/versions.ts';
+
+/** The message when a page to turn into a picture shares fonts in a way pdf.js may conflate. */
+export const PICTURE_FONTS =
+  'A page to turn into a picture uses fonts that look like fonts on other pages to PDF readers, so turning it into a picture could change how those pages look. No file was made. Redact with text-only boxes instead, or save the file again in another PDF app first.';
+import { pictureProblem, readersDisagree, versionsDisagree } from '../content/versions.ts';
 import { PdfToolsError } from '../errors.ts';
 import { jpegOrientation, sniffImage, validatePng } from '../images.ts';
 import { baseName, PDF_MIME } from '../output.ts';
@@ -642,6 +647,25 @@ export async function edit(args: EditArgs, ctx: OpContext): Promise<OpOutput> {
     }
     if (pictures.size > REDACT_LIMITS.pictures) {
       throw bad(`Too many pages turned into pictures (the limit is ${REDACT_LIMITS.pictures}).`);
+    }
+    if (pictures.size > 0) {
+      // pdf.js shares fonts between pages in caches for the whole document; strict rules keep
+      // a pictured page's fonts apart from every other page's (pictureProblem, review 12).
+      const root = doc.context.trailerInfo.Root;
+      let why: string | null;
+      try {
+        why =
+          root instanceof PDFRef
+            ? pictureProblem(
+                doc.context,
+                root,
+                [...pictures.keys()].map((n) => pages[n]!.node),
+              )
+            : 'the document has no /Root reference';
+      } catch {
+        why = 'the file could not be checked';
+      }
+      if (why !== null) throw bad(PICTURE_FONTS);
     }
 
     // Removals first: drawing adds content to the page, which would change its hash.

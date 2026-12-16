@@ -830,6 +830,29 @@ function glyphUses(data: Uint8Array): GlyphUse[] | null {
 }
 
 /**
+ * What a font file starts as, by `getFontFileType`'s tests in pdf.js 6.5 (TrueType, a
+ * TrueType collection, OpenType, Type 1, CFF), or null when it starts as none of them, is
+ * empty or can't be decoded: pdf.js then draws the font with a system font. A file that starts
+ * right may still fail to parse further in; that is not modelled.
+ */
+export function fontFileKind(file: PDFRawStream): string | null {
+  let b: Uint8Array;
+  try {
+    b = decodePDFRawStream(file).decode();
+  } catch {
+    return null;
+  }
+  if (b.length < 4) return null;
+  const tag = String.fromCharCode(b[0]!, b[1]!, b[2]!, b[3]!);
+  if (tag === '\x00\x01\x00\x00' || tag === 'true') return 'TrueType';
+  if (tag === 'ttcf') return 'TrueType collection';
+  if (tag === 'OTTO') return 'OpenType';
+  if (tag.startsWith('%!') || (b[0] === 0x80 && b[1] === 0x01)) return 'Type 1';
+  if (b[0]! >= 1 && b[3]! >= 1 && b[3]! <= 4) return 'CFF';
+  return null;
+}
+
+/**
  * Why pdf.js could draw a page differently depending on which pages it drew first, or null.
  * pdf.js 6.5 keeps caches for the whole document whose result depends on the context an
  * object or name was first met in (reviews 9 and 10). A viewer draws pages in any order, and
@@ -849,8 +872,9 @@ function glyphUses(data: Uint8Array): GlyphUse[] | null {
  *   position names, /Type unread: a /Font map, an ExtGState's /Font, a Type 0's descendant.
  * - `systemFontCache`, keyed by the font's name: the first font of a name to guess its
  *   fallback (serif, sans-serif, monospace) gives it to every later one. Two different fonts
- *   that may reach the cache under one name (no font file, or an empty one, and not one of
- *   pdf.js's standard names; /FontName and /BaseFont both count) are refused.
+ *   that may reach the cache under one name (no font file, or one pdf.js can't read,
+ *   `fontFileKind`, and not one of pdf.js's standard names; /FontName and /BaseFont both
+ *   count) are refused.
  * - Type 3 glyphs are built once for the document (`loadType3Data`): without /Resources with
  *   the loading page's, so a glyph naming any resource is refused; with them, with the first
  *   loader's circular-reference set and `ignoreErrors: false`, so a glyph that loads a font,
@@ -1031,8 +1055,9 @@ export function orderProblem(ctx: PDFContext, root: PDFRef): string | null {
     const file = ['FontFile', 'FontFile2', 'FontFile3']
       .map((k) => look(descriptor?.get(PDFName.of(k))))
       .find((f) => f !== undefined);
-    const embedded = file instanceof PDFRawStream && file.contents.length > 0;
-    if (embedded) return null;
+    // A file pdf.js can't read falls back to a system font too (review 12): only a file that
+    // starts as a font program pdf.js recognises counts as embedded.
+    if (file instanceof PDFRawStream && fontFileKind(file) !== null) return null;
     const names = new Set<string>();
     for (const n of [
       nameOf(descriptor?.get(PDFName.of('FontName'))),
@@ -1221,6 +1246,255 @@ export function readersDisagree(bytes: Uint8Array, ctx: PDFContext): string | nu
     // What is saved must read back as the same object, or the output's readers may disagree.
     if (!roundTrips(kept[1], ctx)) return `object ${num} would not read back the same once saved`;
     visit(kept[1]);
+  }
+  return null;
+}
+
+/** The standard 14 fonts' names. */
+const STANDARD_14 = new Set([
+  'Times-Roman',
+  'Times-Bold',
+  'Times-Italic',
+  'Times-BoldItalic',
+  'Helvetica',
+  'Helvetica-Bold',
+  'Helvetica-Oblique',
+  'Helvetica-BoldOblique',
+  'Courier',
+  'Courier-Bold',
+  'Courier-Oblique',
+  'Courier-BoldOblique',
+  'Symbol',
+  'ZapfDingbats',
+]);
+
+/** A font a picture check met: its descriptor, its names, and whether it has a font file. */
+interface MetFont {
+  dict: PDFDict;
+  descriptor: PDFDict | undefined;
+  names: string[];
+  noFile: boolean;
+}
+
+/**
+ * Why turning `pictured` pages into pictures could change how pdf.js draws them or the other
+ * pages, or null. pdf.js keeps font caches for the whole document (`fontAliases` by
+ * descriptor, `systemFontCache` by name, Type 3 glyphs built once), so a page drawn after
+ * another can get that page's font. Turning a page into a picture changes which pages load
+ * which fonts first; rather than model those caches (reviews 9 to 12), strict rules hold
+ * between each pictured page and the rest of the document (every other page, and whatever
+ * else the catalog reaches):
+ *
+ * 1. no font the pictured page reaches shares a /FontDescriptor with a different font the
+ *    rest reaches;
+ * 2. none shares a name (/FontName or /BaseFont, the subset prefix stripped) with one, unless
+ *    the name is one of the standard 14 and neither has any font file;
+ * 3. no Type 3 font the pictured page reaches has a glyph that loads a font (`Tf`), names a
+ *    resource it lacks, or draws something that reaches a font or a form without /Resources
+ *    (drawn with its caller's resources).
+ *
+ * The same font object on both sides is no problem: only different objects are conflated.
+ */
+export function pictureProblem(ctx: PDFContext, root: PDFRef, pictured: PDFDict[]): string | null {
+  const look = (o: PDFObject | undefined) => (o instanceof PDFRef ? ctx.lookup(o) : o);
+  const dictOf = (o: PDFObject | undefined) => {
+    const v = look(o);
+    return v instanceof PDFDict ? v : v instanceof PDFStream ? v.dict : undefined;
+  };
+  const nameOf = (o: PDFObject | undefined) => {
+    const v = look(o);
+    return v instanceof PDFName ? v.decodeText() : undefined;
+  };
+  const isPage = (d: PDFDict) => {
+    const t = nameOf(d.get(PDFName.of('Type')));
+    return t === 'Page' || t === 'Pages';
+  };
+  const describe = (dict: PDFDict): MetFont => {
+    let font: PDFDict | undefined = dict;
+    if (nameOf(dict.get(PDFName.of('Subtype'))) === 'Type0') {
+      const d = look(dict.get(PDFName.of('DescendantFonts')));
+      font = d instanceof PDFArray ? dictOf(d.size() > 0 ? d.get(0) : undefined) : dictOf(d);
+    }
+    const descriptor = dictOf(font?.get(PDFName.of('FontDescriptor')));
+    const noFile = ['FontFile', 'FontFile2', 'FontFile3'].every(
+      (k) => descriptor?.get(PDFName.of(k)) === undefined,
+    );
+    const names = new Set<string>();
+    for (const o of [
+      descriptor?.get(PDFName.of('FontName')),
+      dict.get(PDFName.of('BaseFont')),
+      font?.get(PDFName.of('BaseFont')),
+    ]) {
+      const n = nameOf(o);
+      if (n === undefined) continue;
+      names.add(
+        n
+          .replaceAll(/[,_]/g, '-')
+          .replaceAll(/\s/g, '')
+          .replace(/^[A-Z]{6}\+/, ''),
+      );
+    }
+    return { dict, descriptor, names: [...names], noFile };
+  };
+  /**
+   * The fonts whatever `starts` reach, as font positions name them: a /Font map's entries, an
+   * ExtGState's [font size], or a dictionary of /Type /Font. `skip`: pages not entered. With
+   * `onePage`, no page but a start is entered (a link's destination is not drawn). Null past
+   * the step limit.
+   */
+  const fontsOf = (
+    starts: PDFObject[],
+    skip: Set<PDFDict>,
+    onePage: boolean,
+  ): Map<PDFDict, MetFont> | null => {
+    const fonts = new Map<PDFDict, MetFont>();
+    const note = (o: PDFObject | undefined) => {
+      const d = dictOf(o);
+      if (d && !fonts.has(d)) fonts.set(d, describe(d));
+    };
+    const stack: (PDFObject | undefined)[] = [...starts];
+    const met = new Set<PDFObject>();
+    const first = new Set(starts.map((s) => dictOf(s)));
+    for (let steps = 0; stack.length > 0; steps++) {
+      if (steps > 2_000_000) return null;
+      const v = stack.pop();
+      if (v === undefined || met.has(v)) continue;
+      met.add(v);
+      if (v instanceof PDFRef) {
+        stack.push(ctx.lookup(v));
+        continue;
+      }
+      if (v instanceof PDFArray) {
+        stack.push(...v.asArray());
+        continue;
+      }
+      const d = v instanceof PDFDict ? v : v instanceof PDFStream ? v.dict : undefined;
+      if (!d || skip.has(d) || (onePage && isPage(d) && !first.has(d))) continue;
+      if (nameOf(d.get(PDFName.of('Type'))) === 'Font') note(d);
+      for (const [k, x] of d.entries()) {
+        const key = k.decodeText();
+        if (key === 'Parent' || key === 'P') continue;
+        if (key === 'Font') {
+          const value = look(x);
+          if (value instanceof PDFArray) note(value.size() > 0 ? value.get(0) : undefined);
+          else if (value instanceof PDFDict) for (const f of value.values()) note(f);
+        }
+        stack.push(x);
+      }
+    }
+    return fonts;
+  };
+  /** Whether what `o` reaches loads a font, or is a form drawn with its caller's resources. */
+  const unsafeForGlyph = (o: PDFObject | undefined): boolean => {
+    const stack: (PDFObject | undefined)[] = [o];
+    const met = new Set<PDFObject>();
+    for (let steps = 0; stack.length > 0; steps++) {
+      if (steps > 100_000) return true;
+      const v = stack.pop();
+      if (v === undefined || met.has(v)) continue;
+      met.add(v);
+      if (v instanceof PDFRef) stack.push(ctx.lookup(v));
+      else if (v instanceof PDFArray) stack.push(...v.asArray());
+      else {
+        const d = v instanceof PDFDict ? v : v instanceof PDFStream ? v.dict : undefined;
+        if (!d) continue;
+        if (d.has(PDFName.of('Font')) || nameOf(d.get(PDFName.of('Type'))) === 'Font') return true;
+        if (
+          v instanceof PDFStream &&
+          nameOf(d.get(PDFName.of('Subtype'))) === 'Form' &&
+          !(dictOf(d.get(PDFName.of('Resources'))) instanceof PDFDict)
+        ) {
+          return true;
+        }
+        for (const [k, x] of d.entries()) if (k.decodeText() !== 'Parent') stack.push(x);
+      }
+    }
+    return false;
+  };
+  const kinds: Record<string, string> = {
+    Do: 'XObject',
+    gs: 'ExtGState',
+    scn: 'Pattern',
+    SCN: 'Pattern',
+    sh: 'Shading',
+    cs: 'ColorSpace',
+    CS: 'ColorSpace',
+    BI: 'ColorSpace',
+    BDC: 'Properties',
+    DP: 'Properties',
+  };
+  const type3Problem = (dict: PDFDict): string | null => {
+    const resources = dictOf(dict.get(PDFName.of('Resources')));
+    for (const [, proc] of dictOf(dict.get(PDFName.of('CharProcs')))?.entries() ?? []) {
+      const p = look(proc);
+      let data: Uint8Array | null = null;
+      if (p instanceof PDFRawStream) {
+        try {
+          data = decodePDFRawStream(p).decode();
+        } catch {
+          data = null;
+        }
+      }
+      const uses = data ? glyphUses(data) : null;
+      if (!uses) return 'a Type 3 font has a glyph that can’t be read';
+      for (const u of uses) {
+        if (u.op === 'Tf') return 'a Type 3 font’s glyph loads a font';
+        const kind = kinds[u.op];
+        const entry = kind
+          ? dictOf(resources?.get(PDFName.of(kind)))?.get(PDFName.of(u.name))
+          : undefined;
+        if (entry === undefined) return 'a Type 3 font’s glyph names a resource it doesn’t have';
+        if (unsafeForGlyph(entry)) {
+          return 'a Type 3 font’s glyph draws something that loads a font or uses other resources';
+        }
+      }
+    }
+    return null;
+  };
+
+  const pages = new Set(pictured);
+  const rest = fontsOf([root], pages, false);
+  if (!rest) return 'the file is too complex to check';
+  const own = new Map<PDFDict, Map<PDFDict, MetFont>>();
+  for (const page of pictured) {
+    const start: PDFObject[] = [page];
+    // Inherited attributes (resources, most of all) are drawn as the page's own.
+    for (let up = dictOf(page.get(PDFName.of('Parent'))), n = 0; up && n < 64; n++) {
+      const inherited = up.get(PDFName.of('Resources'));
+      if (inherited) start.push(inherited);
+      up = dictOf(up.get(PDFName.of('Parent')));
+    }
+    const fonts = fontsOf(start, new Set(), true);
+    if (!fonts) return 'the file is too complex to check';
+    own.set(page, fonts);
+  }
+  for (const page of pictured) {
+    const mine = own.get(page)!;
+    const others = new Map(rest);
+    for (const [p, fonts] of own) if (p !== page) for (const [d, f] of fonts) others.set(d, f);
+    const byDescriptor = new Map<PDFDict, PDFDict[]>();
+    const byName = new Map<string, MetFont[]>();
+    for (const f of others.values()) {
+      if (f.descriptor)
+        byDescriptor.set(f.descriptor, [...(byDescriptor.get(f.descriptor) ?? []), f.dict]);
+      for (const n of f.names) byName.set(n, [...(byName.get(n) ?? []), f]);
+    }
+    for (const f of mine.values()) {
+      if (f.descriptor && (byDescriptor.get(f.descriptor) ?? []).some((g) => g !== f.dict)) {
+        return 'a font on the page shares its font descriptor with a different font elsewhere';
+      }
+      for (const n of f.names) {
+        for (const g of byName.get(n) ?? []) {
+          if (g.dict === f.dict) continue;
+          if (STANDARD_14.has(n) && f.noFile && g.noFile) continue;
+          return `a font on the page shares the name ${n} with a different font elsewhere`;
+        }
+      }
+      if (nameOf(f.dict.get(PDFName.of('Subtype'))) === 'Type3') {
+        const why = type3Problem(f.dict);
+        if (why) return why;
+      }
+    }
   }
   return null;
 }

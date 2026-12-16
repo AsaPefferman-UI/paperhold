@@ -448,6 +448,33 @@ review also found the watermark fix refusing Paperhold's own OCR text: each OCR 
 horizontal scale, and pdf.js gives a joined line the first word's. A piece of a split item now
 keeps the item's direction and vertical size, not its horizontal scale.
 
+The twelfth review found three more ways around the font caches: pdf.js's alias hash
+(MurmurHash3_64) can be steered with a 4-byte /ToUnicode block, so fonts with different ranges
+on one descriptor alias; a font file pdf.js can't parse falls back to a system font like a
+missing one; and a Type 3 glyph drawing a form with no /Resources draws it with the caller's
+resources, which the walk didn't follow. Modelling pdf.js more closely was dropped. For the
+picture way, strict rules now hold between each pictured page and the rest of the document
+(every other page, and whatever else the catalog reaches, such as the form fields' /DR), in
+`pictureProblem`:
+
+1. no font the pictured page reaches shares a /FontDescriptor with a different font the rest
+   reaches, whatever the ranges;
+2. none shares a name (/FontName or /BaseFont, the subset prefix stripped) with one, unless the
+   name is one of the standard 14 and neither has any font file;
+3. no Type 3 font the pictured page reaches has a glyph that loads a font, names a resource the
+   font lacks, or draws something that reaches a font or a form without /Resources.
+
+The same font object on both sides passes. The removal gate (`orderProblem`) keeps its rules;
+for B2 only, a font file now counts as embedded only when it starts as a font program pdf.js
+recognises (`fontFileKind`, after `getFontFileType`); a file that starts right and fails further
+in is not modelled. The cost is real: in the review 12 sweep (78 files: the samples, the
+watermarked copies and the fixtures), rule 1 refuses picturing any page of every Chromium,
+pdfLaTeX, LuaLaTeX and XeLaTeX file with more than one page (16 files). Those producers
+write one descriptor per font and a font dictionary per subset range, on different pages. Rule 2
+refuses Paperhold's own merge of a file with itself, since the copies are different
+dictionaries with one name. Rule 3 refuses no sample. Nothing else is refused, and the gate change
+refuses no sample. For those files the text-only way is left.
+
 ## Alternatives rejected
 
 - **Black box plus text removal, always.** Leaves pictures, outlines, form XObjects and fields

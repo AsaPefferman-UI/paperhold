@@ -84,8 +84,9 @@ describe('review 11: system fonts', () => {
       [11, simple('GHIJKL+Foo', 13)],
       [12, descriptor('ABCDEF+Foo', ' /FontFile2 14 0 R')],
       [13, descriptor('GHIJKL+Foo', ' /FontFile2 15 0 R')],
-      [14, ['<< >>', 'font one']],
-      [15, ['<< >>', 'font two']],
+      // Files that start as font programs pdf.js recognises (review 12: others count as none).
+      [14, ['<< >>', '\0\x01\0\0 font one']],
+      [15, ['<< >>', 'true font two']],
     ]);
     expect(await order(bytes)).toBe(null);
   });

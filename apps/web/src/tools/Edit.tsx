@@ -1971,7 +1971,13 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
                       : result.status === 'ready'
                         ? state.status === 'done'
                           ? `Page ${page + 1} of the saved file. Choose Edit or Keep editing to change it.`
-                          : `Page ${page + 1} as it will be saved. Removed text is gone, not covered. Choose Edit to change it.`
+                          : `Page ${page + 1} as it will be saved. Removed text is gone, not covered.${
+                              // The second reader's checks run only when saving (review 3 of
+                              // #66): this preview is core's result, not yet checked.
+                              items.some((it) => it.kind === 'redact' || it.kind === 'removeText')
+                                ? ' Saving checks it again and may still refuse it.'
+                                : ''
+                            } Choose Edit to change it.`
                         : 'Making the result…'}
                 </p>
               )}

@@ -487,6 +487,9 @@ class Drawing {
   readonly resources = new Set<PDFDict>();
   private readonly walked = new Set<string>();
   private readonly spaces = new Set<string>();
+  /** Form default resources (/DR) met anywhere, and the default appearances (/DA) met. */
+  private readonly defaults = new Set<PDFDict>();
+  private readonly appearances: Uint8Array[] = [];
   private readonly resIds = new Map<PDFDict, number>();
   private steps = 0;
   private readonly doc: PDFDocument;
@@ -521,8 +524,12 @@ class Drawing {
     if (res) reach(this.doc, res.values(), this.maybe);
   }
 
-  /** Content drawn with `res`: each resource an operator names, followed into what it draws. */
-  content(data: Uint8Array | null, res: PDFDict | undefined): void {
+  /**
+   * Content drawn with `res`: each resource an operator names, followed into what it draws.
+   * With `fontsOnly` (a field's default appearance), only fonts set with `Tf` count: a viewer
+   * uses /DA for its font and colour, and draws nothing else it names.
+   */
+  content(data: Uint8Array | null, res: PDFDict | undefined, fontsOnly = false): void {
     if (data === null) return this.unsure(res);
     if (res) this.resources.add(res);
     const ctx = this.doc.context;
@@ -547,6 +554,7 @@ class Drawing {
         this.tick();
         if (t.type === 'junk' || (t.type === 'name' && t.cut)) return this.unsure(res);
         if (t.type === 'inlineImage') {
+          if (fontsOnly) continue;
           if (!t.certain) return this.unsure(res);
           // BI <key value>* ID: a named colour space is a resource.
           const head = new Tokenizer(data.subarray(t.start + 2, t.end));
@@ -580,6 +588,10 @@ class Drawing {
         }
         const kind = NAMED[t.value];
         const n = t.value === 'Tf' ? nameAt(2) : nameAt(1);
+        if (fontsOnly && t.value !== 'Tf') {
+          operands.length = 0;
+          continue;
+        }
         if (kind && n !== undefined && !(kind === 'ColorSpace' && DEVICE.has(n))) named(kind, n);
         operands.length = 0;
       }
@@ -636,8 +648,6 @@ class Drawing {
       .entries()
       .flatMap(([k, v]) => (k.decodeText() === 'Pages' ? [] : [v]));
     const seen = new Set<string>();
-    const defaults: PDFDict[] = [];
-    const appearances: Uint8Array[] = [];
     while (stack.length > 0) {
       this.tick();
       let v = stack.pop()!;
@@ -661,26 +671,49 @@ class Drawing {
       }
       const dict = v instanceof PDFStream ? v.dict : v instanceof PDFDict ? v : undefined;
       if (!dict || pageNode(dict)) continue;
-      const da = dict.get(PDFName.of('DA'));
-      if (da instanceof PDFString || da instanceof PDFHexString) {
-        appearances.push(new Uint8Array(da.asBytes()));
-      }
+      this.appearance(dict);
       if (annotation(dict)) continue;
       for (const [k, x] of dict.entries()) {
         const key = k.decodeText();
-        if (key === 'DR' || key === 'Resources') {
+        if (key === 'DR') {
+          this.defaultResources(x);
+          continue;
+        }
+        if (key === 'Resources') {
           this.holder(x);
-          const d = ctx.lookup(x);
-          if (key === 'DR' && d instanceof PDFDict) defaults.push(d);
           continue;
         }
         stack.push(x);
       }
     }
-    for (const d of defaults) {
+  }
+
+  /** Note a dictionary's default appearance (/DA), if it has one. */
+  private appearance(dict: PDFDict): void {
+    const da = dict.get(PDFName.of('DA'));
+    if (da instanceof PDFString || da instanceof PDFHexString) {
+      this.appearances.push(new Uint8Array(da.asBytes()));
+    }
+  }
+
+  /** A /DR (the form's, a field's or a widget's): a holder, whose fonts /DA strings may name. */
+  private defaultResources(raw: PDFObject | undefined): void {
+    this.holder(raw);
+    const d = this.doc.context.lookup(raw);
+    if (d instanceof PDFDict) this.defaults.add(d);
+  }
+
+  /**
+   * Once everything is read: every default appearance met (in the form, its fields, any
+   * page's widgets, inherited from a parent field or not) is read against every /DR met, for
+   * its fonts only. A widget's /DA may use the form's /DR whether it is listed in /Fields or
+   * not, and a viewer draws a field with /NeedAppearances from it (review 3 of #66).
+   */
+  finish(): void {
+    for (const d of this.defaults) {
       // Pruned like any resources dictionary that was drawn with.
       this.resources.add(d);
-      for (const a of appearances) this.content(a, d);
+      for (const a of this.appearances) this.content(a, d, true);
     }
   }
 
@@ -725,6 +758,7 @@ class Drawing {
       const sub = dict.get(PDFName.of('Subtype'));
       const subtype = sub instanceof PDFName ? sub.decodeText() : undefined;
       const content = drawsContent(ctx, v);
+      this.appearance(dict);
       const own = ctx.lookup(dict.get(PDFName.of('Resources')));
       const inner = own instanceof PDFDict ? own : res;
       if (content) {
@@ -745,8 +779,13 @@ class Drawing {
       for (const [k, x] of dict.entries()) {
         const key = k.decodeText();
         if (key === 'Resources') {
-          // Read above for what draws content; elsewhere (an annotation's /DR...) kept whole.
+          // Read above for what draws content; elsewhere kept whole.
           if (!content && subtype !== 'Type3') stack.push([x, inner]);
+          continue;
+        }
+        // A widget's or a field's (its parent's) default resources: a holder, as the form's.
+        if (key === 'DR') {
+          this.defaultResources(x);
           continue;
         }
         if (subtype === 'Type3' && key === 'CharProcs') continue;
@@ -837,6 +876,7 @@ function pruneResources(
   const drawn = new Drawing(doc);
   drawn.rest();
   for (const other of doc.getPages()) if (other.node !== page.node) drawn.page(other);
+  drawn.finish();
 
   // Refuse when something of the old page would stay only because another page might draw it.
   for (const k of old) if (drawn.maybe.has(k) && !drawn.refs.has(k)) throw unsafeShare();
@@ -949,10 +989,31 @@ function sharing(doc: PDFDocument, pictured: PDFPage, changed: Set<PDFDict>): nu
       queue.push(from);
     }
   }
+  // The form's /DR: a page's widgets draw from it (by their /DA, with /NeedAppearances), listed
+  // in /Fields or not, so every page with a widget counts as reaching it (review 3 of #66).
+  const form = ctx.lookup(doc.catalog.get(PDFName.of('AcroForm')));
+  const dr = form instanceof PDFDict ? form.get(PDFName.of('DR')) : undefined;
+  let formHit = false;
+  if (dr instanceof PDFRef) formHit = reaches.has(String(dr));
+  else if (dr !== undefined) {
+    const r = scan(dr, false);
+    formHit = r.hit || r.refs.some((x) => reaches.has(String(x)));
+  }
+  const hasWidget = (page: PDFPage) => {
+    const annots = ctx.lookup(page.node.get(PDFName.of('Annots')));
+    if (!(annots instanceof PDFArray)) return false;
+    return annots.asArray().some((a) => {
+      const d = ctx.lookup(a);
+      if (!(d instanceof PDFDict)) return false;
+      const sub = d.get(PDFName.of('Subtype'));
+      return (sub instanceof PDFName && sub.decodeText() === 'Widget') || d.has(PDFName.of('FT'));
+    });
+  };
   const out: number[] = [];
   for (const [i, other] of doc.getPages().entries()) {
     if (other.node === pictured.node) continue;
-    let hit = other.ref !== undefined && reaches.has(String(other.ref));
+    let hit =
+      (other.ref !== undefined && reaches.has(String(other.ref))) || (formHit && hasWidget(other));
     if (!hit && !other.node.has(PDFName.of('Resources'))) {
       const raw = inheritedResources(doc, other);
       if (raw instanceof PDFRef) hit = reaches.has(String(raw));
@@ -1132,6 +1193,7 @@ export function verifyPicture(out: PDFDocument, page: PDFPage, r: PictureRemoval
   const now = new Drawing(out);
   now.rest();
   for (const other of out.getPages()) if (other.node !== page.node) now.page(other);
+  now.finish();
   const holders = new Set(r.holders);
   for (const key of r.oldReach) {
     if (holders.has(key) || now.refs.has(key) || now.maybe.has(key)) continue;

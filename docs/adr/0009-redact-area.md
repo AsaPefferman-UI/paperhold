@@ -266,6 +266,26 @@ surviving form draws page 1's text. 1.6.0 refused 10 of them and leaked page 1's
   risk another page): a page's private data (/PieceInfo) linking the shared dictionary keeps
   all it names, and a hidden annotation's appearance counts as drawn.
 
+#### Third review (2026-12-16): one blocker and a backstop gap, fixed
+
+- **/DR on a widget or a field.** The form's /DR was a holder, but a /DR on page 2's widget,
+  or on its parent field (not an annotation), was followed as an ordinary entry when reading
+  the page, so a /DR equal to the shared dictionary counted all of it as drawn, and page 1's
+  image and form text stayed. Now a /DR anywhere (the form's, a field's, a widget's) is a holder
+  whose fonts the default appearances name are drawn, nothing else.
+- **Default appearances everywhere.** A widget on no field list, with /NeedAppearances, draws
+  its value with its /DA's font from the form's /DR. `rest()` only met the /DA strings the
+  form's fields carry, so that font was pruned, `shared` was empty and page 2 changed with no
+  comparison. Now every /DA met (on the page's widgets, inherited from parent fields, or in the
+  form) is read against every /DR met, after all pages are read (`Drawing.finish`). A page with
+  a widget counts as reaching the form's /DR for `shared`.
+- **Only fonts from /DA.** A /DA was read as full content, so `(/F1 0 Tf /Im1 Do)` kept Im1. Only
+  `Tf` counts now.
+- **The Result view is not the checked file.** It shows core's result before the second
+  reader's checks, which run when saving. With a redaction or removed text, it now says that
+  saving checks the result again and may still refuse it. Running every check for each preview
+  would make each change to a box cost a full save.
+
 ## Alternatives rejected
 
 - **Black box plus text removal, always.** Leaves pictures, outlines, form XObjects and fields

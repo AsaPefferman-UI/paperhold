@@ -26,7 +26,7 @@ import {
   PDFStream,
   decodePDFRawStream,
 } from 'pdf-lib';
-import { inflateCapped } from './page.ts';
+import { decodeMismatch, inflateCapped } from './page.ts';
 
 /** Sections followed along /Prev, at most. */
 const MAX_SECTIONS = 1000;
@@ -299,10 +299,27 @@ function readStream(
     ) {
       data = inflateCapped(data, MAX_XREF_BYTES);
     } else if (filter !== undefined) return false;
-    const parms = dict.get(PDFName.of('DecodeParms'));
+    // pdf.js reads /F and /DP before /Filter and /DecodeParms: refuse rather than guess.
+    if (dict.has(PDFName.of('F')) || dict.has(PDFName.of('DP'))) return false;
+    let parms = dict.get(PDFName.of('DecodeParms'));
+    // One filter in an array takes its parameters from an array too.
+    if (filter instanceof PDFArray && parms instanceof PDFArray && parms.size() === 1) {
+      parms = parms.get(0);
+    }
+    if (parms !== undefined && !(parms instanceof PDFDict)) return false;
     if (parms instanceof PDFDict) {
+      // unpredict handles one 8-bit colour per sample, as xref streams use.
+      const colors = parms.get(PDFName.of('Colors'));
+      const bits = parms.get(PDFName.of('BitsPerComponent')) ?? parms.get(PDFName.of('BPC'));
+      if (colors !== undefined && !(colors instanceof PDFNumber && colors.asNumber() === 1)) {
+        return false;
+      }
+      if (bits !== undefined && !(bits instanceof PDFNumber && bits.asNumber() === 8)) return false;
       const predictor = parms.get(PDFName.of('Predictor'));
       const columns = parms.get(PDFName.of('Columns'));
+      // An indirect value can't be resolved here, but pdf.js would resolve it.
+      if (predictor !== undefined && !(predictor instanceof PDFNumber)) return false;
+      if (columns !== undefined && !(columns instanceof PDFNumber)) return false;
       const p = predictor instanceof PDFNumber ? predictor.asNumber() : 1;
       if (p >= 10) {
         const un = unpredict(data, columns instanceof PDFNumber ? columns.asNumber() : 1);
@@ -368,14 +385,21 @@ export function versionsDisagree(bytes: Uint8Array): boolean {
 /** Objects compared at most; past it the file counts as disagreeing. */
 const MAX_COMPARED = 1_000_000;
 
-/** pdf.js's object for `num`, read where the table says: null when it can't be read there. */
+type Pack = { data: Uint8Array; first: number; pairs: number[] } | { problem: string } | null;
+
+/**
+ * pdf.js's object for `num`, read where the table says: null when it can't be read there, or
+ * a problem when its object stream may decode differently in pdf.js (`decodeMismatch`). The
+ * object stream is decoded with pdf-lib's own decoder, which is what pdf-lib read, so a
+ * mismatch must be refused rather than compared.
+ */
 function tableObject(
   bytes: Uint8Array,
   table: Table,
   num: number,
   ctx: PDFContext,
-  packs: Map<number, { data: Uint8Array; first: number; pairs: number[] } | null>,
-): { gen: number; obj: PDFObject } | null {
+  packs: Map<number, Pack>,
+): { gen: number; obj: PDFObject } | { problem: string } | null {
   const e = table.entries.get(num);
   if (!e || e.type === 0) return null;
   if (e.type === 1) return plainAt(bytes, e.offset, num, e.third, ctx);
@@ -385,7 +409,9 @@ function tableObject(
     const holder = table.entries.get(e.offset);
     const raw =
       holder?.type === 1 ? plainAt(bytes, holder.offset, e.offset, holder.third, ctx) : null;
-    if (raw && raw.obj instanceof PDFRawStream) {
+    const why = raw && raw.obj instanceof PDFRawStream ? decodeMismatch(ctx, raw.obj.dict) : null;
+    if (why) pack = { problem: `its object stream ${e.offset} ${why}` };
+    else if (raw && raw.obj instanceof PDFRawStream) {
       try {
         const data = decodePDFRawStream(raw.obj).decode();
         const first = raw.obj.dict.get(PDFName.of('First'));
@@ -403,6 +429,7 @@ function tableObject(
     }
     packs.set(e.offset, pack);
   }
+  if (pack && 'problem' in pack) return pack;
   if (!pack || pack.pairs[2 * e.third] !== num) return null;
   const at = pack.first + pack.pairs[2 * e.third + 1]!;
   try {
@@ -569,7 +596,7 @@ export function readersDisagree(bytes: Uint8Array, ctx: PDFContext): string | nu
   }
   const tree = pageTreeProblem(ctx, root);
   if (tree) return tree;
-  const packs = new Map<number, { data: Uint8Array; first: number; pairs: number[] } | null>();
+  const packs = new Map<number, Pack>();
   const seen = new Set<number>();
   const queue: number[] = [root.objectNumber];
   const info = ctx.trailerInfo.Info;
@@ -599,6 +626,7 @@ export function readersDisagree(bytes: Uint8Array, ctx: PDFContext): string | nu
     }
     const theirs = tableObject(bytes, table, num, ctx, packs);
     if (!theirs) return `object ${num} is not where the cross-reference table says`;
+    if ('problem' in theirs) return `object ${num}: ${theirs.problem}`;
     if (theirs.gen !== kept[0].generationNumber) {
       return `object ${num} has another generation in the cross-reference table`;
     }

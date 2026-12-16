@@ -104,6 +104,30 @@ export function inflateCapped(data: Uint8Array, cap: number): Uint8Array {
   }
 }
 
+/**
+ * Why pdf.js might decode this stream other than pdf-lib (and core) do, or null. pdf.js reads
+ * `/F` before `/Filter` and `/DP` before `/DecodeParms`, and reverses PNG and TIFF predictors;
+ * pdf-lib 1.17 reads neither key and applies no predictor. A /Predictor of 1 is no predictor.
+ */
+export function decodeMismatch(ctx: PDFContext, dict: PDFDict): string | null {
+  if (dict.has(PDFName.of('F')) || dict.has(PDFName.of('DP'))) {
+    return 'uses /F or /DP, which pdf.js reads and pdf-lib does not';
+  }
+  const raw = ctx.lookup(dict.get(PDFName.of('DecodeParms')));
+  const all = raw instanceof PDFArray ? raw.asArray().map((p) => ctx.lookup(p)) : [raw];
+  for (const p of all) {
+    if (!(p instanceof PDFDict)) continue;
+    const predictor = ctx.lookup(p.get(PDFName.of('Predictor')));
+    if (
+      predictor !== undefined &&
+      !(predictor instanceof PDFNumber && predictor.asNumber() === 1)
+    ) {
+      return 'has a /Predictor, which pdf.js applies and pdf-lib does not';
+    }
+  }
+  return null;
+}
+
 /** A stream's decoded bytes, or a reason it can't be read. */
 export function decodeStream(
   ctx: PDFContext,
@@ -128,11 +152,11 @@ export function decodeStream(
     }
   } else if (filters instanceof PDFName) list.push(filters.decodeText());
   else if (filters !== undefined) return 'content-filter';
+  // A predictor on a content stream is legal but unheard of; refuse rather than guess. So are
+  // /F and /DP, which pdf.js would read instead of /Filter and /DecodeParms.
+  if (decodeMismatch(ctx, stream.dict)) return 'content-filter';
   if (list.length === 0) return raw.length > budget ? 'too-complex' : raw;
   if (list.length > 1 || (list[0] !== 'FlateDecode' && list[0] !== 'Fl')) return 'content-filter';
-  // A predictor on a content stream is legal but unheard of; refuse rather than guess.
-  const parms = dictOf(ctx, get(stream.dict, 'DecodeParms'));
-  if (parms && (num(ctx, get(parms, 'Predictor')) ?? 1) > 1) return 'content-filter';
   try {
     return inflateCapped(raw, budget);
   } catch (err) {

@@ -270,6 +270,26 @@ Three checks close the class:
 3. `checkRemoved` searches all of the saved file's text on every page for the removed words,
    not only text pdf.js had read there in the original. Text the user added is left out.
 
+The fifth review (code reading) found that pdf-lib 1.17 decodes object streams without
+`/DecodeParms` predictors, while pdf.js reverses PNG and TIFF predictors. `tableObject` decoded
+them with pdf-lib's own decoder, so the comparison was pdf-lib against pdf-lib. A file was
+built where pdf.js reads an ExtGState as `<</ca 0>>` and pdf-lib as `<</ca 1 /Z 0>>`. Removing
+a line on page 1 passed every gate, and the download showed a black box on page 2. The
+every-page proof can't see it, because graphics on unedited pages aren't compared. Now:
+
+- `decodeMismatch` (`content/page.ts`) names a stream pdf.js may decode differently from
+  pdf-lib and core: one with `/F` or `/DP` (pdf.js reads them before `/Filter` and
+  `/DecodeParms`), or a `/Predictor` other than 1 in its parameters, as a dictionary or an
+  array. `readersDisagree` refuses when an object's object stream has one. Core's own decoder
+  (content streams, font maps) refuses the same streams; before, it missed array parameters,
+  `/F` and `/DP`.
+- Core's xref-stream reader refuses `/F`, `/DP`, parameters it can't resolve, and colours or
+  bit depths its predictor code doesn't handle. A one-entry parameter array beside a
+  one-entry filter array is read.
+- pdf-lib copies every other stream (pictures, fonts, forms) as stored, so its parameters
+  reach the download unchanged. A filter name pdf-lib doesn't know (such as `/Fl`) leaves it
+  without the objects, which is already refused.
+
 Text and annotations are compared on every page. (After the second review only pages with
 removals were, to save time; the fourth review showed why that is not enough, below.) On a
 1,000-page file the proof costs about 1.4 s in Chromium and 6.4 s in WebKit, with progress

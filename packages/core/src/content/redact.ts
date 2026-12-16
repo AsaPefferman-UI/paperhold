@@ -372,19 +372,49 @@ export interface AnnotationContext {
   targets: Set<string> | null;
   /**
    * This page's annotations that something names from a place other than those the sweep is
-   * meant to cut (`EXPECTED_REFS`): an optional content group list, say, where cutting the
+   * meant to cut (`expectedRef`): an optional content group list, say, where cutting the
    * reference would change what a kept annotation shows (review 6, B3).
    */
   stray: Set<string>;
 }
 
 /**
- * Where a reference to a removed annotation may be, and is cut by `removeAnnotations`: a key
- * of a dictionary, or the key holding the array it is in. A page's /Annots; a structure
- * element's /K and an object reference's /Obj; a form's /Fields and /CO; an action's
- * /Annotation (Movie), /AN (Rendition) or /T (Hide).
+ * Whether a reference to a removed annotation may be where it is, to be cut by
+ * `removeAnnotations`: under `key` of the dictionary `holder` (directly, or in the array that
+ * key holds). Only in its role (review 7): a page's /Annots; a structure element's /K and an
+ * object reference's /Obj; the document form's /Fields and /CO; a Movie action's /Annotation,
+ * a Rendition action's /AN and a Hide action's /T. Not a SubmitForm or ResetForm action's
+ * /Fields: cutting the annotation there leaves `/Fields []`, which a viewer may read as every
+ * field (review 7), so the annotation stays and the box is refused. Anywhere else (a resource
+ * name, a name tree, an optional content list) is stray.
  */
-const EXPECTED_REFS = new Set(['Annots', 'K', 'Obj', 'Fields', 'CO', 'Annotation', 'AN', 'T']);
+function expectedRef(key: string, holder: PDFDict | null, acroForm: PDFDict | null): boolean {
+  if (holder === null) return false;
+  const type = holder.get(PDFName.of('Type'));
+  const s = holder.get(PDFName.of('S'));
+  switch (key) {
+    case 'Annots':
+      return type === PDFName.of('Page');
+    case 'K':
+      return (
+        type === PDFName.of('StructElem') ||
+        (type === undefined && s instanceof PDFName && holder.has(PDFName.of('P')))
+      );
+    case 'Obj':
+      return type === undefined || type === PDFName.of('OBJR');
+    case 'Fields':
+    case 'CO':
+      return holder === acroForm;
+    case 'Annotation':
+      return s === PDFName.of('Movie');
+    case 'AN':
+      return s === PDFName.of('Rendition');
+    case 'T':
+      return s === PDFName.of('Hide');
+    default:
+      return false;
+  }
+}
 
 export function annotationContext(doc: PDFDocument, page: PDFPage): AnnotationContext {
   const ctx = doc.context;
@@ -409,59 +439,63 @@ export function annotationContext(doc: PDFDocument, page: PDFPage): AnnotationCo
     for (const e of ownList.asArray()) if (e instanceof PDFRef) own.add(String(e));
   }
   const stray = new Set<string>();
-  // An indirect array is walked on its own: its references count under the keys naming it.
-  const arrayKeys = new Map<string, Set<string>>();
+  const form = ctx.lookup(doc.catalog.get(PDFName.of('AcroForm')));
+  const acroForm = form instanceof PDFDict ? form : null;
+  // An indirect array is walked on its own: its references count where it is named, and are
+  // expected only if every place naming it is.
+  const arrayPlaces = new Map<string, boolean>();
   const inArray = new Map<string, Set<string>>();
-  const named = (v: PDFRef, key: string) => {
+  const named = (v: PDFRef, key: string, holder: PDFDict | null) => {
     if (!(ctx.lookup(v) instanceof PDFArray)) return;
-    const set = arrayKeys.get(String(v)) ?? new Set<string>();
-    set.add(key);
-    arrayKeys.set(String(v), set);
+    const fine = expectedRef(key, holder, acroForm);
+    arrayPlaces.set(String(v), (arrayPlaces.get(String(v)) ?? true) && fine);
   };
   let targets: Set<string> | null = new Set<string>();
   let steps = 0;
   outer: for (const [ref, top] of ctx.enumerateIndirectObjects()) {
-    // Each entry: an object and the key it is under (null: an indirect array, decided below).
-    const stack: [PDFObject, string | null][] = [
-      [top instanceof PDFStream ? top.dict : top, top instanceof PDFArray ? null : ''],
+    // Each entry: an object, the key it is under and the dictionary holding that key (an
+    // indirect array: null, decided below; nested arrays keep their outer array's place).
+    const stack: [PDFObject, string, PDFDict | null, boolean][] = [
+      [top instanceof PDFStream ? top.dict : top, '', null, top instanceof PDFArray],
     ];
     while (stack.length > 0) {
       if (++steps > MAX_WALK) {
         targets = null;
         break outer;
       }
-      const [o, under] = stack.pop()!;
+      const [o, under, holder, loose] = stack.pop()!;
       if (o instanceof PDFArray) {
         for (const e of o.asArray()) {
           if (e instanceof PDFRef) {
-            if (under !== null) named(e, under);
+            if (!loose) named(e, under, holder);
             if (!own.has(String(e))) continue;
-            if (under === null) {
+            if (loose) {
               const set = inArray.get(String(ref)) ?? new Set<string>();
               set.add(String(e));
               inArray.set(String(ref), set);
-            } else if (!EXPECTED_REFS.has(under)) stray.add(String(e));
-          } else if (e instanceof PDFDict || e instanceof PDFArray) {
-            stack.push([e, under ?? '']);
+            } else if (!expectedRef(under, holder, acroForm)) stray.add(String(e));
+          } else if (e instanceof PDFDict) {
+            stack.push([e, '', null, false]);
+          } else if (e instanceof PDFArray) {
+            // An array inside a loose array: as loose (its references count as the outer's).
+            stack.push([e, under, holder, loose]);
           }
         }
       } else if (o instanceof PDFDict) {
         for (const [k, v] of o.entries()) {
           const key = k.decodeText();
           if (v instanceof PDFRef) {
-            named(v, key);
+            named(v, key, o);
             if (THREAD_KEYS.includes(key)) targets.add(String(v));
-            else if (own.has(String(v)) && !EXPECTED_REFS.has(key)) stray.add(String(v));
-          } else if (v instanceof PDFDict || v instanceof PDFArray) stack.push([v, key]);
+            else if (own.has(String(v)) && !expectedRef(key, o, acroForm)) stray.add(String(v));
+          } else if (v instanceof PDFDict) stack.push([v, key, o, false]);
+          else if (v instanceof PDFArray) stack.push([v, key, o, false]);
         }
       }
     }
   }
   for (const [ref, annots] of inArray) {
-    const keys = arrayKeys.get(ref);
-    const fine =
-      keys !== undefined && keys.size > 0 && [...keys].every((k) => EXPECTED_REFS.has(k));
-    if (!fine) for (const a of annots) stray.add(a);
+    if (arrayPlaces.get(ref) !== true) for (const a of annots) stray.add(a);
   }
   return { refs, array, targets, stray };
 }

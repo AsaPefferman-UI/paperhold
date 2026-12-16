@@ -6,6 +6,20 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Security
+
+- Edit PDF: **Redact area** checks more strictly what else in the file names a link or comment
+  it takes off. A name that only looked like an expected one (a picture setting called `T`, an
+  entry in the list of named places) now stops the removal. So does a form's send button that
+  lists the link: taking it out would leave the button sending every field.
+
+### Fixed
+
+- Edit PDF: **Redact area** no longer refuses to save when a highlight or comment under the box
+  has a link further along it.
+- Edit PDF: **Redact area** no longer refuses to save a page that shares its fonts with the rest
+  of the document while another page has its own.
+
 ## [1.6.1] - 2026-12-16
 
 ### Security

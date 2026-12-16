@@ -322,7 +322,7 @@ describe('HOLDS: attacks that the change handles', () => {
       doc.catalog.set(PDFName.of('Dests'), ctx.obj({ d: { A: link } } as never));
     });
     // A destination's /A naming the annotation isn't a place the sweep is meant to cut, so the
-    // link is locked (review 6, B3: `EXPECTED_REFS`). Without it, the struct OBJR goes.
+    // link is locked (review 6, B3: `expectedRef`). Without it, the struct OBJR goes.
     expect(await goneOrRefused(bytes, ['STRUCTSECRET'])).toBe('refused');
   });
 

@@ -115,7 +115,10 @@ export async function proveRemoval(
             readPage(pa),
             readPage(pb),
           ]);
-          // Edited pages are rendered below instead.
+          // Edited pages are rendered below instead (pixels outside the masks), so what
+          // `drawingDifference` checks (font and image digests, optional content, the
+          // transparency flag) is not checked on them; that includes a page whose Redact box
+          // took nothing (ADR 0009, the review of #68). Size, unit and turn still are.
           return { before, after, drawn: edited.has(i) ? null : drawn };
         } catch (err) {
           if (err instanceof PdfToolsError) throw err;

@@ -93,7 +93,15 @@ const ANNOTATION_FIELDS = [
   'noView',
   'parentType',
   'parentRect',
+  // Whether the annotation has an appearance stream (not one pdf.js generates): `renderChecks`.
+  'hasAppearance',
 ] as const;
+
+/**
+ * Annotations pdf.js doesn't draw on the canvas without an appearance stream (a link, a pop-up,
+ * a note's icon is HTML only). Every other kind it draws, from /AP or from its own drawing.
+ */
+const UNDRAWN_WITHOUT_AP = new Set(['Link', 'Popup', 'Text']);
 
 const round = (v: number) => Math.round(v * 100) / 100;
 
@@ -378,7 +386,9 @@ export function subtractBox(box: FractionBox, cut: FractionBox): FractionBox[] {
  * the editor runs them and core tests model them (reviews 5 and 6 of amendment 1):
  * - one render with annotations, masking the removed runs and the boxes of the annotations
  *   taken off (where they drew), less where a kept annotation draws, so a kept one that
- *   changes inside a removed one's box is seen (review 6, B3);
+ *   changes inside a removed one's box is seen (review 6, B3). A kept annotation that draws
+ *   nothing on the canvas (`UNDRAWN_WITHOUT_AP`: a link with no appearance stream, as most
+ *   are) is not cut out, or a removed highlight under it would be a false refusal (review 7);
  * - when any was taken off, one without annotations masking only the removed runs, so a large
  *   annotation's mask can't hide a change to the page itself.
  */
@@ -388,7 +398,12 @@ export function renderChecks(
   removed: FractionBox[],
 ): { annotations: boolean; masks: FractionBox[] }[] {
   const isBox = (b: unknown): b is FractionBox => !!b && typeof b === 'object';
-  const kept = after.annotations.map((x) => x.box).filter(isBox);
+  const draws = (x: SeenAnnotation) =>
+    x.hasAppearance === true || !UNDRAWN_WITHOUT_AP.has(String(x.subtype));
+  const kept = after.annotations
+    .filter(draws)
+    .map((x) => x.box)
+    .filter(isBox);
   const gone = goneAnnotations(before, after)
     .flatMap((x) => [x.box, x.parentBox].filter(isBox))
     .flatMap((b) =>

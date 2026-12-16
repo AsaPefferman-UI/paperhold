@@ -102,7 +102,9 @@ refusal:
   top-down media box, put the box somewhere else. Now: an operator whose operands can't be read
   and an ExtGState with `/Font` (or one that can't be read) make the page unreadable; a run's
   box covers every glyph, wherever spacing moves it; text with guessed widths blocks the
-  text-only way on its page; the page shown is the crop box cut to the media box, both put in
+  text-only way on its page, and so does text in a font that can't be found or read (core
+  measures it at 500/1000 and pdf.js draws it in a font of its own, maybe wider; the review of
+  #68, B2); the page shown is the crop box cut to the media box, both put in
   order, as pdf.js does. A form box that overflows counts as the whole page, and a white fill
   counts as paint when a blend mode, soft mask or transfer function is set.
 - Picture, old parts kept. Resources inherited from the page tree, or shared with another page,
@@ -258,6 +260,22 @@ it:
    /Pages node showed in the preview under a text-only box that core judged empty, and stayed
    in the download. Refused whether or not the page has /Annots of its own, so an edit that
    empties the page's own can't uncover the inherited ones.
+   The review of #68 found three more in the same class, all on main. (B1) pdf.js merges
+   /Resources up the chain key by key (`Dict.merge`, top level); pdf-lib takes the first
+   whole. A font only in the parent's /Resources was invisible to core, and painting a box
+   made pdf-lib normalise the page (empty /Font, /XObject and /ExtGState in its own
+   /Resources), which stopped pdf.js merging: text drawn invisibly in the preview (a Type 3
+   font with blank glyphs) showed in the download in pdf.js's fallback font. The proof copy
+   was not painted, so not normalised, and passed. Now a page is refused when a /Resources up
+   the chain has a top-level key the first one lacks (the same object on page and /Pages, as
+   LibreOffice writes, passes); the picture way gives the page an empty entry for every such
+   key; and the proof copy gets everything drawing the box does but the box
+   (`page.pushOperators()`: the same normalisation and an empty content stream), so the
+   editor renders a page with a box even when the box took nothing, instead of comparing it
+   operation by operation. (F3) An inheritable entry set to `null` stops pdf.js and not
+   pdf-lib, so /Rotate, /CropBox or /MediaBox `null` over an inherited value gave core another
+   geometry: refused anywhere on the chain, as is a /MediaBox or /CropBox pdf.js rejects
+   (empty or unreadable; it then uses Letter or the media box).
 2. For every removal, not only redaction boxes, the editor sends pdf.js's page count and every
    page's object, and core refuses unless they are its own list (`checkPages`). Core requires
    the list on every removing edit, covering every page once.

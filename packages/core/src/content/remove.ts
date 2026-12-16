@@ -15,7 +15,6 @@ import {
   PDFStream,
 } from 'pdf-lib';
 import { PdfToolsError } from '../errors.ts';
-import { Tokenizer } from './tokenizer.ts';
 import type { Run, ShowOp } from './interpreter.ts';
 import { encodeInFont, type FontFacts, fontFacts } from './fontmap.ts';
 import {
@@ -58,8 +57,14 @@ export interface Removal {
   removed: Run[];
   /** The chains that stay, in order, as they were in the original content. */
   kept: Run[];
-  /** The original decoded content, and the SHA-256 of each stream it was read from. */
+  /** The original decoded content. */
   original: Uint8Array;
+  /**
+   * The old streams that held something that goes (all of a page turned into a picture; the
+   * ones a cut overlaps, in the joined content, for text taken out), and their SHA-256. No
+   * stream may be one of them, or hold one of them, after saving.
+   */
+  oldParts: Uint8Array[];
   oldStreams: string[];
   /** The page's old /Contents references: none may survive unless an unedited page uses it. */
   oldRefs: string[];
@@ -112,20 +117,6 @@ const num = (n: number) => String(Math.round(n * 10_000) / 10_000);
  * which deletes them unless another page still uses them.
  * Throws `invalid_input` when the page changed or a chain can't be removed.
  */
-/** Whether content is only `q` and `Q` (whitespace and comments aside): it draws nothing. */
-function onlySaveRestore(content: Uint8Array): boolean {
-  const tok = new Tokenizer(content);
-  try {
-    for (let t = tok.next(), n = 0; t; t = tok.next()) {
-      if (++n > 10_000) return false;
-      if (t.type !== 'op' || (t.value !== 'q' && t.value !== 'Q')) return false;
-    }
-  } catch {
-    return false;
-  }
-  return true;
-}
-
 export async function removeRuns(
   doc: PDFDocument,
   page: PDFPage,
@@ -197,12 +188,24 @@ export async function removeRuns(
     cuts.push(...span.cuts);
   }
   const kept = interp.runs.filter((r) => !gone.has(r.id));
-  // A stream that only saves and restores the graphics state (pdf-lib wraps a page it draws on
-  // in "q" and "Q" streams, and does again when the box is painted) holds nothing of the page:
-  // a new one with the same bytes is no old copy.
-  const oldStreams = await Promise.all(
-    text.streams.filter((b) => !onlySaveRestore(b)).map((b) => sha256(b)),
-  );
+  // The old streams that hold something that goes: those a cut overlaps, placed in the joined
+  // content as viewers read it (a string may start in one stream and end in another). The
+  // others stay on the page as they were, so a copy of one is no copy of what goes; pdf-lib
+  // wraps a page it draws on in "q" and "Q" streams, and painting the box wraps it again with
+  // streams of the same bytes. If the streams don't add up to the content, all of them count.
+  const parts: Uint8Array[] = [];
+  const joined = text.streams.reduce((n, s) => n + s.length, 0) + text.streams.length - 1;
+  let at = 0;
+  for (const s of text.streams) {
+    const start = at;
+    at += s.length + 1;
+    const end = start + s.length;
+    if (joined !== text.content.length || cuts.some((c) => c.start < end && c.end > start)) {
+      parts.push(s);
+    }
+  }
+  const oldParts = parts.filter((s) => s.length > 0);
+  const oldStreams = await Promise.all(oldParts.map((b) => sha256(b)));
   // Read before the page gets its new stream.
   const contents = page.node.get(PDFName.of('Contents'));
   const oldRefs = [...text.refs, ...(contents instanceof PDFRef ? [contents] : [])].map(String);
@@ -214,6 +217,7 @@ export async function removeRuns(
     removed,
     kept,
     original: text.content,
+    oldParts,
     oldStreams,
     oldRefs,
     ...(rewrites.length > 0 ? { rewrites } : {}),
@@ -396,11 +400,17 @@ export function oldContentKept(doc: PDFDocument, removals: Map<number, Removal>)
   return kept.sort((a, b) => a - b);
 }
 
+/** Old streams shorter than this are looked for only whole, not inside other streams. */
+const MIN_NEEDLE = 8;
+/** How far other streams are decoded to look for an old stream inside them. */
+const NEEDLE_BUDGET = 8 * 1024 * 1024;
+
 /**
  * Check a saved result by reading it again: on each edited page the text that stayed is drawn
  * by the same bytes in the same place, in order (new text may follow); no stream in the file
- * decodes to an old content stream of an edited page (unless an unedited page still draws it);
- * and every object in the file is reachable. Throws `internal` when any check fails.
+ * decodes to an edited page's old content, or to an old stream of it that held something
+ * removed, or holds such a stream (8 bytes or longer) inside it (unless an unedited page still
+ * draws it); and every object in the file is reachable. Throws `internal` when any check fails.
  */
 export async function verifyRemovals(
   out: PDFDocument,
@@ -467,21 +477,38 @@ export async function verifyRemovals(
   const forbidden = new Set<string>();
   let longest = 0;
   const empty = await sha256(new Uint8Array(0));
+  const latin1 = new TextDecoder('latin1');
+  /** Old streams to look for inside others: a copy may hold one with more around it. */
+  const needles: string[] = [];
   for (const removal of removals.values()) {
     forbidden.add(await sha256(removal.original));
     for (const h of removal.oldStreams) forbidden.add(h);
     // An empty stream is no copy of anything (a page with no content, or none readable).
     forbidden.delete(empty);
     longest = Math.max(longest, removal.original.length);
+    for (const part of removal.oldParts) {
+      // Shorter ones (a ") Tj ET" ending a string begun in the stream before) are in many
+      // streams that hold nothing of the page; they are still looked for whole.
+      if (part.length >= MIN_NEEDLE && !allowed.has(await sha256(part))) {
+        needles.push(latin1.decode(part));
+      }
+    }
   }
   for (const h of allowed) forbidden.delete(h);
   const ctx = out.context;
+  // Streams are decoded this far when looking inside them; past it, only a whole copy counts.
+  const budget = Math.min(MAX_CONTENT_BYTES, Math.max(longest, NEEDLE_BUDGET));
   for (const [, obj] of ctx.enumerateIndirectObjects()) {
-    // Every stream, whatever its dictionary says. One that decodes to more bytes than the
-    // longest old content can't be a copy, so decoding stops there.
+    // Every stream, whatever its dictionary says.
     if (!(obj instanceof PDFStream)) continue;
-    const bytes = decodeStream(ctx, obj, Math.min(longest, MAX_CONTENT_BYTES));
-    if (typeof bytes !== 'string' && forbidden.has(await sha256(bytes))) {
+    const bytes = decodeStream(ctx, obj, needles.length > 0 ? budget : Math.min(longest, budget));
+    if (typeof bytes === 'string') continue;
+    const hash = await sha256(bytes);
+    if (forbidden.has(hash)) fail('an old copy of the page is still in the file');
+    // Another page's own stream holds nothing of this one (its text is that page's).
+    if (needles.length === 0 || allowed.has(hash)) continue;
+    const s = latin1.decode(bytes);
+    if (needles.some((n) => n.length <= s.length && s.includes(n))) {
       fail('an old copy of the page is still in the file');
     }
   }

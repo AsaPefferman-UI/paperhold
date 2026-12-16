@@ -134,17 +134,32 @@ describe('Redact area on a watermarked page', () => {
     return doc.save();
   }
 
-  it('an old stream of q and anything else stays forbidden; only q and Q alone is exempt', async () => {
-    for (const prefix of ['q /GS0 gs', 'q 1 0 0 1 0 0 cm', 'q\n0 g']) {
-      await expect(redactSecret(await wrapped(prefix)), prefix).rejects.toThrow(
+  it('a copy of an old stream that holds nothing removed is no copy of what goes', async () => {
+    // Only the old streams a cut overlaps are forbidden: the prefix stays on the page as it was.
+    for (const prefix of ['q /GS0 gs', 'q 1 0 0 1 0 0 cm', 'q\n0 g', 'q', 'q % saved\n']) {
+      const out = await redactSecret(await wrapped(prefix));
+      const [text] = await pageTexts(out);
+      expect(text, prefix).not.toContain('SECRET');
+      expect(text, prefix).toContain('Keep this');
+      expect(new TextDecoder('latin1').decode(out), prefix).not.toContain('SECRET 4711');
+    }
+  });
+
+  it('a copy of the old stream the removed line was in, alone or inside another, is refused', async () => {
+    // The whole old stream (the secret line and the kept one), alone or with more around it.
+    for (const copy of [SECRET, `q\n${SECRET}`, `0 g ${SECRET} Q`]) {
+      const doc = await PDFDocument.load(await wrapped('q'));
+      const ctx = doc.context;
+      const ap = ctx.register(
+        ctx.stream(enc.encode(copy), { Type: 'XObject', Subtype: 'Form', BBox: [0, 0, 10, 10] }),
+      );
+      const annot = ctx.register(
+        ctx.obj({ Type: 'Annot', Subtype: 'Stamp', Rect: [0, 0, 10, 10], AP: { N: ap } }),
+      );
+      doc.getPages()[0]!.node.set(PDFName.of('Annots'), ctx.obj([annot]));
+      await expect(redactSecret(await doc.save()), copy).rejects.toThrow(
         /an old copy of the page is still in the file/,
       );
-    }
-    // Control: the same file with a stream of only q (and a comment) saves.
-    for (const prefix of ['q', 'q % saved\n']) {
-      const [text] = await pageTexts(await redactSecret(await wrapped(prefix)));
-      expect(text).not.toContain('SECRET');
-      expect(text).toContain('Keep this');
     }
   });
 });

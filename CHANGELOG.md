@@ -12,6 +12,10 @@ All notable changes to this project are documented here. The format is based on
   text removed took about 30 s and now takes about 3 s, and Find across the document is faster
   for the same reason. On a 200 MB file, showing a page's existing text takes about half as long, and
   the tab needs about 400 MB less memory while saving.
+- Edit PDF: a box dragged over the page right after showing its existing text, before that text
+  was read, said "No text was picked". It now picks the text in the box once it is read.
+- Edit PDF: a field chosen right after adding text from the keyboard no longer loses focus to
+  the text box, which then took what was typed.
 
 - Images to PDF keeps the colours of iPhone photos. Their HEIC files, AVIF files, and JPEGs
   and PNGs from many phones and cameras carry a colour profile, often wide-gamut Display P3.

@@ -1040,6 +1040,78 @@ test('edit: a box dragged over existing text picks it; Shift-click adds more', a
   await expect(page.locator('.edit-run[data-selected]')).toHaveCount(0);
 });
 
+/** Hold back reading the existing text (as a busy machine can) until `releaseText`. */
+async function holdText(page: Page) {
+  await page.addInitScript(() => {
+    const held: (() => void)[] = [];
+    const w = window as unknown as { releaseText: () => void };
+    w.releaseText = () => held.splice(0).forEach((f) => f());
+    const post = Worker.prototype.postMessage;
+    Worker.prototype.postMessage = function (this: Worker, ...args: unknown[]) {
+      const send = () => (post as (...a: unknown[]) => void).apply(this, args);
+      if ((args[0] as { op?: string }).op === 'inspectText') held.push(send);
+      else send();
+    };
+  });
+}
+const releaseText = (page: Page) =>
+  page.evaluate(() => (window as unknown as { releaseText: () => void }).releaseText());
+/** A drag over line.pdf's first line, as in the test above. */
+async function boxFirstLine(page: Page) {
+  const b = await stageBox(page);
+  await page.mouse.move(b.x + b.width * 0.1, b.y + b.height * 0.09);
+  await page.mouse.down();
+  await page.mouse.move(b.x + b.width * 0.4, b.y + b.height * 0.13, { steps: 5 });
+  await page.mouse.up();
+  await expect(page.getByText(/Still reading the text on this page/)).toBeAttached();
+}
+/** The text is shown, and stays unpicked once any picking from a waiting box would have run. */
+async function nothingPickedOnceRead(page: Page) {
+  await expect(textList(page).getByRole('button', { name: 'Account' })).toBeVisible();
+  await page.evaluate(
+    () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))),
+  );
+  await expect(page.locator('.edit-run[data-selected]')).toHaveCount(0);
+  await expect(page.locator('#edit-properties h3')).not.toHaveText(/pieces of existing text/);
+}
+
+test('edit: a box dragged before the page’s text is read picks it once it is', async ({ page }) => {
+  await holdText(page);
+  await openRaw(page, 'line.pdf', await rawPdf([LINE_PIECES]));
+  await expect(page.getByText('Reading the text on this page…')).toBeVisible();
+  await boxFirstLine(page);
+  await releaseText(page);
+  await expect(page.locator('#edit-properties h3')).toHaveText('3 pieces of existing text');
+});
+
+test('edit: a box waiting for the page’s text is dropped when existing text is hidden', async ({
+  page,
+}) => {
+  await holdText(page);
+  await openRaw(page, 'line.pdf', await rawPdf([LINE_PIECES]));
+  await boxFirstLine(page);
+  await existingText(page).click();
+  await existingText(page).click();
+  await releaseText(page);
+  await nothingPickedOnceRead(page);
+});
+
+test('edit: a box waiting for the page’s text is dropped when another file is opened', async ({
+  page,
+}) => {
+  await holdText(page);
+  const bytes = await rawPdf([LINE_PIECES]);
+  await openRaw(page, 'line.pdf', bytes);
+  await boxFirstLine(page);
+  await page.getByRole('button', { name: 'Remove line.pdf' }).click();
+  await page
+    .getByLabel(PICK)
+    .setInputFiles({ name: 'other.pdf', mimeType: 'application/pdf', buffer: bytes });
+  await expect(page.getByRole('img', { name: 'Page 1 of 1' })).toBeVisible();
+  await releaseText(page);
+  await nothingPickedOnceRead(page);
+});
+
 test('edit: several pieces replaced with one text box, joined in reading order', async ({
   page,
 }) => {
@@ -1418,6 +1490,30 @@ test('edit: Repeat on pages copies text to each page in the same place', async (
   await expect(page.getByText(DONE)).toBeVisible();
   const bytes = await download(page, /Download simple-edited\.pdf/);
   for (const n of [1, 2, 3]) expect(await pageText(bytes, n)).toContain(TYPED);
+});
+
+test('edit: a field chosen right after adding text from the keyboard keeps focus', async ({
+  page,
+}) => {
+  await page.goto('/edit');
+  await page.getByLabel(PICK).setInputFiles(fixture('simple.pdf'));
+  await expect(page.getByRole('img', { name: 'Page 1 of 3' })).toBeVisible();
+  // The text box is focused a frame after the text is added; choosing another field in that
+  // frame (as a fast user or a busy machine can) must keep that field's focus.
+  const focused = await page
+    .getByRole('button', { name: 'Text', exact: true })
+    .evaluate(async (el: HTMLElement) => {
+      el.click(); // detail 0, as from the keyboard
+      await Promise.resolve();
+      const repeat = document.querySelector<HTMLInputElement>('.edit-repeat input');
+      repeat?.focus();
+      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+      return document.activeElement === repeat && repeat !== null;
+    });
+  expect(focused).toBe(true);
+  await page.keyboard.type('2');
+  await expect(page.getByLabel('Repeat on pages')).toHaveValue('2');
+  await expect(page.locator('#edit-text')).toHaveValue('Your text');
 });
 
 test('edit: a moved item snaps to the middle of the page and shows a guide', async ({ page }) => {

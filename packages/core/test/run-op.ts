@@ -2,7 +2,7 @@
 // removals since 1.6.1), read with pdf.js as the editor does. When pdf.js can't open the file,
 // pdf-lib's own list is sent, so the op reaches the check the test is about. Tests of reader
 // disagreement pass pdf.js's list themselves; tests of a missing list use dispatch's runOp.
-import { PDFDocument } from 'pdf-lib';
+import { loadPdf } from '../src/pdf.ts';
 import { runOp as dispatch } from '../src/dispatch.ts';
 import type { EditArgs } from '../src/ops/edit.ts';
 import type { OpArgs, OpContext, OpName, OpOutput } from '../src/protocol.ts';
@@ -22,7 +22,7 @@ export async function pagesOf(bytes: Uint8Array): Promise<EditArgs['pages']> {
     return { count: refs.length, refs };
   } catch {
     try {
-      const doc = await PDFDocument.load(bytes, { updateMetadata: false, ignoreEncryption: true });
+      const doc = await loadPdf(bytes.slice());
       const refs = doc
         .getPages()
         .map((p, i) => [i, p.ref.objectNumber, p.ref.generationNumber] as [number, number, number]);

@@ -1,7 +1,6 @@
 // Runs one fuzz case per message in a worker thread, so the parent can terminate a case that
 // hangs (a synchronous loop cannot be interrupted from the same thread).
 import { parentPort } from 'node:worker_threads';
-import { PDFDocument } from 'pdf-lib';
 import { runOp } from '../src/dispatch.ts';
 import { PdfToolsError } from '../src/errors.ts';
 import type { EditArgs } from '../src/ops/edit.ts';
@@ -130,10 +129,8 @@ async function prepare(args: EditArgs, auto: Auto, pick: number): Promise<EditAr
 async function withPages(args: EditArgs): Promise<EditArgs> {
   if (args.pages !== undefined || !args.file?.bytes) return args;
   try {
-    const doc = await PDFDocument.load(new Uint8Array(args.file.bytes), {
-      updateMetadata: false,
-      ignoreEncryption: true,
-    });
+    // Through core's loader: its preflight refuses inputs pdf-lib would spin on.
+    const doc = await loadPdf(new Uint8Array(args.file.bytes).slice());
     const refs = doc
       .getPages()
       .map((p, i) => [i, p.ref.objectNumber, p.ref.generationNumber] as [number, number, number]);

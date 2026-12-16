@@ -285,3 +285,51 @@ describe('font files pdf.js reads (B2)', () => {
     expect(await kind('')).toBe(null);
   });
 });
+
+describe('review 13: string names, and widgets’ /DR fonts', () => {
+  it('a /BaseFont or /FontName written as a string is a name (rule 2)', async () => {
+    const strung = (base: string) =>
+      `<< /Type /Font /Subtype /TrueType /BaseFont (${base}) /FontDescriptor 30 0 R >>`;
+    const bytes = pages(
+      [{ res: '/Font << /F 20 0 R >>' }, { res: '/Font << /F 21 0 R >>' }],
+      [
+        [20, strung('ABCDEF+Foo')],
+        [21, font('Foo', 32)],
+        [30, desc('ABCDEF+Foo', 31).replace('/FontName /ABCDEF+Foo', '/FontName <464F4F>')],
+        [31, TT],
+        [32, desc('Foo', 33)],
+        [33, TT],
+      ],
+    );
+    expect(await check(bytes, [0])).toMatch(/shares the name Foo/);
+  });
+
+  /** Page 1 has a widget; the font map is the form's /DR or its parent field's. */
+  const withWidget = (where: 'form' | 'parent' | 'none', annot = 'Widget') =>
+    pages(
+      [{ res: '', more: '/Annots [40 0 R]' }, { res: '/Font << /F 21 0 R >>' }],
+      [
+        [20, font('Foo', 30)],
+        [21, font('Bar', 30)],
+        [30, desc('Foo', 31)],
+        [31, TT],
+        [
+          40,
+          `<< /Type /Annot /Subtype /${annot} /Rect [0 0 1 1] /DA (/Foo 12 Tf 0 g)${where === 'parent' ? ' /Parent 41 0 R' : ''} >>`,
+        ],
+        [41, '<< /FT /Tx /T (p) /Kids [40 0 R] /DR << /Font << /Foo 20 0 R >> >> >>'],
+      ],
+      where === 'form'
+        ? '/AcroForm << /Fields [40 0 R] /NeedAppearances true /DR << /Font << /Foo 20 0 R >> >> >>'
+        : '/AcroForm << /Fields [41 0 R] >>',
+    );
+  it('a widget brings the form’s /DR fonts to its page', async () => {
+    expect(await check(withWidget('form'), [0])).toMatch(/font descriptor/);
+  });
+  it('a widget brings its parent field’s /DR fonts to its page', async () => {
+    expect(await check(withWidget('parent'), [0])).toMatch(/font descriptor/);
+  });
+  it('a page whose annotation is no widget does not get the form’s /DR fonts', async () => {
+    expect(await check(withWidget('form', 'Square'), [0])).toBe(null);
+  });
+});

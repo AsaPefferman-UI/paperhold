@@ -50,9 +50,10 @@ All notable changes to this project are documented here. The format is based on
 
   Turning a page into a picture (Redact area) is also refused when that page's fonts could be
   mistaken by the preview for fonts elsewhere in the file: a different font sharing its
-  description or its name, or a Type 3 font that loads fonts or borrows resources. Most
-  multi-page files from Chrome and LaTeX are refused this way; remove text with text-only boxes
-  in them instead.
+  description or its name (a widget's form fonts included), or a Type 3 font that loads fonts or
+  borrows resources. This refuses many ordinary files: 18 of 106 real files tested, from
+  Chrome and Google Docs, LaTeX, Paperhold's own Merge, Word 2016 and Microsoft Print to PDF.
+  Remove text with text-only boxes in them instead.
 
   Edit PDF also checks that the preview's page list is its own: the same number of pages, each
   the same page. Before it offers the download, the editor reads the original and a copy of the

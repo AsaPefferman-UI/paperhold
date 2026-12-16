@@ -57,9 +57,6 @@ import {
 import { checkRefs, type RefReport, refsUnsafe } from '../content/refs.ts';
 import { READ_TWO_WAYS } from '../proof.ts';
 
-/** The message when a page to turn into a picture shares fonts in a way pdf.js may conflate. */
-export const PICTURE_FONTS =
-  'A page to turn into a picture uses fonts that look like fonts on other pages to PDF readers, so turning it into a picture could change how those pages look. No file was made. Redact with text-only boxes instead, or save the file again in another PDF app first.';
 import { pictureProblem, readersDisagree, versionsDisagree } from '../content/versions.ts';
 import { PdfToolsError } from '../errors.ts';
 import { jpegOrientation, sniffImage, validatePng } from '../images.ts';
@@ -69,6 +66,10 @@ import { EDIT_LIMITS, LINE_HEIGHT, MARK_STROKES, shapeStroke, TEXT_ASCENT } from
 import type { OpContext, OpOutput } from '../protocol.ts';
 import { assertEncodable, toUserSpace, visualPage } from '../stamp.ts';
 import { listCharacters, unsupportedCharacters } from '../winansi.ts';
+
+/** The message when a page to turn into a picture shares fonts in a way pdf.js may conflate. */
+export const PICTURE_FONTS =
+  'A page to turn into a picture uses fonts that look like fonts on other pages to PDF readers, so turning it into a picture could change how those pages look. No file was made. Redact with text-only boxes instead, or save the file again in another PDF app first.';
 
 /** A hex colour, `#rrggbb`. */
 export type HexColor = string;

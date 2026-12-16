@@ -35,6 +35,7 @@ import {
   pdfjsEndstreamAt,
   pdfLibStreamData,
   pdfjsHeader,
+  pdfjsHexString,
   pdfjsObjStmHeader,
   pdfjsObject,
   pdfjsStreamData,
@@ -560,14 +561,6 @@ export function syntaxProblem(
   const same = pdfjs[0] === bytes && pdfjs[1] === start;
   // A stream is only read from where pdf-lib reads it (an object stream holds no streams).
   if (theirs.streamAt !== undefined && !same) return 'a stream inside an object stream';
-  // pdf-lib starts the data after `stream` and an optional line end; pdf.js after the next line
-  // end, wherever it is. Elsewhere, the two decode different bytes (review 14 F).
-  if (
-    theirs.streamAt !== undefined &&
-    pdfLibStreamData(bytes, theirs.streamAt) !== pdfjsStreamData(bytes, theirs.streamAt)
-  ) {
-    return 'its data starts at another byte for pdf.js (no line end right after `stream`)';
-  }
   const end = theirs.streamAt ?? bytes.length;
   let obj: PDFObject;
   try {
@@ -701,6 +694,54 @@ export function lengthProblem(ctx: PDFContext, stream: PDFRawStream): string | n
   // same in both readers (`oneByteShort`).
   if (n !== stream.contents.length && !oneByteShort(ctx, stream)) {
     return `/Length says ${n} bytes but ${stream.contents.length} were read`;
+  }
+  return null;
+}
+
+/**
+ * Why pdf.js and pdf-lib could read the stream of the object whose body starts at `body`
+ * differently, or null (not a stream to pdf.js: `syntaxProblem` compares what each reads
+ * there). Every stream either reader parses goes through this one check: every object header
+ * in the file, object streams and cross-reference streams included, which `readersDisagree`
+ * otherwise reaches only through the table (review 15 H). The two must:
+ * - start the data at the same byte (pdf-lib after `stream` and SP CR LF, CR LF, CR or LF if
+ *   there; pdf.js after the next line end: review 14 F);
+ * - take the same length (`lengthProblem`: pdf-lib ignores an indirect /Length and scans for
+ *   `endstream`, counting a `stream` keyword in the data as nesting);
+ * - find `endstream` right after it (pdf.js otherwise searches for the keyword itself);
+ * - decode it alike when pdf-lib decodes it (an object stream: `decodeMismatch`).
+ * An indirect /Length's object number is added to `lengths`, so it is compared too.
+ */
+export function streamProblem(
+  bytes: Uint8Array,
+  body: number,
+  ctx: PDFContext,
+  holder: boolean,
+  lengths: number[],
+): string | null {
+  const theirs = pdfjsObject(bytes, body);
+  if (!theirs || theirs.streamAt === undefined) return null;
+  const at = theirs.streamAt;
+  const start = pdfjsStreamData(bytes, at);
+  if (pdfLibStreamData(bytes, at) !== start) {
+    return 'its data starts at another byte for pdf.js (no line end right after `stream`)';
+  }
+  let obj: PDFObject;
+  try {
+    obj = PDFObjectParser.forBytes(bytes.subarray(body), ctx).parseObject();
+  } catch {
+    return "pdf-lib can't read it";
+  }
+  if (!(obj instanceof PDFRawStream)) return 'pdf-lib does not read a stream there';
+  const raw = obj.dict.get(PDFName.of('Length'));
+  if (raw instanceof PDFRef) lengths.push(raw.objectNumber);
+  const length = lengthProblem(ctx, obj);
+  if (length) return length;
+  const n = (ctx.lookup(raw) as PDFNumber).asNumber();
+  if (!pdfjsEndstreamAt(bytes, start + n)) return '`endstream` does not follow its /Length';
+  if (holder || obj.dict.get(PDFName.of('Type')) === PDFName.of('ObjStm')) {
+    const why = decodeMismatch(ctx, obj.dict);
+    if (why) return why;
   }
   return null;
 }
@@ -1215,13 +1256,33 @@ export function readersDisagree(bytes: Uint8Array, ctx: PDFContext): string | nu
   if (table.root !== `${root.objectNumber} ${root.generationNumber}`) {
     return 'the cross-reference table names a different /Root';
   }
+  // Every stream either reader parses, one way (`streamProblem`).
+  const holders = new Set(
+    [...table.entries.values()].filter((e) => e.type === 2).map((e) => e.offset),
+  );
+  const lengths: number[] = [];
+  const checked = new Set<number>();
+  const streamAt = (num: number, body: number): string | null => {
+    if (checked.has(body)) return null;
+    checked.add(body);
+    const why = streamProblem(bytes, body, ctx, holders.has(num), lengths);
+    return why && `stream ${num}: ${why}`;
+  };
+  for (const [num, list] of definitions(bytes)) {
+    for (const offset of list) {
+      const head = pdfjsHeader(bytes, offset);
+      if (!head) continue;
+      const why = streamAt(num, head.body);
+      if (why) return why;
+    }
+  }
   const tree = pageTreeProblem(ctx, root);
   if (tree) return tree;
   const order = orderProblem(ctx, root);
   if (order) return order;
   const packs = new Map<number, Pack>();
   const seen = new Set<number>();
-  const queue: number[] = [root.objectNumber];
+  const queue: number[] = [root.objectNumber, ...lengths];
   const info = ctx.trailerInfo.Info;
   if (info instanceof PDFRef) queue.push(info.objectNumber);
   const visit = (o: PDFObject | undefined) => {
@@ -1243,13 +1304,13 @@ export function readersDisagree(bytes: Uint8Array, ctx: PDFContext): string | nu
     }
     // pdf-lib keeps an object it can't parse as raw bytes; pdf.js may read something there.
     if (kept[1] instanceof PDFInvalidObject) return `object ${num} can't be read`;
-    if (kept[1] instanceof PDFRawStream) {
-      const why = lengthProblem(ctx, kept[1]);
-      if (why) return `stream ${num}: ${why}`;
-    }
     const theirs = tableObject(bytes, table, num, ctx, packs);
     if (!theirs) return `object ${num} is not where the cross-reference table says`;
     if ('problem' in theirs) return `object ${num}: ${theirs.problem}`;
+    if (theirs.src[0] === bytes) {
+      const why = streamAt(num, theirs.src[1]);
+      if (why) return why;
+    }
     if (theirs.gen !== kept[0].generationNumber) {
       return `object ${num} has another generation in the cross-reference table`;
     }
@@ -1272,11 +1333,13 @@ function fontName(ctx: PDFContext, o: PDFObject | undefined): string | undefined
   if (v instanceof PDFName) return v.decodeText();
   // pdf.js keeps a string's bytes one per character (no PDFDocEncoding or UTF-16), and makes a
   // name of them (review 14 D: `(Foo\240)` is "Foo" once U+00A0 is stripped as whitespace).
-  if (v instanceof PDFString || v instanceof PDFHexString) {
+  if (v instanceof PDFString) {
     let out = '';
     for (const b of v.asBytes()) out += String.fromCharCode(b);
     return out;
   }
+  // A hex string as pdf.js's lexer reads it (review 15 G: `<46 6F 6F>` is Foo).
+  if (v instanceof PDFHexString) return pdfjsHexString(v.asString());
   return undefined;
 }
 

@@ -154,9 +154,27 @@ export function decodeMismatch(ctx: PDFContext, dict: PDFDict): string | null {
     return 'uses /F or /DP, which pdf.js reads and pdf-lib does not';
   }
   const raw = ctx.lookup(dict.get(PDFName.of('DecodeParms')));
+  const filter = ctx.lookup(dict.get(PDFName.of('Filter')));
+  // One filter with an array of parameters: pdf-lib passes the array on, which LZW reads as no
+  // parameters; pdf.js passes it to the filter, which fails on it (review 15). Several filters
+  // with one dictionary: pdf-lib looks it up by index, pdf.js uses none.
+  if (filter instanceof PDFName && raw instanceof PDFArray) {
+    return 'has an array of /DecodeParms for one filter, which pdf.js and pdf-lib read differently';
+  }
+  if (filter instanceof PDFArray && raw !== undefined && !(raw instanceof PDFArray)) {
+    return 'has one /DecodeParms for several filters, which pdf.js and pdf-lib read differently';
+  }
   const all = raw instanceof PDFArray ? raw.asArray().map((p) => ctx.lookup(p)) : [raw];
   for (const p of all) {
     if (!(p instanceof PDFDict)) continue;
+    // LZW's /EarlyChange: pdf-lib takes a number, else 1; pdf.js takes whatever is there.
+    const early = ctx.lookup(p.get(PDFName.of('EarlyChange')));
+    if (
+      early !== undefined &&
+      !(early instanceof PDFNumber && (early.asNumber() === 0 || early.asNumber() === 1))
+    ) {
+      return 'has an /EarlyChange other than 0 or 1';
+    }
     const predictor = ctx.lookup(p.get(PDFName.of('Predictor')));
     if (
       predictor !== undefined &&

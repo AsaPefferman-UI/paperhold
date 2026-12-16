@@ -1,9 +1,11 @@
 // Where a stream's data starts (PR #61 review 14 F). pdf-lib starts it after `stream` and SP CR
 // LF, CR LF, CR or LF, if there; pdf.js after the next line end, wherever it is. The first gate
 // refuses a stream unless the two start at the same byte.
+import { PDFContext, type PDFDict } from 'pdf-lib';
 import { describe, expect, it } from 'vitest';
+import { decodeMismatch } from '../src/content/page.ts';
 import { loadPdf } from '../src/pdf.ts';
-import { pdfLibStreamData, pdfjsStreamData } from '../src/content/pdfjs-syntax.ts';
+import { pdfLibStreamData, pdfjsHexString, pdfjsStreamData } from '../src/content/pdfjs-syntax.ts';
 
 const latin = (s: string) => Uint8Array.from(s, (c) => c.charCodeAt(0));
 
@@ -11,7 +13,11 @@ const latin = (s: string) => Uint8Array.from(s, (c) => c.charCodeAt(0));
  * A one-page file whose content stream follows `stream` with `after`, then its data. Its
  * /Length is pdf-lib's length (bytes from where pdf-lib starts), so `lengthProblem` passes.
  */
-function file(after: string, data = 'BT /F1 24 Tf 72 700 Td (Hello) Tj ET'): Uint8Array {
+function file(
+  after: string,
+  data = 'BT /F1 24 Tf 72 700 Td (Hello) Tj ET',
+  extra: [number, string][] = [],
+): Uint8Array {
   const lead = /^( \r\n|\r\n|\r|\n)/.exec(after)?.[0] ?? '';
   const length = after.length - lead.length + data.length;
   let out = '%PDF-1.7\n%\xe2\xe3\xcf\xd3\n';
@@ -25,6 +31,7 @@ function file(after: string, data = 'BT /F1 24 Tf 72 700 Td (Hello) Tj ET'): Uin
     ],
     [4, '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>'],
     [5, `<< /Length ${length} >>\nstream${after}${data}\nendstream`],
+    ...extra,
   ] as [number, string][]) {
     at[n] = out.length;
     out += `${n} 0 obj\n${body}\nendobj\n`;
@@ -77,12 +84,80 @@ describe('stream data start: pdf-lib and pdf.js', () => {
     ['a tab and CR LF', '\t\r\n'],
   ] as const) {
     it(`a stream after ${what} is refused`, async () => {
-      expect(await gate(file(after))).toMatch(/object 5: its data starts at another byte/);
+      expect(await gate(file(after))).toMatch(/stream 5: its data starts at another byte/);
     });
   }
   it('a stream whose data follows `stream` directly is refused', async () => {
     expect(await gate(file('', '(x) Tj\nBT /F1 24 Tf 72 700 Td (Hello) Tj ET'))).toMatch(
-      /object 5: its data starts at another byte/,
+      /stream 5: its data starts at another byte/,
     );
+  });
+});
+
+// Review 15 H: every stream either reader parses goes through one check (`streamProblem`), not
+// only the streams the document reaches.
+describe('every stream in the file, reached or not', () => {
+  const PLAIN = 'BT /F1 24 Tf 72 700 Td (Hello) Tj ET';
+  it('an unreached stream whose data the two start elsewhere is refused', async () => {
+    const data = '(x\nBT ET';
+    expect(
+      await gate(
+        file('\n', PLAIN, [[6, `<< /Length ${data.length} >>\nstream${data}\nendstream`]]),
+      ),
+    ).toMatch(/stream 6: its data starts at another byte/);
+  });
+  it('an unreached stream with a wrong /Length is refused', async () => {
+    expect(
+      await gate(file('\n', PLAIN, [[6, '<< /Length 3 >>\nstream\nBT ET q Q\nendstream']])),
+    ).toMatch(/stream 6: \/Length says 3 bytes/);
+  });
+  it('an unreached stream whose indirect /Length differs from what pdf-lib reads is refused', async () => {
+    expect(
+      await gate(
+        file('\n', PLAIN, [
+          [6, '<< /Length 7 0 R >>\nstream\nBT ET\nendstream'],
+          [7, '9'],
+        ]),
+      ),
+    ).toMatch(/stream 6: \/Length says 9 bytes but 5 were read/);
+  });
+  it('an unreached, well-formed stream passes', async () => {
+    expect(await gate(file('\n', PLAIN, [[6, '<< /Length 5 >>\nstream\nBT ET\nendstream']]))).toBe(
+      null,
+    );
+  });
+});
+
+describe('decode settings pdf.js and pdf-lib read differently (decodeMismatch)', () => {
+  const ctx = PDFContext.create();
+  const why = (o: Record<string, unknown>) =>
+    decodeMismatch(ctx, ctx.obj(o as never) as unknown as PDFDict);
+  it('one filter with an array of parameters', () => {
+    expect(why({ Filter: 'LZWDecode', DecodeParms: [{ EarlyChange: 0 }] })).toMatch(/array/);
+    expect(why({ Filter: 'FlateDecode', DecodeParms: [] })).toMatch(/array/);
+  });
+  it('several filters with one dictionary', () => {
+    expect(why({ Filter: ['FlateDecode'], DecodeParms: { Columns: 4 } })).toMatch(/several/);
+  });
+  it('an /EarlyChange other than 0 or 1', () => {
+    expect(why({ Filter: 'LZWDecode', DecodeParms: { EarlyChange: 2 } })).toMatch(/EarlyChange/);
+    expect(why({ Filter: 'LZWDecode', DecodeParms: { EarlyChange: true } })).toMatch(/EarlyChange/);
+  });
+  it('matching shapes pass', () => {
+    expect(why({ Filter: 'LZWDecode', DecodeParms: { EarlyChange: 0 } })).toBe(null);
+    expect(why({ Filter: ['ASCIIHexDecode', 'FlateDecode'], DecodeParms: [null, null] })).toBe(
+      null,
+    );
+    expect(why({ Filter: 'FlateDecode' })).toBe(null);
+  });
+});
+
+// Review 15 G: hex strings as pdf.js's lexer reads them.
+describe('pdfjsHexString', () => {
+  it('skips white space, ignores other non-hex characters, pads an odd last digit', () => {
+    expect(pdfjsHexString('46 6F 6F')).toBe('Foo');
+    expect(pdfjsHexString('46\n6f\t6F')).toBe('Foo');
+    expect(pdfjsHexString('46z6F6F')).toBe('Foo');
+    expect(pdfjsHexString('466F7')).toBe('Fop');
   });
 });

@@ -494,6 +494,20 @@ The fourteenth review found two more:
 The test helper's proof model now renders pages with removals as the editor's proof does, so a
 core test can't pass where the app would refuse.
 
+The fifteenth review found the stream checks ran only on objects reached by reference. An object
+stream is reached through the table, and its container was read as pdf-lib reads it: with the
+same `stream(` trick on a Flate object stream, a page's /Contents was one object to core and
+another to pdf.js. Now every stream either reader parses goes through one check,
+`streamProblem` (`content/versions.ts`): every object header in the file, object streams and
+cross-reference streams included, reached or not. The two readers must start its data at the
+same byte, take the same length (an indirect /Length's object is compared too), find
+`endstream` right after it, and, for an object stream, decode it alike (`decodeMismatch` now
+also refuses one filter with an array of /DecodeParms, several filters with one dictionary, and
+an /EarlyChange other than 0 or 1). It also found hex-string font names read unlike pdf.js:
+pdf.js's lexer skips white space and other non-hex characters in `<...>` and pads an odd last
+digit, so `<46 6F 6F>` is Foo; `fontName` now reads them with the mirror of that lexer
+(`pdfjsHexString`).
+
 **The cost is plain: picturing is refused on many ordinary files.** In the reviewer's sweep of
 106 real files, 18 are refused: Chromium and Google Docs 7, TeX 4, Paperhold's merged outputs
 6, Word 2016 1, Microsoft Print to PDF 1. These producers share one font descriptor across

@@ -321,6 +321,22 @@ describe('review 13: string names, and widgets’ /DR fonts', () => {
     expect(await check(bytes, [0])).toMatch(/shares the name Foo/);
   });
 
+  it('a hex string name is read as pdf.js lexes it (review 15 G)', async () => {
+    // White space inside <...> is skipped: <46 6F 6F> is Foo, not pdf-lib's pairing.
+    const bytes = pages(
+      [{ res: '/Font << /F 20 0 R >>' }, { res: '/Font << /F 21 0 R >>' }],
+      [
+        [20, '<< /Type /Font /Subtype /TrueType /BaseFont <46 6F 6F> /FontDescriptor 30 0 R >>'],
+        [21, font('Foo', 32)],
+        [30, desc('Bar', 31)],
+        [31, TT],
+        [32, desc('Foo', 33)],
+        [33, TT],
+      ],
+    );
+    expect(await check(bytes, [0])).toMatch(/shares the name Foo/);
+  });
+
   /** Page 1 has a widget; the font map is the form's /DR or its parent field's. */
   const withWidget = (where: 'form' | 'parent' | 'none', annot = 'Widget') =>
     pages(

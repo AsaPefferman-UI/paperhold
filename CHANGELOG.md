@@ -28,7 +28,9 @@ All notable changes to this project are documented here. The format is based on
     then end the stream in different places);
   - a stream's data doesn't start on the line after the word `stream` (a space before the line
     end, or no line end): the preview starts the data on the next line, Edit PDF's PDF library
-    right after the word, so the two could read different content;
+    right after the word, so the two could read different content. Every stream in the file is
+    checked this way, and for its length, including the compressed groups of objects and the
+    cross-reference streams;
   - a compressed group of objects (an object stream) or the cross-reference table is stored
     with decoding settings Edit PDF's PDF library doesn't apply but the preview does (a
     predictor, or the short keys `/F` and `/DP`), so the two could read different objects;

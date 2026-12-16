@@ -1,5 +1,5 @@
 import { getDocument } from 'pdfjs-dist/legacy/build/pdf.mjs';
-import { PDFDocument } from 'pdf-lib';
+import { PDFDict, PDFDocument, PDFName, StandardFonts } from 'pdf-lib';
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import type { Page } from '@playwright/test';
@@ -1714,6 +1714,64 @@ test('edit: a redaction over a drawing needs the page turned into a picture', as
   const out = await download(page, /Download r-edited\.pdf/);
   expect((await pageText(out, 1)).trim()).toBe('');
   expect((await PDFDocument.load(out)).getPageCount()).toBe(1);
+});
+
+/**
+ * LibreOffice's shape (Impress, and Writer pages with transparent objects): one resources
+ * dictionary on the page tree node, the page and its transparency-group form.
+ */
+async function libreOfficeShape(): Promise<Buffer> {
+  const doc = await PDFDocument.create();
+  const ctx = doc.context;
+  const font = (await doc.embedFont(StandardFonts.Helvetica)).ref;
+  const xobjects = ctx.register(ctx.obj({}));
+  const resources = ctx.register(
+    ctx.obj({
+      Font: ctx.register(ctx.obj({ F1: font })),
+      XObject: xobjects,
+      ExtGState: { GS1: ctx.register(ctx.obj({ CA: 0.6, ca: 0.6 })) },
+    }),
+  );
+  const form = ctx.register(
+    ctx.stream(new TextEncoder().encode('0 0 1 rg 72 640 200 40 re f'), {
+      Type: 'XObject',
+      Subtype: 'Form',
+      BBox: [0, 0, 612, 792],
+      Resources: resources,
+      Group: { S: 'Transparency', CS: 'DeviceRGB', K: true },
+    }),
+  );
+  (ctx.lookup(xobjects) as PDFDict).set(PDFName.of('Tr1'), form);
+  const page = doc.addPage([612, 792]);
+  page.node.set(
+    PDFName.of('Contents'),
+    ctx.register(ctx.stream(new TextEncoder().encode(`/GS1 gs /Tr1 Do ${SECRET_LINE}`))),
+  );
+  page.node.set(PDFName.of('Resources'), resources);
+  (ctx.lookup(page.node.get(PDFName.of('Parent'))) as PDFDict).set(
+    PDFName.of('Resources'),
+    resources,
+  );
+  return Buffer.from(await doc.save());
+}
+
+test('edit: a LibreOffice page with a transparency group can be turned into a picture', async ({
+  page,
+}) => {
+  const bytes = await libreOfficeShape();
+  await page.goto('/edit');
+  await page
+    .getByLabel(PICK)
+    .setInputFiles({ name: 'lo.pdf', mimeType: 'application/pdf', buffer: bytes });
+  await expect(page.getByRole('img', { name: 'Page 1 of 1' })).toBeVisible();
+  await drawRedaction(page, { x: 0.1, y: 0.085 }, { x: 0.5, y: 0.2 });
+  await page.getByRole('checkbox', { name: 'Turn page 1 into a picture when saving' }).check();
+  await page.getByRole('button', { name: 'Save edited PDF' }).click();
+  // 1.6.0 refused this ("something only the old page drew is still in the file").
+  await expect(page.getByText(DONE)).toBeVisible({ timeout: 30_000 });
+  const out = await download(page, /Download lo-edited\.pdf/);
+  expect((await pageText(out, 1)).trim()).toBe('');
+  expect(out.toString('latin1')).not.toContain('SECRET 4711');
 });
 
 test('no axe violations on edit with a redaction box selected', async ({ page }) => {

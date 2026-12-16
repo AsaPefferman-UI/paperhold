@@ -8,6 +8,12 @@ All notable changes to this project are documented here. The format is based on
 
 ### Fixed
 
+- Edit PDF: **Redact area** could not turn a page into a picture in many LibreOffice files
+  (Impress slides, and Writer pages with transparent objects). Saving stopped with "something
+  only the old page drew is still in the file", although nothing was left: LibreOffice shares
+  one list of the page's parts with the whole document, and the check counted that list, which
+  had been emptied, as old content. The check now looks past the emptied list, and anything
+  else of the old page that stays in the file still stops the save.
 - Edit PDF is faster on long and large files. In Safari (WebKit), saving a 500-page file with
   text removed took about 30 s and now takes about 3 s, and Find across the document is faster
   for the same reason. On a 200 MB file, showing a page's existing text takes about half as long, and

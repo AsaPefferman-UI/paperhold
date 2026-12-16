@@ -532,7 +532,26 @@ function pruneResources(doc: PDFDocument, page: PDFPage): string[] {
       d.delete(k);
     }
   }
-  return [...old].filter((k) => !used.has(k));
+  // The holders themselves are not leftovers: the resources dictionary (the page's own, or the
+  // one it inherits from a page tree node) and its sub-dictionaries were emptied above of every
+  // name no other page surely uses, and a page tree node or a form (LibreOffice gives its
+  // transparency groups the page's /Resources) may still point at them. Only dictionaries the
+  // loop above pruned count: any other object the page's resources reach (a stream or array
+  // under some other key) is still a leftover.
+  const holders = new Set<string>();
+  for (let node: PDFDict | undefined = page.node; node;) {
+    const raw = node.get(PDFName.of('Resources'));
+    if (raw !== undefined) {
+      if (raw instanceof PDFRef) holders.add(String(raw));
+      break;
+    }
+    const parent: PDFObject | undefined = ctx.lookup(node.get(PDFName.of('Parent')));
+    node = parent instanceof PDFDict ? parent : undefined;
+  }
+  for (const [, v] of res.entries()) {
+    if (v instanceof PDFRef && ctx.lookup(v) instanceof PDFDict) holders.add(String(v));
+  }
+  return [...old].filter((k) => !used.has(k) && !holders.has(k));
 }
 
 /** A structure element or tree root (its /Type is optional, so its shape counts too). */

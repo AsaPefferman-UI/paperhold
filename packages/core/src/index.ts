@@ -33,6 +33,8 @@ export {
   proofDifference,
   readDrawing,
   drawingDifference,
+  inOrder,
+  type DrawingTurn,
   type PdfjsDrawingPage,
   readPage,
   type PageReading,

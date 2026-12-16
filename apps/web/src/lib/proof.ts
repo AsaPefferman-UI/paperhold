@@ -16,6 +16,7 @@ import {
   PdfToolsError,
   READ_TWO_WAYS,
   drawingDifference,
+  inOrder,
   pixelDifference,
   readDrawing,
   proofDifference,
@@ -92,25 +93,38 @@ export async function proveRemoval(
       }
     }
     let done = 0;
+    // Every page's drawing is asked for in page order in both files, edited pages too, so
+    // pdf.js's document-wide caches fill as in a viewer opened at page 1 (review 9).
+    const turns = [inOrder(), inOrder()];
     const read = async (i: number) => {
-      stop();
-      const [pa, pb] = await Promise.all([a.doc.getPage(i + 1), b.doc.getPage(i + 1)]);
+      // Taken now, in page order: `readAhead` starts reads in order.
+      const turn = [turns[0]!(), turns[1]!()];
       try {
-        const [before, after] = await Promise.all([readPage(pa), readPage(pb)]);
-        // Edited pages are rendered below instead.
-        if (edited.has(i)) return { before, after, drawn: null };
-        const drawn = await Promise.all([
-          readDrawing(pa, oc[0]!, fonts[0]),
-          readDrawing(pb, oc[1]!, fonts[1]),
-        ]);
-        return { before, after, drawn };
-      } catch (err) {
-        if (err instanceof PdfToolsError) throw err;
-        // pdf.js couldn't give a page's drawing: nothing proves the saved page is the same.
-        return refuse(`page ${i + 1}: ${err instanceof Error ? err.message : String(err)}`);
+        stop();
+        const [pa, pb] = await Promise.all([a.doc.getPage(i + 1), b.doc.getPage(i + 1)]);
+        try {
+          const [drawn, before, after] = await Promise.all([
+            Promise.all([
+              readDrawing(pa, oc[0]!, fonts[0], turn[0]),
+              readDrawing(pb, oc[1]!, fonts[1], turn[1]),
+            ]),
+            readPage(pa),
+            readPage(pb),
+          ]);
+          // Edited pages are rendered below instead.
+          return { before, after, drawn: edited.has(i) ? null : drawn };
+        } catch (err) {
+          if (err instanceof PdfToolsError) throw err;
+          // pdf.js couldn't give a page's drawing: nothing proves the saved page is the same.
+          return refuse(`page ${i + 1}: ${err instanceof Error ? err.message : String(err)}`);
+        } finally {
+          pa.cleanup();
+          pb.cleanup();
+        }
       } finally {
-        pa.cleanup();
-        pb.cleanup();
+        // A page that failed before its drawing was asked for must not hold up the next.
+        turn[0]!.done();
+        turn[1]!.done();
       }
     };
     for await (const [i, { before, after, drawn }] of readAhead(pages, read, READ_AHEAD)) {

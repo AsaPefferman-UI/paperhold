@@ -39,7 +39,12 @@ All notable changes to this project are documented here. The format is based on
     object listed twice, or an object the preview reads only up to the next one, or past the
     stream's end;
   - a cross-reference table, trailer or object header the preview reads differently (such as
-    `/Prev` inside a text string).
+    `/Prev` inside a text string), or sections read in another order, or an object stream with
+    a generation other than 0;
+  - a structure that makes the preview draw a page differently depending on which pages it
+    drew before: a graphics state that is also used as a resource list, a page content stream
+    with its own resources, two fonts the preview could mistake for one, or a Type 3 font or
+    colour space that borrows resources from whichever page loaded it first.
 
   Edit PDF also checks that the preview's page list is its own: the same number of pages, each
   the same page. Before it offers the download, the editor reads the original and a copy of the
@@ -48,8 +53,9 @@ All notable changes to this project are documented here. The format is based on
   Every page you didn't edit must also draw exactly the same things: the preview's list of
   drawing operations, with fonts and pictures compared by their content, each layer (optional
   content) shown or hidden as before, the same visible area of the page, and the same choice the
-  preview makes about drawing the page with transparency. These checks take time on large files: in Safari, a 1,000-page file takes about 18 s to save
-  with text removed, and a 200 MB file of scanned pages about 36 s, with progress shown. The editor then
+  preview makes about drawing the page with transparency, with every page read in order, as
+  the preview does when it opens at page 1. These checks take time on large files: in Safari, a 1,000-page file takes about 24 s to save
+  with text removed, and a 200 MB file of scanned pages about 35 s, with progress shown. The editor then
   checks the removed words are gone from all the text of every page of the saved file, apart
   from text you added. Saving the file again in another PDF app usually fixes a refused file, including
   one with a wrong page count, a page listed twice, a wrong stream length or an unusual object

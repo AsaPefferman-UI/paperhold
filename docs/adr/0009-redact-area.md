@@ -338,7 +338,7 @@ catalog, not in the list. Both halves are closed:
    | Fonts, images, masks, patterns, Type 3 glyphs, sent outside the list | `readDrawing`, by digest |
    | Optional content config: `/OCProperties /D` (`/BaseState`, `/ON`, `/OFF`), each group's `/Usage /View /ViewState`, membership dictionaries (`/P`, `/VE`), for page content and annotations with `/OC` | `readDrawing`: each `OC` marker reads `oc:shown` or `oc:hidden` from `getOptionalContentConfig({ intent: 'display' })`, the object the canvas asks |
    | Viewport: crop box, `/UserUnit`, `/Rotate` | `readDrawing`'s first entry; size and turn also in `proofDifference` |
-   | `transparency`, sent with StartRenderPage (`hasBlendModes`: the page's own ExtGStates and forms name a blend mode, used or not, skipping any pdf.js can't fetch). When set, pdf.js draws on a transparent canvas and composites it on white, so a blend mode drawn anywhere, a Type 3 glyph's own resources included, blends differently | `readDrawing`'s second entry: pdf.js's own flag, read by wrapping `PDFPageProxy._startRenderPage` (not public API; a page whose flag doesn't arrive is refused). Review 7 left it uncompared, reasoning that a blend mode that matters is in the list; review 8 showed an unused ExtGState flips the flag |
+   | `transparency`, sent with StartRenderPage (`hasBlendModes`: the ExtGStates and forms the page's resources reach, its content streams' own /Resources merged in, name a blend mode, used or not, skipping any pdf.js can't fetch, and skipping any an earlier page's check cached as having none: not a property of the page alone, review 9). When set, pdf.js draws on a transparent canvas and composites it on white, so a blend mode drawn anywhere, a Type 3 glyph's own resources included, blends differently | `readDrawing`'s second entry: pdf.js's own flag, read by wrapping `PDFPageProxy._startRenderPage` (not public API; a page whose flag doesn't arrive is refused). Review 7 left it uncompared, reasoning that a blend mode that matters is in the list; review 8 showed an unused ExtGState flips the flag |
    | The rest of StartRenderPage (`pageProxyId`, `cacheKey`) and the operator list chunks' `separateAnnots` | Internal ids; `separateAnnots` matters only with an `annotationCanvasMap` or the HTML form layer, which the preview doesn't use |
    | pdf.js's renderer worker (`RenderFrame`, `InitializeGraphics`, `ExecuteOperatorList`), where the browser has one | Executes the same inputs elsewhere: the list, the flag, the optional content config and the objects above |
    | Standard font and CMap data (`FetchBinaryData`), annotation storage | The app's own files, the same for both; the proof's documents are fresh, so their annotation storage is empty |
@@ -377,6 +377,42 @@ removals. Cost of the proof (`perf:edit`, 2 runs): 500 pages 1.6–1.8 s in Chro
 2.2 s and 32.5 s. WebKit has no `ImageDecoder`, so pdf.js decodes every JPEG in JavaScript,
 twice per page. The renderer's peak on the 200 MB file in Chromium is 2,126–2,157 MB. Pages
 are read 8 at a time, which bounds decoded images in memory. Progress is shown.
+
+The ninth review found that pdf.js 6.5's `hasBlendModes` keeps one cache for the whole
+document (`nonBlendModesSet`): a page whose check finds no blend mode caches every object it
+walked as having none, and later pages skip those objects whatever role they play there. An
+ExtGState R with `/BM /Normal` that also carries an `/ExtGState` naming `/Difference` is cached
+from page 1's list; page 2 draws a form whose /Resources is R, and its flag is on when read
+alone, off after page 1. The proof read page 2 fresh in both files, so an edit that stopped page
+1 reaching R (a picture page, or a removal when R sat in page 1's content stream's own
+/Resources, which pdf.js merges and core drops) flipped page 2 for any viewer showing page 1
+first: a 22,500 px black square. Gate holes the proof caught: a hybrid file's `/XRefStm` was
+read before `/Prev` (pdf.js appends it), an object stream with generation 1 (pdf.js fetches
+generation 0), and `/First` plus the first offset below 0.
+
+Fixed: the first gate (`orderProblem`) refuses the shapes that make a per-document cache in
+pdf.js 6.5 depend on page order, and the proof reads every page's operator list, edited pages
+included, in order 1 to N in both documents (`inOrder`), so the caches build as in a viewer
+opened at page 1, and compares flags and readings in that order. The caches, from pdf.js 6.5's
+worker:
+
+| Cache (per document) | Order-dependent when | Covered by |
+| --- | --- | --- |
+| `nonBlendModesSet` (`hasBlendModes`) | an object is walked in two roles: an ExtGState (only its /BM read) and a resources dictionary (its /ExtGState and /XObject read) | `orderProblem` refuses an object that is both; the proof's in-order flags |
+| Content stream /Resources (`#getMergedResources`) | always: pdf.js merges them into the page's, core and pdf-lib ignore them, core's rewrite drops them | `orderProblem` refuses any page content stream with /Resources (none in the corpus) |
+| `fontAliases` on a /FontDescriptor, keyed by `preEvaluateFont`'s hash (leaves out /BaseFont and /Subtype) | two different fonts share a descriptor, a FirstChar-LastChar and an /Encoding name or reference, so their hashes can match and the first loaded is drawn for both | `orderProblem` refuses them; fonts whose range or encoding differ hash differently and are allowed |
+| `fontCache` by reference | not order-dependent: one object, one font | — |
+| Type 3 glyphs without /Resources (`loadType3Data` uses the loading page's) | a glyph names a resource (`Do`, `gs`, `Tf`, `cs`, `sh`, `BDC`...) | `orderProblem` refuses it |
+| `globalColorSpaceCache` by reference | a colour space object resolves a name from the resources of the page that parsed it first (`/Indexed /CS0`) | `orderProblem` refuses a colour space object, or an image's, that names a non-device space |
+| `globalImageCache` by reference | an image's colour space depends on resources (as above); otherwise an image decodes the same anywhere | as above |
+
+Cost of reading every page in order (`perf:edit`, 2 runs of 3, proof / save): Chromium is
+unchanged (500 pages 1.4–1.5 / 3.0 s, 1,000 pages 2.7 / 5.4 s, 200 MB 2.0–2.1 / 5.0–5.1 s,
+renderer peak 2,087–2,107 MB). WebKit is slower on many small pages, where each page now
+waits for the page before it to get its flag from the worker: 500 pages 8.2 s / 12.2–12.4 s
+(was 5.7–5.9 / 9.6–10.1 s), 1,000 pages 16.0 s / 23.1–23.9 s (was 10.5–11.0 / 18.2–18.7 s);
+the 200 MB file is unchanged (30.6–31.3 / 34.3–35.0 s). Only asking for the operator list is
+ordered; the lists, text and digests still load 8 pages at a time.
 
 ## Alternatives rejected
 

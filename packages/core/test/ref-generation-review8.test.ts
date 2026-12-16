@@ -489,9 +489,29 @@ describe("review 8: the proof reads pdf.js's own transparency flag", () => {
     };
     const oc = { isVisible: () => true };
     await expect(readDrawing(page, oc)).rejects.toThrow('pdf.js gives no transparency flag');
-    const silent = { ...page, _startRenderPage: () => undefined };
+    const _transport = { getRenderingIntent: () => ({ cacheKey: '1_x_y' }) };
+    const silent = { ...page, _transport, _startRenderPage: () => undefined };
     await expect(readDrawing(silent, oc)).rejects.toThrow('pdf.js sent no transparency flag');
     // And the hook is put back.
     expect(Object.hasOwn(silent, '_startRenderPage')).toBe(true);
+    // Review 9: a flag sent for another intent (another cacheKey) doesn't count.
+    const other = {
+      ...page,
+      _transport,
+      _startRenderPage: () => undefined,
+      async getOperatorList() {
+        (this as { _startRenderPage(t: boolean, k: string): void })._startRenderPage(true, '2_x_y');
+        return { fnArray: [], argsArray: [] };
+      },
+    };
+    await expect(readDrawing(other, oc)).rejects.toThrow('pdf.js sent no transparency flag');
+    const right = {
+      ...other,
+      async getOperatorList() {
+        (this as { _startRenderPage(t: boolean, k: string): void })._startRenderPage(true, '1_x_y');
+        return { fnArray: [], argsArray: [] };
+      },
+    };
+    expect((await readDrawing(right, oc))[1]).toBe('transparency true');
   });
 });

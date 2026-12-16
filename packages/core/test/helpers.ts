@@ -151,7 +151,9 @@ export async function proofOf(
   }
   const unedited = a.map((_, i) => i).filter((i) => !removed.has(i) && !pictures.has(i));
   if (unedited.length > 0) {
-    const [x, y] = await Promise.all([drawings(original, unedited), drawings(saved, unedited)]);
+    // Every page, in order, in both files, as the editor's proof reads them (review 9).
+    const all = a.map((_, i) => i);
+    const [x, y] = await Promise.all([drawings(original, all), drawings(saved, all)]);
     const { drawingDifference } = await import('../src/proof.ts');
     for (const i of unedited) {
       const why = drawingDifference(x.get(i)!, y.get(i)!);

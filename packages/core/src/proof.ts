@@ -389,11 +389,14 @@ async function sha256(bytes: Uint8Array): Promise<string> {
  *   hidden in the other differs;
  * - the viewport: the crop box (`view`), /UserUnit and /Rotate, the first reading;
  * - `transparency`, which pdf.js sends with StartRenderPage before the list: whether the
- *   page's own ExtGStates and forms name a blend mode (`hasBlendModes`: used or not, skipping
- *   any it can't fetch). When set, pdf.js draws the page on a transparent canvas and composites
- *   it on white, so a blend mode drawn anywhere (a Type 3 glyph's own resources, say) blends
- *   with transparency instead of white (review 8). The second reading is pdf.js's own flag,
- *   read by wrapping `_startRenderPage` (`withTransparency`);
+ *   page's ExtGStates and forms name a blend mode (`hasBlendModes`: used or not, skipping any
+ *   it can't fetch). It is not a property of the page alone: pdf.js keeps one cache for the
+ *   whole document of objects a page's check walked without finding one, and later pages skip
+ *   them (review 9), so the flag depends on which pages were read first. When set, pdf.js
+ *   draws the page on a transparent canvas and composites it on white, so a blend mode drawn
+ *   anywhere (a Type 3 glyph's own resources, say) blends with transparency instead of white
+ *   (review 8). The second reading is pdf.js's own flag, read by wrapping `_startRenderPage`
+ *   (`withTransparency`); callers read pages 1 to N in order in both files (`inOrder`);
  * - the app's render options (scale, background, page colours), the same for both files.
  * So: a reader mismatch that changes what the page shows changes the reading, as long as it
  * reaches the render through one of these (review 6: a name, a keyword or a parameter pdf-lib
@@ -402,15 +405,17 @@ async function sha256(bytes: Uint8Array): Promise<string> {
  * (StartRenderPage's ids, `separateAnnots`, which matters only with an annotation canvas map
  * or the form layer, the renderer worker, which runs the same inputs, and the app's font data)
  * is listed in ADR 0009.
- * `fonts` caches font digests across the pages of one document.
+ * `fonts` caches font digests across the pages of one document; `turn` (`inOrder`) reads its
+ * pages in order.
  * Image data must arrive as bytes: open the document with `isOffscreenCanvasSupported: false`.
  */
 export async function readDrawing(
   page: PdfjsDrawingPage,
   optionalContent: PdfjsOptionalContent,
   fonts: Map<string, Promise<string>> = new Map(),
+  turn?: DrawingTurn,
 ): Promise<string[]> {
-  const list = await withTransparency(page);
+  const list = await withTransparency(page, turn);
   const local = new Map<string, Promise<string>>();
   const fetch = (id: string): Promise<string> => {
     const cache = id.startsWith('g_') ? fonts : local;
@@ -454,33 +459,97 @@ export async function readDrawing(
 }
 
 /**
+ * One page's turn in a document's reading order (`inOrder`): `wait` settles when the page
+ * before it has had its `transparency` flag computed, `done` lets the next page go.
+ */
+export interface DrawingTurn {
+  wait: Promise<void>;
+  done(): void;
+}
+
+/**
+ * Turns for reading a document's pages in order. pdf.js keeps caches for the whole document
+ * whose results depend on which pages came first (`hasBlendModes`'s `nonBlendModesSet`, font
+ * aliases: review 9), so the proof asks for pages 1 to N in that order in both files, as a
+ * viewer opened at page 1 does. Take each page's turn synchronously, in page order; the
+ * operator lists themselves still load in parallel once each flag is in.
+ */
+export function inOrder(): () => DrawingTurn {
+  let last: Promise<void> = Promise.resolve();
+  return () => {
+    const wait = last;
+    let done!: () => void;
+    last = new Promise<void>((resolve) => (done = resolve));
+    return { wait, done };
+  };
+}
+
+/** `PDFPageProxy`'s private parts `withTransparency` uses (pdf.js 6.5). */
+interface PdfjsPagePrivate {
+  _startRenderPage?: (transparency: boolean, cacheKey: unknown) => void;
+  _transport?: {
+    getRenderingIntent?: (
+      intent: string,
+      annotationMode: number,
+      printAnnotationStorage: null,
+      isEditing: boolean,
+      isOpList: boolean,
+    ) => { cacheKey: unknown };
+  };
+}
+
+/** pdf.js's `AnnotationMode.ENABLE`, `getOperatorList`'s default, as the preview renders. */
+const ANNOTATION_MODE_ENABLE = 1;
+
+/**
  * The page's operator list, and the `transparency` flag pdf.js sends with it. pdf.js 6.5 gives
- * the flag only to `PDFPageProxy._startRenderPage`, so that method is wrapped for the call.
- * Throws when pdf.js doesn't call it (another pdf.js version, or a list pdf.js had cached):
- * the page then can't be compared, and the proof refuses.
+ * the flag only to `PDFPageProxy._startRenderPage(transparency, cacheKey)`, so that method is
+ * wrapped for the call, and only a call with the operator list's own `cacheKey` counts (worked
+ * out as `getOperatorList` does: `_transport.getRenderingIntent(..., isOpList)`). Throws when
+ * pdf.js doesn't call it (another pdf.js version, or a list pdf.js had cached): the page then
+ * can't be compared, and the proof refuses. With a `turn`, the list is asked for only once the
+ * page before has its flag.
  */
 async function withTransparency(
   page: PdfjsDrawingPage,
+  turn?: DrawingTurn,
 ): Promise<{ fnArray: number[]; argsArray: unknown[]; transparency: boolean }> {
-  // `PDFPageProxy._startRenderPage(transparency, cacheKey)`: private in pdf.js's types.
-  const hooked = page as unknown as {
-    _startRenderPage?: (transparency: boolean, cacheKey: unknown) => void;
-  };
-  const start = hooked._startRenderPage;
-  if (typeof start !== 'function') throw new Error('pdf.js gives no transparency flag');
-  const own = Object.hasOwn(page, '_startRenderPage');
-  let transparency: unknown;
-  hooked._startRenderPage = function (this: unknown, flag: boolean, cacheKey: unknown) {
-    transparency = flag;
-    start.call(this, flag, cacheKey);
-  };
+  const hooked = page as unknown as PdfjsPagePrivate;
   try {
-    const list = await page.getOperatorList();
-    if (typeof transparency !== 'boolean') throw new Error('pdf.js sent no transparency flag');
-    return { ...list, transparency };
+    const start = hooked._startRenderPage;
+    const intent = hooked._transport?.getRenderingIntent;
+    if (typeof start !== 'function' || typeof intent !== 'function') {
+      throw new Error('pdf.js gives no transparency flag');
+    }
+    const expected = intent.call(
+      hooked._transport,
+      'display',
+      ANNOTATION_MODE_ENABLE,
+      null,
+      false,
+      true,
+    ).cacheKey;
+    await turn?.wait;
+    const own = Object.hasOwn(page, '_startRenderPage');
+    let transparency: unknown;
+    hooked._startRenderPage = function (this: unknown, flag: boolean, cacheKey: unknown) {
+      if (cacheKey === expected) {
+        transparency = flag;
+        turn?.done();
+      }
+      start.call(this, flag, cacheKey);
+    };
+    try {
+      const list = await page.getOperatorList();
+      if (typeof transparency !== 'boolean') throw new Error('pdf.js sent no transparency flag');
+      return { ...list, transparency };
+    } finally {
+      if (own) hooked._startRenderPage = start;
+      else delete hooked._startRenderPage;
+    }
   } finally {
-    if (own) hooked._startRenderPage = start;
-    else delete hooked._startRenderPage;
+    // Never hold up the next page, whatever happened to this one.
+    turn?.done();
   }
 }
 

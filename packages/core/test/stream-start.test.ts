@@ -3,7 +3,8 @@
 // refuses a stream unless the two start at the same byte.
 import { PDFContext, type PDFDict } from 'pdf-lib';
 import { describe, expect, it } from 'vitest';
-import { decodeMismatch } from '../src/content/page.ts';
+import { decodeChecked, decodeMismatch } from '../src/content/page.ts';
+import { definitions, fontFileKind } from '../src/content/versions.ts';
 import { loadPdf } from '../src/pdf.ts';
 import { pdfLibStreamData, pdfjsHexString, pdfjsStreamData } from '../src/content/pdfjs-syntax.ts';
 
@@ -159,5 +160,40 @@ describe('pdfjsHexString', () => {
     expect(pdfjsHexString('46\n6f\t6F')).toBe('Foo');
     expect(pdfjsHexString('46z6F6F')).toBe('Foo');
     expect(pdfjsHexString('466F7')).toBe('Fop');
+  });
+});
+
+// Review 16 I: headers found as pdf-lib and pdf.js read them.
+describe('definitions: object headers', () => {
+  const at = (text: string) => [...definitions(latin(text)).entries()];
+  it('needs no white space before `obj`', () => {
+    expect(at('x\n10 0obj\n<< >>\nendobj')).toEqual([[10, [2]]]);
+    expect(at('10 0\nobj')).toEqual([[10, [0]]]);
+    expect(at('10 0 obj')).toEqual([[10, [0]]]);
+  });
+  it('still skips `obj` inside words and after `endobj`', () => {
+    expect(at('endobj10 0 obj')).toEqual([]);
+    expect(at('10 0 objx')).toEqual([]);
+  });
+});
+
+// Review 16 J: every decode core does of file data checks how pdf.js would decode it first.
+describe('decodeChecked', () => {
+  const ctx = PDFContext.create();
+  const data = latin('BT ET');
+  it('decodes what both readers decode alike', () => {
+    expect(decodeChecked(ctx, ctx.stream(data) as never)).toEqual(data);
+  });
+  it('refuses a predictor, and LZW with an array of parameters', () => {
+    const predicted = ctx.stream(data, { Filter: 'FlateDecode', DecodeParms: { Predictor: 10 } });
+    expect(decodeChecked(ctx, predicted as never)).toBe(null);
+    const lzw = ctx.stream(data, { Filter: 'LZWDecode', DecodeParms: [{ EarlyChange: 0 }] });
+    expect(decodeChecked(ctx, lzw as never)).toBe(null);
+  });
+  it('a font file pdf.js reads as empty does not count as embedded (fontFileKind)', () => {
+    const ttf = Uint8Array.of(0, 1, 0, 0, 0, 0, 0, 0);
+    expect(fontFileKind(ctx, ctx.stream(ttf) as never)).toBe('TrueType');
+    const lzw = ctx.stream(ttf, { Filter: 'LZWDecode', DecodeParms: [{ EarlyChange: 0 }] });
+    expect(fontFileKind(ctx, lzw as never)).toBe(null);
   });
 });

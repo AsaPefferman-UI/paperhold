@@ -26,9 +26,8 @@ import {
   PDFRef,
   PDFStream,
   PDFString,
-  decodePDFRawStream,
 } from 'pdf-lib';
-import { decodeMismatch, inflateCapped, oneByteShort } from './page.ts';
+import { decodeChecked, decodeMismatch, inflateCapped, oneByteShort } from './page.ts';
 import { PDFJS_STANDARD_FONT_NAMES } from './pdfjs-standard-fonts.ts';
 import { Tokenizer, type Token } from './tokenizer.ts';
 import {
@@ -56,6 +55,8 @@ interface Entry {
 
 interface Table {
   entries: Map<number, Entry>;
+  /** Where each cross-reference stream section's object header starts. */
+  streams: number[];
   /** /Root of the newest section, as "N G". */
   root: string | null;
 }
@@ -69,7 +70,9 @@ const isWord = (c: number) =>
 
 /**
  * Byte offsets of every "N G obj" header, by object number, in file order: what the regular
- * expression /(?<![\w.+-])(\d{1,10})\s+(\d{1,5})\s+obj\b/g finds in the file read as latin1.
+ * expression /(?<![\w.+-])(\d{1,10})\s+(\d{1,5})\s*obj\b/g finds in the file read as latin1.
+ * No white space is needed before `obj`: pdf-lib and pdf.js both read `10 0obj` as a header
+ * (review 16 I). A header split by a comment is `strayHeader`'s.
  * Scanned as bytes from each "obj" backwards: decoding a 200 MB file to text and running the
  * expression over it took most of a second, on every inspect and every save.
  */
@@ -83,7 +86,7 @@ export function definitions(bytes: Uint8Array): Map<number, number[]> {
     // run is taken whole, as the expression must: a digit run is bounded by spaces or by a
     // character that is not part of a number.
     let i = p - 1;
-    if (i < 0 || !isSpace(bytes[i]!)) continue;
+    if (i < 0 || !(isSpace(bytes[i]!) || isDigit(bytes[i]!))) continue;
     while (i >= 0 && isSpace(bytes[i]!)) i--;
     let digits = 0;
     for (; i >= 0 && isDigit(bytes[i]!) && digits <= 5; i--) digits++;
@@ -169,7 +172,7 @@ function readTables(bytes: Uint8Array): Table | null {
   const found = [...tail.matchAll(/startxref\s+(\d+)/g)].at(-1);
   if (!found) return null;
   const entries = new Map<number, Entry>();
-  const table: Table = { entries, root: null };
+  const table: Table = { entries, streams: [], root: null };
   const set = (num: number, e: Entry) => {
     if (!entries.has(num)) entries.set(num, e);
   };
@@ -186,6 +189,7 @@ function readTables(bytes: Uint8Array): Table | null {
     // As pdf.js's readXRef: "xref" starts a table, "num gen obj" a stream.
     const header = pdfjsHeader(bytes, offset);
     if (header) {
+      table.streams.push(offset);
       if (!readStream(bytes, header.body, set, queue, setRoot)) return null;
     } else if (!readTable(bytes, offset, set, queue, setRoot)) {
       return null;
@@ -496,12 +500,8 @@ function readPack(bytes: Uint8Array, table: Table, holderNum: number, ctx: PDFCo
   const n = dict.get('N');
   if (typeof first !== 'number' || !Number.isInteger(first) || first < 0) return null;
   if (typeof n !== 'number' || !Number.isInteger(n) || n < 0) return null;
-  let data: Uint8Array;
-  try {
-    data = decodePDFRawStream(raw.obj).decode();
-  } catch {
-    return null;
-  }
+  const data = decodeChecked(ctx, raw.obj);
+  if (!data) return null;
   const header = pdfjsObjStmHeader(data, n);
   // pdf.js throws for every member of the stream.
   if (!header) return null;
@@ -889,13 +889,11 @@ function glyphUses(data: Uint8Array): GlyphUse[] | null {
  * empty or can't be decoded: pdf.js then draws the font with a system font. A file that starts
  * right may still fail to parse further in; that is not modelled.
  */
-export function fontFileKind(file: PDFRawStream): string | null {
-  let b: Uint8Array;
-  try {
-    b = decodePDFRawStream(file).decode();
-  } catch {
-    return null;
-  }
+export function fontFileKind(ctx: PDFContext, file: PDFRawStream): string | null {
+  // Decoded as pdf.js would, or not at all (review 16 J): an LZW file with an array of
+  // parameters is empty to pdf.js, so it counts as not embedded.
+  const b = decodeChecked(ctx, file);
+  if (!b) return null;
   if (b.length < 4) return null;
   const tag = String.fromCharCode(b[0]!, b[1]!, b[2]!, b[3]!);
   if (tag === '\x00\x01\x00\x00' || tag === 'true') return 'TrueType';
@@ -998,11 +996,7 @@ export function orderProblem(ctx: PDFContext, root: PDFRef): string | null {
   const decoded = (o: PDFObject | undefined): Uint8Array | null => {
     const p = look(o);
     if (!(p instanceof PDFRawStream)) return null;
-    try {
-      return decodePDFRawStream(p).decode();
-    } catch {
-      return null;
-    }
+    return decodeChecked(ctx, p);
   };
   /** Whether anything `o` reaches is a font, or a font map (a step limit counts as yes). */
   const reachesFont = (o: PDFObject | undefined): boolean => {
@@ -1111,7 +1105,7 @@ export function orderProblem(ctx: PDFContext, root: PDFRef): string | null {
       .find((f) => f !== undefined);
     // A file pdf.js can't read falls back to a system font too (review 12): only a file that
     // starts as a font program pdf.js recognises counts as embedded.
-    if (file instanceof PDFRawStream && fontFileKind(file) !== null) return null;
+    if (file instanceof PDFRawStream && fontFileKind(ctx, file) !== null) return null;
     const names = new Set<string>();
     for (const n of [
       fontName(ctx, descriptor?.get(PDFName.of('FontName'))),
@@ -1268,13 +1262,24 @@ export function readersDisagree(bytes: Uint8Array, ctx: PDFContext): string | nu
     const why = streamProblem(bytes, body, ctx, holders.has(num), lengths);
     return why && `stream ${num}: ${why}`;
   };
-  for (const [num, list] of definitions(bytes)) {
-    for (const offset of list) {
-      const head = pdfjsHeader(bytes, offset);
-      if (!head) continue;
-      const why = streamAt(num, head.body);
-      if (why) return why;
+  // Found two ways, so neither scan alone decides what is checked (review 16 I): every header
+  // in the file, as pdf-lib's sequential parse may meet it; and every object the tables name
+  // (in-use entries, object streams' holders, the cross-reference streams themselves), as
+  // pdf.js reaches them.
+  const offsets: number[] = [...definitions(bytes).values()].flat();
+  for (const e of table.entries.values()) {
+    if (e.type === 1) offsets.push(e.offset);
+    else if (e.type === 2) {
+      const h = table.entries.get(e.offset);
+      if (h?.type === 1) offsets.push(h.offset);
     }
+  }
+  offsets.push(...table.streams);
+  for (const offset of offsets) {
+    const head = pdfjsHeader(bytes, offset);
+    if (!head) continue;
+    const why = streamAt(head.num, head.body);
+    if (why) return why;
   }
   const tree = pageTreeProblem(ctx, root);
   if (tree) return tree;
@@ -1535,13 +1540,7 @@ export function pictureProblem(ctx: PDFContext, root: PDFRef, pictured: PDFDict[
     for (const [, proc] of dictOf(dict.get(PDFName.of('CharProcs')))?.entries() ?? []) {
       const p = look(proc);
       let data: Uint8Array | null = null;
-      if (p instanceof PDFRawStream) {
-        try {
-          data = decodePDFRawStream(p).decode();
-        } catch {
-          data = null;
-        }
-      }
+      if (p instanceof PDFRawStream) data = decodeChecked(ctx, p);
       const uses = data ? glyphUses(data) : null;
       if (!uses) return 'a Type 3 font has a glyph that can’t be read';
       for (const u of uses) {

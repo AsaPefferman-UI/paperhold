@@ -271,7 +271,7 @@ describe('rule 3: Type 3 glyphs', () => {
 describe('font files pdf.js reads (B2)', () => {
   const kind = async (data: string) => {
     const d = await PDFDocument.load(pages([{ res: '' }], [[20, ['<< >>', data]]]));
-    return fontFileKind(d.context.lookup(PDFRef.of(20)) as PDFRawStream);
+    return fontFileKind(d.context, d.context.lookup(PDFRef.of(20)) as PDFRawStream);
   };
   it('a file counts as embedded only when it starts as a font program', async () => {
     expect(await kind('\0\x01\0\0 …')).toBe('TrueType');

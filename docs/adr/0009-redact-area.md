@@ -508,6 +508,21 @@ pdf.js's lexer skips white space and other non-hex characters in `<...>` and pad
 digit, so `<46 6F 6F>` is Foo; `fontName` now reads them with the mirror of that lexer
 (`pdfjsHexString`).
 
+The sixteenth review found two ways past those checks:
+
+- **A header the scan missed.** `definitions` wanted white space before `obj`; pdf-lib and pdf.js
+  both read `10 0obj`, so an object stream with such a header escaped `streamProblem`. The
+  scan now takes `obj` right after the generation, and `streamProblem` also runs on every
+  object the cross-reference tables name (in-use entries, object streams' holders, the
+  cross-reference streams themselves), so what is checked no longer hinges on one scan.
+- **Decoding past a predictor.** Type 3 glyphs and font files were decoded with pdf-lib's
+  decoder, which applies no predictor: a /Predictor 10 glyph's row bytes split `Tf` for pdf-lib
+  while pdf.js read `/F 500 Tf`, hiding a font load from the Type 3 rules. Every decode core
+  does of file data now goes through `decodeStream` (page content, font maps, programs) or
+  `decodeChecked` (`content/page.ts`: `decodeMismatch` first, else nothing), so a stream pdf.js
+  may decode differently counts as unreadable: a glyph is refused, a font file counts as not
+  embedded.
+
 **The cost is plain: picturing is refused on many ordinary files.** In the reviewer's sweep of
 106 real files, 18 are refused: Chromium and Google Docs 7, TeX 4, Paperhold's merged outputs
 6, Word 2016 1, Microsoft Print to PDF 1. These producers share one font descriptor across

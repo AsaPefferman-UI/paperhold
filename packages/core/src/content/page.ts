@@ -17,6 +17,7 @@ import {
   PDFStream,
   StandardFontEmbedder,
   StandardFonts,
+  decodePDFRawStream,
 } from 'pdf-lib';
 import {
   type FontInfo,
@@ -184,6 +185,22 @@ export function decodeMismatch(ctx: PDFContext, dict: PDFDict): string | null {
     }
   }
   return null;
+}
+
+/**
+ * A stream decoded with pdf-lib's decoders (Flate, LZW, ASCII85, ASCIIHex, RunLength), or null
+ * when pdf-lib can't decode it or pdf.js might decode it differently (`decodeMismatch`: a
+ * predictor, /F or /DP, parameters of another shape). Every decode core does of file data that
+ * is not `decodeStream` goes through this (review 16 J: a /Predictor 10 glyph, its row breaks
+ * read as NUL by pdf-lib, hid a `Tf` from the Type 3 rules).
+ */
+export function decodeChecked(ctx: PDFContext, stream: PDFRawStream): Uint8Array | null {
+  if (decodeMismatch(ctx, stream.dict)) return null;
+  try {
+    return decodePDFRawStream(stream).decode();
+  } catch {
+    return null;
+  }
 }
 
 /** A stream's decoded bytes, or a reason it can't be read. */

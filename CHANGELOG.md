@@ -31,6 +31,8 @@ All notable changes to this project are documented here. The format is based on
     right after the word, so the two could read different content. Every stream in the file is
     checked this way, and for its length, including the compressed groups of objects and the
     cross-reference streams;
+  - a Type 3 font's glyph is stored with decoding settings the preview applies and Edit PDF's
+    PDF library doesn't (a predictor), so the two would read different drawing instructions;
   - a compressed group of objects (an object stream) or the cross-reference table is stored
     with decoding settings Edit PDF's PDF library doesn't apply but the preview does (a
     predictor, or the short keys `/F` and `/DP`), so the two could read different objects;

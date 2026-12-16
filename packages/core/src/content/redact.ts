@@ -629,6 +629,7 @@ export async function replaceWithPicture(
     kept: [],
     original: content.content ?? new Uint8Array(0),
     oldParts: content.streams.filter((s) => s.length > 0),
+    keptParts: [],
     oldStreams,
     oldRefs,
     oldAnnots,

@@ -1,4 +1,4 @@
-// Review of PR #67: which old content streams verifyRemovals forbids after text is removed.
+// Which old content streams verifyRemovals forbids after text is removed.
 // Only the old streams that held something removed (a cut overlaps them in the joined content)
 // count; a stream holding one of them inside it counts too.
 import {
@@ -124,7 +124,7 @@ async function watermark(bytes: Uint8Array) {
 
 const KEEP = 'BT /F1 14 Tf 72 500 Td (Keep this) Tj ET';
 
-describe('PR 67: leaks, FIXED', () => {
+describe('a stream a cut runs through: a copy of it is refused', () => {
   it('BLOCKER: a "q + comment" stream that sits inside a string of the joined content', async () => {
     // Joined, the page reads: BT ... ( \n q %SECRET 4711 \n ) Tj ET  -> the string is shown.
     // Alone, the middle stream reads as q and a comment, so it is exempt.
@@ -167,7 +167,7 @@ describe('PR 67: leaks, FIXED', () => {
   });
 });
 
-describe('PR 67: tokenizer edge cases (copy of the stream kept in an appearance)', () => {
+describe('a copy of an untouched first stream, kept in an appearance, saves', () => {
   // Each prefix is the page's first stream, with the secret in its own stream after it and
   // a Q at the end. The prefix's bytes are copied into an appearance.
   const page = (prefix: string) =>
@@ -188,9 +188,10 @@ describe('PR 67: tokenizer edge cases (copy of the stream kept in an appearance)
   ] as const) {
     it(`a copy of a stream holding nothing removed: ${label}`, async () => {
       // The prefix is not cut (the secret is in its own stream), so a copy of it holds nothing
-      // that goes: saved or refused, the secret is in no stream of the result.
-      const out = await redact(await page(prefix), /SECRET/).catch(() => null);
-      if (out) expect(await allStreamText(out)).not.toContain('SECRET 4711');
+      // that goes: it saves, and the secret is in no stream of the result.
+      const out = await redact(await page(prefix), /SECRET/);
+      expect((await pageTexts(out))[0]).not.toContain('SECRET');
+      expect(await allStreamText(out)).not.toContain('SECRET 4711');
     });
   }
 
@@ -202,7 +203,7 @@ describe('PR 67: tokenizer edge cases (copy of the stream kept in an appearance)
     ['q TAB Q', 'q\tQ'],
     ['empty-ish whitespace', ' \n '],
   ] as const) {
-    it(`exempt (draws nothing): ${label}`, async () => {
+    it(`saves, a copy of an untouched stream: ${label}`, async () => {
       const out = await redact(await page(prefix), /SECRET/);
       expect((await pageTexts(out))[0]).not.toContain('SECRET');
       expect(await allStreamText(out)).not.toContain('SECRET 4711');
@@ -210,7 +211,7 @@ describe('PR 67: tokenizer edge cases (copy of the stream kept in an appearance)
   }
 });
 
-describe('PR 67: joined content', () => {
+describe('the joined content, and copies of some of its streams', () => {
   it('a byte copy of the joined old content stays forbidden', async () => {
     const parts = ['q', 'BT /F1 14 Tf 72 700 Td (SECRET 4711) Tj ET', KEEP, 'Q'];
     await expect(redact(await build(parts, parts.join('\n')), /SECRET/)).rejects.toThrow(OLD);
@@ -222,7 +223,7 @@ describe('PR 67: joined content', () => {
   });
 });
 
-describe('PR 67: watermarked pages do not falsely refuse', () => {
+describe('watermarked pages do not falsely refuse', () => {
   const base = () => build(['BT /F1 14 Tf 72 700 Td (SECRET 4711) Tj ET', KEEP]);
   it('one page, painted and unpainted', async () => {
     const w = await watermark(await base());

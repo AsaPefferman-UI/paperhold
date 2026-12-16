@@ -66,6 +66,11 @@ export interface Removal {
    */
   oldParts: Uint8Array[];
   oldStreams: string[];
+  /**
+   * The SHA-256 of the old streams no cut touched: they stay on the page as they were, so their
+   * bytes stay visible on purpose, and a cut stream with the same bytes is no secret.
+   */
+  keptParts: string[];
   /** The page's old /Contents references: none may survive unless an unedited page uses it. */
   oldRefs: string[];
   /** Chains rewritten in place (Edit text, route 1): each must read back exactly as written. */
@@ -194,6 +199,7 @@ export async function removeRuns(
   // wraps a page it draws on in "q" and "Q" streams, and painting the box wraps it again with
   // streams of the same bytes. If the streams don't add up to the content, all of them count.
   const parts: Uint8Array[] = [];
+  const untouched: Uint8Array[] = [];
   const joined = text.streams.reduce((n, s) => n + s.length, 0) + text.streams.length - 1;
   let at = 0;
   for (const s of text.streams) {
@@ -202,10 +208,11 @@ export async function removeRuns(
     const end = start + s.length;
     if (joined !== text.content.length || cuts.some((c) => c.start < end && c.end > start)) {
       parts.push(s);
-    }
+    } else untouched.push(s);
   }
   const oldParts = parts.filter((s) => s.length > 0);
   const oldStreams = await Promise.all(oldParts.map((b) => sha256(b)));
+  const keptParts = await Promise.all(untouched.map((b) => sha256(b)));
   // Read before the page gets its new stream.
   const contents = page.node.get(PDFName.of('Contents'));
   const oldRefs = [...text.refs, ...(contents instanceof PDFRef ? [contents] : [])].map(String);
@@ -219,6 +226,7 @@ export async function removeRuns(
     original: text.content,
     oldParts,
     oldStreams,
+    keptParts,
     oldRefs,
     ...(rewrites.length > 0 ? { rewrites } : {}),
   };
@@ -402,15 +410,23 @@ export function oldContentKept(doc: PDFDocument, removals: Map<number, Removal>)
 
 /** Old streams shorter than this are looked for only whole, not inside other streams. */
 const MIN_NEEDLE = 8;
-/** How far other streams are decoded to look for an old stream inside them. */
-const NEEDLE_BUDGET = 8 * 1024 * 1024;
+/**
+ * How far other streams are decoded to look for an old stream inside them (or as far as the
+ * longest old content, if longer): content-sized streams are searched, and an image is not
+ * decoded past this.
+ */
+const NEEDLE_BUDGET = 1024 * 1024;
 
 /**
  * Check a saved result by reading it again: on each edited page the text that stayed is drawn
  * by the same bytes in the same place, in order (new text may follow); no stream in the file
  * decodes to an edited page's old content, or to an old stream of it that held something
- * removed, or holds such a stream (8 bytes or longer) inside it (unless an unedited page still
- * draws it); and every object in the file is reachable. Throws `internal` when any check fails.
+ * removed; no stream decoding to at most 1 MB (or the old content's length) holds such a
+ * stream of 8 bytes or longer inside it; and every object in the file is reachable. An old
+ * stream whose bytes are still drawn on purpose (an unedited page's stream, or an untouched one
+ * on an edited page) is not looked for. Shorter old streams are looked for only whole, so a
+ * secret split over several of them and copied inside a larger stream is not caught; neither
+ * is a copy inside a stream that decodes to more than that. Throws `internal` when any check fails.
  */
 export async function verifyRemovals(
   out: PDFDocument,
@@ -480,6 +496,9 @@ export async function verifyRemovals(
   const latin1 = new TextDecoder('latin1');
   /** Old streams to look for inside others: a copy may hold one with more around it. */
   const needles: string[] = [];
+  // Bytes still drawn on purpose: unedited pages' streams, and old streams no cut touched.
+  const visible = new Set(allowed);
+  for (const removal of removals.values()) for (const h of removal.keptParts) visible.add(h);
   for (const removal of removals.values()) {
     forbidden.add(await sha256(removal.original));
     for (const h of removal.oldStreams) forbidden.add(h);
@@ -489,12 +508,12 @@ export async function verifyRemovals(
     for (const part of removal.oldParts) {
       // Shorter ones (a ") Tj ET" ending a string begun in the stream before) are in many
       // streams that hold nothing of the page; they are still looked for whole.
-      if (part.length >= MIN_NEEDLE && !allowed.has(await sha256(part))) {
+      if (part.length >= MIN_NEEDLE && !visible.has(await sha256(part))) {
         needles.push(latin1.decode(part));
       }
     }
   }
-  for (const h of allowed) forbidden.delete(h);
+  for (const h of visible) forbidden.delete(h);
   const ctx = out.context;
   // Streams are decoded this far when looking inside them; past it, only a whole copy counts.
   const budget = Math.min(MAX_CONTENT_BYTES, Math.max(longest, NEEDLE_BUDGET));

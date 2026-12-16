@@ -761,14 +761,20 @@ above).
 
 **Limits, said in the docs.**
 
-- Annotations are matched where pdf.js shows them, which is their `/Rect` except in two cases
-  (`shownRect`, fifth review). A Text note with no appearance stream is a 22 pt icon hanging
-  from the `/Rect`'s top-left corner, whatever the `/Rect`'s size (Acrobat draws it the same
-  way), so it is matched by that icon. A Line, Polygon, PolyLine or Ink comment with no
-  appearance stream is drawn from its own points, where pdf.js moves its box when they miss the
-  `/Rect`, so it is matched by the `/Rect` joined with its points' box, padded by three border
-  widths. Some viewers draw a note icon with NoRotate turned on a rotated page, a little outside
-  it.
+- Annotations are matched where pdf.js shows them (`shownRect`, fifth and sixth reviews),
+  which is their `/Rect` unless they have no appearance stream:
+  - a Text note is a 22 pt icon hanging from the `/Rect`'s top-left corner, whatever the
+    `/Rect`'s size (Acrobat draws it the same way), so it is matched by that icon;
+  - a Highlight, Underline, Squiggly or StrikeOut is drawn at its `/QuadPoints`, which pdf.js
+    does not check against the `/Rect`, so it is matched by the quads' box (a Squiggly's wave
+    reaches a third of each quad's height below and above its bottom edge). Quads that can't be
+    read make the page unreadable;
+  - a Line, Polygon, PolyLine or Ink comment is drawn from its own points, clipped to its
+    `/Rect`, unless the points padded by two border widths miss the `/Rect`; then pdf.js draws
+    them in that padded box, and it is matched by that box. A Line's box grows by a border
+    width. The border width is pdf.js's (`/BS /W`, else `/Border`).
+
+  Some viewers draw a note icon with NoRotate turned on a rotated page, a little outside it.
 - A link LibreOffice writes with an underline draws that underline in the page content, as a
   path, not in the link. A box over the link meets a drawing, so it needs the picture way.
 - A removed annotation goes whole, also the part outside the box (as for text runs).
@@ -900,8 +906,22 @@ the page a second time without annotations, masking only the removed runs (`rend
 The core test helper's proof model now renders every page with removals or covered annotations
 the same way; it had rendered only pages with removed runs. The attacks are in
 `redact-annotations-review5.test.ts` and `redact-annotations-review5b.test.ts` (the reviewer's,
-with real MiKTeX hyperref and LibreOffice files when `R57_DIR` is set). A sixth review is
-required.
+with real MiKTeX hyperref and LibreOffice files when `R57_DIR` is set).
+
+**Sixth review.** Two blockers. Text markup with no appearance stream (Highlight, Underline,
+Squiggly, StrikeOut) is drawn at its `/QuadPoints`, so one drawn over the box with its `/Rect`
+elsewhere stayed with its text, and the converse was a false refusal; it is now matched by its
+quads (the limits above). And a removed link that was also an optional content group (in
+`/OCProperties`, off), named as a kept comment's `/OC`: the sweep cut the kept comment's `/OC`,
+so the comment showed, and the proof passed (`getAnnotations` lists no optional content, render
+1 masked the link's box and render 2 draws no annotations). Now an annotation whose `/Type` is
+not `/Annot`, or that something names from a place the sweep isn't meant to cut (anything but
+a page's `/Annots`, a structure `/K` or `/Obj`, a form's `/Fields` or `/CO`, an action's
+`/Annotation`, `/AN` or `/T`; `EXPECTED_REFS`), is locked; and render 1 masks a removed
+annotation's box less where a kept annotation draws (`subtractBox`). The nit: a no-appearance
+Ink, Line or polygon comment whose padded points meet its `/Rect` is clipped to it by pdf.js,
+and is now matched by its `/Rect` alone, not padded past it. The attacks are in
+`redact-annotations-review6.test.ts`. A seventh review is required.
 
 ## Alternatives rejected
 

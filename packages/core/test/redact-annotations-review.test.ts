@@ -321,6 +321,30 @@ describe('HOLDS: attacks that the change handles', () => {
       );
       doc.catalog.set(PDFName.of('Dests'), ctx.obj({ d: { A: link } } as never));
     });
+    // A destination's /A naming the annotation isn't a place the sweep is meant to cut, so the
+    // link is locked (review 6, B3: `EXPECTED_REFS`). Without it, the struct OBJR goes.
+    expect(await goneOrRefused(bytes, ['STRUCTSECRET'])).toBe('refused');
+  });
+
+  it('structure tree OBJR and /ParentTree pointing at the link', async () => {
+    const bytes = await file((doc, [page]) => {
+      const ctx = doc.context;
+      const link = annot(doc, page!, {
+        Subtype: 'Link',
+        Rect: UNDER,
+        StructParent: 0,
+        A: ctx.register(ctx.obj({ S: 'URI', URI: PDFString.of('STRUCTSECRET') })),
+      });
+      const elem = ctx.register(
+        ctx.obj({ Type: 'StructElem', S: 'Link', K: [{ Type: 'OBJR', Obj: link }] } as never),
+      );
+      doc.catalog.set(
+        PDFName.of('StructTreeRoot'),
+        ctx.register(
+          ctx.obj({ Type: 'StructTreeRoot', K: [elem], ParentTree: { Nums: [0, elem] } } as never),
+        ),
+      );
+    });
     expect(await goneOrRefused(bytes, ['STRUCTSECRET'])).toBe('removed');
   });
 

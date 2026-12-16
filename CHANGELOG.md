@@ -147,9 +147,9 @@ All notable changes to this project are documented here. The format is based on
   same stream) and skips what the file still holds elsewhere. Form fields, comments with pop-up notes
   or replies (most sticky notes and highlights made in Acrobat have one), attachments and other
   annotations under a box still need the page turned into a picture, and so does a link
-  LibreOffice underlines (the underline is a drawing on the page). A note or drawn comment is
-  taken where the preview shows it, which for a note without its own drawing is a fixed-size
-  icon at the corner of its area. A **Cover** box still only
+  LibreOffice underlines (the underline is a drawing on the page). A note, highlight or drawn comment is
+  taken where the preview shows it, which for one without its own drawing can be away from its
+  area: a fixed-size icon at a note's corner, a highlight's marked text, a pen stroke's line. A **Cover** box still only
   hides: links and fields under it keep working, and the warning now points to Redact area.
 
 ## [1.6.0] - 2026-12-14

@@ -178,14 +178,55 @@ function hasAppearance(ctx: PDFDocument['context'], annot: PDFDict): boolean {
 const NOTE_ICON = 22;
 
 /**
+ * The border width pdf.js draws a no-appearance comment with (`setBorderStyle`, `setWidth`,
+ * then `width || 1`): /BS /W when /BS is a border style dictionary (1 when /W is missing or
+ * not a number), else /Border's third number, else 0; a width over half the /Rect's width or
+ * height counts as 1.
+ */
+function pdfjsBorderWidth(ctx: PDFDocument['context'], annot: PDFDict, own: Rect): number {
+  const num = (v: PDFObject | undefined) => {
+    const n = ctx.lookup(v);
+    return n instanceof PDFNumber ? n.asNumber() : undefined;
+  };
+  let width = 1;
+  const set = (w: PDFObject | undefined) => {
+    const raw = ctx.lookup(w);
+    if (raw instanceof PDFName) width = 0;
+    const n = num(w);
+    if (n === undefined) return;
+    const half = [(own[2] - own[0]) / 2, (own[3] - own[1]) / 2];
+    width = n > 0 && half[0]! > 0 && half[1]! > 0 && (n > half[0]! || n > half[1]!) ? 1 : n;
+  };
+  if (annot.has(PDFName.of('BS'))) {
+    const bs = ctx.lookup(annot.get(PDFName.of('BS')));
+    const type = bs instanceof PDFDict ? ctx.lookup(bs.get(PDFName.of('Type'))) : undefined;
+    if (bs instanceof PDFDict && (type === undefined || type === PDFName.of('Border'))) {
+      set(bs.get(PDFName.of('W')));
+    }
+  } else if (annot.has(PDFName.of('Border'))) {
+    const border = ctx.lookup(annot.get(PDFName.of('Border')));
+    if (border instanceof PDFArray) {
+      if (border.size() >= 3) set(border.get(2));
+      else if (border.size() === 0) width = 0;
+    }
+  } else width = 0;
+  return width || 1;
+}
+
+const meetsRect = (a: Rect, b: Rect) =>
+  a[0] <= b[2] && b[0] <= a[2] && a[1] <= b[3] && b[1] <= a[3];
+
+/**
  * Where pdf.js (and other viewers) show an annotation, user space, from its normalised /Rect
- * (review 5 of amendment 1):
- * - a Text note with no appearance stream is a 22 pt icon hanging from the /Rect's top-left
- *   corner, whatever the /Rect's size (pdf.js `TextAnnotation`, as Acrobat);
- * - a Line, Polygon, PolyLine or Ink comment with no appearance stream is drawn from its own
- *   points (/L, /Vertices, /InkList), where pdf.js moves its box when they miss the /Rect: the
- *   /Rect joined with the points' box, padded by three border widths (pdf.js pads two);
- * - anything else draws in its /Rect.
+ * (reviews 5 and 6 of amendment 1). With an appearance stream, its /Rect. Without one:
+ * - a Text note is a 22 pt icon hanging from the /Rect's top-left corner, whatever the /Rect's
+ *   size (pdf.js `TextAnnotation`, as Acrobat);
+ * - a Highlight, Underline, Squiggly or StrikeOut is drawn at its /QuadPoints, wherever they are
+ *   (`getQuadPoints(dict, null)`): the quads' box, and for a Squiggly its wave, a third of each
+ *   quad's height above and below its bottom edge. Quads that can't be read are refused;
+ * - an Ink, Line, Polygon or PolyLine comment is drawn from its own points (/InkList, /L,
+ *   /Vertices), clipped to its /Rect; when the points, padded by two border widths, miss the
+ *   /Rect, pdf.js draws them in that padded box instead. A Line's box grows by a border width.
  */
 function shownRect(
   ctx: PDFDocument['context'],
@@ -193,7 +234,8 @@ function shownRect(
   subtype: string,
   own: Rect,
 ): Rect | 'unreadable' {
-  if (subtype !== 'Text' && !DRAWN_FROM_POINTS.has(subtype)) return own;
+  const quads = QUAD_DRAWN.has(subtype);
+  if (subtype !== 'Text' && !quads && !DRAWN_FROM_POINTS.has(subtype)) return own;
   if (hasAppearance(ctx, annot)) return own;
   if (subtype === 'Text') return [own[0], own[3] - NOTE_ICON, own[0] + NOTE_ICON, own[3]];
   const nums = (v: PDFObject | undefined): number[] | null => {
@@ -205,41 +247,66 @@ function shownRect(
     });
     return out.every(Number.isFinite) ? out : null;
   };
+  if (quads) {
+    if (!annot.has(PDFName.of('QuadPoints'))) return own; // pdf.js draws nothing
+    const q = nums(annot.get(PDFName.of('QuadPoints')));
+    if (q === null || q.length === 0 || q.length % 8 !== 0) return 'unreadable';
+    const box: Rect = [Infinity, Infinity, -Infinity, -Infinity];
+    for (let i = 0; i < q.length; i += 8) {
+      const xs = [q[i]!, q[i + 2]!, q[i + 4]!, q[i + 6]!];
+      const ys = [q[i + 1]!, q[i + 3]!, q[i + 5]!, q[i + 7]!];
+      const [x1, x2] = [Math.min(...xs), Math.max(...xs)];
+      let [y1, y2] = [Math.min(...ys), Math.max(...ys)];
+      if (subtype === 'Squiggly') [y1, y2] = [y1 - (y2 - y1) / 3, y1 + (y2 - y1) / 3];
+      box[0] = Math.min(box[0], x1);
+      box[1] = Math.min(box[1], y1);
+      box[2] = Math.max(box[2], x2);
+      box[3] = Math.max(box[3], y2);
+    }
+    return box;
+  }
+  const width = pdfjsBorderWidth(ctx, annot, own);
+  const pad = 2 * width;
   let points: number[] = [];
-  if (subtype === 'Line') points = nums(annot.get(PDFName.of('L'))) ?? [];
-  else if (subtype === 'Polygon' || subtype === 'PolyLine') {
-    points = nums(annot.get(PDFName.of('Vertices'))) ?? [];
+  if (subtype === 'Line') {
+    // pdf.js: `lookupRect(L, [0, 0, 0, 0])`, normalised; only its corners count.
+    const l = nums(annot.get(PDFName.of('L')));
+    const [a, b, c, d] = l && l.length === 4 ? l : [0, 0, 0, 0];
+    points = [Math.min(a!, c!), Math.min(b!, d!), Math.max(a!, c!), Math.max(b!, d!)];
+  } else if (subtype === 'Polygon' || subtype === 'PolyLine') {
+    const v = nums(annot.get(PDFName.of('Vertices')));
+    if (v === null) return own; // pdf.js draws nothing
+    points = v;
   } else {
     const list = ctx.lookup(annot.get(PDFName.of('InkList')));
-    if (list instanceof PDFArray) {
-      for (const stroke of list.asArray()) {
-        const p = nums(stroke);
-        if (p === null) return 'unreadable';
-        points.push(...p);
-      }
+    if (!(list instanceof PDFArray)) return own; // pdf.js draws nothing
+    for (const stroke of list.asArray()) {
+      if (!(ctx.lookup(stroke) instanceof PDFArray)) continue;
+      const p = nums(stroke);
+      if (p === null) return 'unreadable';
+      points.push(...p);
     }
   }
-  if (points.length < 2) return own;
-  const bs = ctx.lookup(annot.get(PDFName.of('BS')));
-  const border = nums(annot.get(PDFName.of('Border')));
-  const w = bs instanceof PDFDict ? ctx.lookup(bs.get(PDFName.of('W'))) : undefined;
-  const width = Math.max(
-    1,
-    Math.abs(w instanceof PDFNumber ? w.asNumber() : (border?.[2] ?? 1)) || 1,
-  );
-  const pad = 3 * width;
-  const box: Rect = [...own];
-  for (let k = 0; k + 1 < points.length; k += 2) {
-    box[0] = Math.min(box[0], points[k]! - pad);
-    box[1] = Math.min(box[1], points[k + 1]! - pad);
-    box[2] = Math.max(box[2], points[k]! + pad);
-    box[3] = Math.max(box[3], points[k + 1]! + pad);
+  let rect = own;
+  if (points.length >= 2) {
+    const box: Rect = [Infinity, Infinity, -Infinity, -Infinity];
+    for (let k = 0; k + 1 < points.length; k += 2) {
+      box[0] = Math.min(box[0], points[k]! - pad);
+      box[1] = Math.min(box[1], points[k + 1]! - pad);
+      box[2] = Math.max(box[2], points[k]! + pad);
+      box[3] = Math.max(box[3], points[k + 1]! + pad);
+    }
+    if (!meetsRect(own, box)) rect = box;
   }
-  return box;
+  return subtype === 'Line'
+    ? [rect[0] - width, rect[1] - width, rect[2] + width, rect[3] + width]
+    : rect;
 }
 
 /** Comments pdf.js draws from their own points when they have no appearance stream. */
 const DRAWN_FROM_POINTS = new Set(['Line', 'Polygon', 'PolyLine', 'Ink']);
+/** Text markup pdf.js draws at its /QuadPoints when it has no appearance stream. */
+const QUAD_DRAWN = new Set(['Highlight', 'Underline', 'Squiggly', 'StrikeOut']);
 
 /** Every annotation's rect, user space (see `pageAnnotations`). */
 export function allAnnotationRects(page: PDFPage): Rect[] | 'unreadable' {
@@ -303,7 +370,21 @@ export interface AnnotationContext {
   array: boolean;
   /** Every ref any object names by /IRT, /Parent or /Popup; null past the walk's bound. */
   targets: Set<string> | null;
+  /**
+   * This page's annotations that something names from a place other than those the sweep is
+   * meant to cut (`EXPECTED_REFS`): an optional content group list, say, where cutting the
+   * reference would change what a kept annotation shows (review 6, B3).
+   */
+  stray: Set<string>;
 }
+
+/**
+ * Where a reference to a removed annotation may be, and is cut by `removeAnnotations`: a key
+ * of a dictionary, or the key holding the array it is in. A page's /Annots; a structure
+ * element's /K and an object reference's /Obj; a form's /Fields and /CO; an action's
+ * /Annotation (Movie), /AN (Rendition) or /T (Hide).
+ */
+const EXPECTED_REFS = new Set(['Annots', 'K', 'Obj', 'Fields', 'CO', 'Annotation', 'AN', 'T']);
 
 export function annotationContext(doc: PDFDocument, page: PDFPage): AnnotationContext {
   const ctx = doc.context;
@@ -322,28 +403,67 @@ export function annotationContext(doc: PDFDocument, page: PDFPage): AnnotationCo
       for (const e of list.asArray()) if (e instanceof PDFRef) refs.add(String(e));
     }
   }
+  const own = new Set<string>();
+  const ownList = ctx.lookup(mine);
+  if (ownList instanceof PDFArray) {
+    for (const e of ownList.asArray()) if (e instanceof PDFRef) own.add(String(e));
+  }
+  const stray = new Set<string>();
+  // An indirect array is walked on its own: its references count under the keys naming it.
+  const arrayKeys = new Map<string, Set<string>>();
+  const inArray = new Map<string, Set<string>>();
+  const named = (v: PDFRef, key: string) => {
+    if (!(ctx.lookup(v) instanceof PDFArray)) return;
+    const set = arrayKeys.get(String(v)) ?? new Set<string>();
+    set.add(key);
+    arrayKeys.set(String(v), set);
+  };
   let targets: Set<string> | null = new Set<string>();
   let steps = 0;
-  outer: for (const [, top] of ctx.enumerateIndirectObjects()) {
-    const stack: PDFObject[] = [top instanceof PDFStream ? top.dict : top];
+  outer: for (const [ref, top] of ctx.enumerateIndirectObjects()) {
+    // Each entry: an object and the key it is under (null: an indirect array, decided below).
+    const stack: [PDFObject, string | null][] = [
+      [top instanceof PDFStream ? top.dict : top, top instanceof PDFArray ? null : ''],
+    ];
     while (stack.length > 0) {
       if (++steps > MAX_WALK) {
         targets = null;
         break outer;
       }
-      const o = stack.pop()!;
+      const [o, under] = stack.pop()!;
       if (o instanceof PDFArray) {
-        for (const e of o.asArray())
-          if (e instanceof PDFDict || e instanceof PDFArray) stack.push(e);
+        for (const e of o.asArray()) {
+          if (e instanceof PDFRef) {
+            if (under !== null) named(e, under);
+            if (!own.has(String(e))) continue;
+            if (under === null) {
+              const set = inArray.get(String(ref)) ?? new Set<string>();
+              set.add(String(e));
+              inArray.set(String(ref), set);
+            } else if (!EXPECTED_REFS.has(under)) stray.add(String(e));
+          } else if (e instanceof PDFDict || e instanceof PDFArray) {
+            stack.push([e, under ?? '']);
+          }
+        }
       } else if (o instanceof PDFDict) {
         for (const [k, v] of o.entries()) {
-          if (v instanceof PDFRef && THREAD_KEYS.includes(k.decodeText())) targets.add(String(v));
-          else if (v instanceof PDFDict || v instanceof PDFArray) stack.push(v);
+          const key = k.decodeText();
+          if (v instanceof PDFRef) {
+            named(v, key);
+            if (THREAD_KEYS.includes(key)) targets.add(String(v));
+            else if (own.has(String(v)) && !EXPECTED_REFS.has(key)) stray.add(String(v));
+          } else if (v instanceof PDFDict || v instanceof PDFArray) stack.push([v, key]);
         }
       }
     }
   }
-  return { refs, array, targets };
+  for (const [ref, annots] of inArray) {
+    const keys = arrayKeys.get(ref);
+    const fine =
+      keys !== undefined && keys.size > 0 && [...keys].every((k) => EXPECTED_REFS.has(k));
+    if (!fine) for (const a of annots) stray.add(a);
+  }
+  return { refs, array, targets, stray };
 }
 
 /** Why the text-only way can't take this annotation off its page, or null. */
@@ -362,7 +482,12 @@ export function lockOf(
   if (!(a.dict.get(PDFName.of('Subtype')) instanceof PDFName) || !REMOVABLE.has(a.subtype)) {
     return 'kind';
   }
-  if (c.array || (a.ref && c.refs.has(String(a.ref)))) return 'shared';
+  // Also something else (an optional content group, say): review 6, B3.
+  const type = a.dict.get(PDFName.of('Type'));
+  if (type !== undefined && type !== PDFName.of('Annot')) return 'kind';
+  if (c.array || (a.ref && (c.refs.has(String(a.ref)) || c.stray.has(String(a.ref))))) {
+    return 'shared';
+  }
   return null;
 }
 

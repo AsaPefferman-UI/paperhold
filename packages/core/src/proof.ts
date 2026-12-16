@@ -355,21 +355,45 @@ export function goneAnnotations(before: PageReading, after: PageReading): SeenAn
   return out;
 }
 
+/** `box` minus `cut`: up to four boxes. */
+export function subtractBox(box: FractionBox, cut: FractionBox): FractionBox[] {
+  const [x1, y1, x2, y2] = [box.x, box.y, box.x + box.width, box.y + box.height];
+  const [cx1, cy1, cx2, cy2] = [cut.x, cut.y, cut.x + cut.width, cut.y + cut.height];
+  if (cx1 >= x2 || cx2 <= x1 || cy1 >= y2 || cy2 <= y1) return [box];
+  const out: FractionBox[] = [];
+  const add = (a: number, b: number, c: number, d: number) => {
+    if (c > a && d > b) out.push({ x: a, y: b, width: c - a, height: d - b });
+  };
+  add(x1, y1, x2, Math.max(y1, cy1)); // above
+  add(x1, Math.min(y2, cy2), x2, y2); // below
+  const top = Math.max(y1, cy1);
+  const bottom = Math.min(y2, cy2);
+  add(x1, top, Math.max(x1, cx1), bottom); // left
+  add(Math.min(x2, cx2), top, x2, bottom); // right
+  return out;
+}
+
 /**
  * The render checks for a page with removals or covered annotations (not a pictured page), as
- * the editor runs them and core tests model them (review 5 of amendment 1): one render with
- * annotations, masking the removed runs and the boxes of the annotations taken off (where they
- * drew); and, when any was taken off, one without annotations masking only the removed runs, so
- * a large annotation's mask can't hide a change to the page itself.
+ * the editor runs them and core tests model them (reviews 5 and 6 of amendment 1):
+ * - one render with annotations, masking the removed runs and the boxes of the annotations
+ *   taken off (where they drew), less where a kept annotation draws, so a kept one that
+ *   changes inside a removed one's box is seen (review 6, B3);
+ * - when any was taken off, one without annotations masking only the removed runs, so a large
+ *   annotation's mask can't hide a change to the page itself.
  */
 export function renderChecks(
   before: PageReading,
   after: PageReading,
   removed: FractionBox[],
 ): { annotations: boolean; masks: FractionBox[] }[] {
-  const gone = goneAnnotations(before, after).flatMap((x) =>
-    [x.box, x.parentBox].filter((b): b is FractionBox => !!b && typeof b === 'object'),
-  );
+  const isBox = (b: unknown): b is FractionBox => !!b && typeof b === 'object';
+  const kept = after.annotations.map((x) => x.box).filter(isBox);
+  const gone = goneAnnotations(before, after)
+    .flatMap((x) => [x.box, x.parentBox].filter(isBox))
+    .flatMap((b) =>
+      kept.reduce<FractionBox[]>((parts, k) => parts.flatMap((p) => subtractBox(p, k)), [b]),
+    );
   const checks = [{ annotations: true, masks: [...removed, ...gone] }];
   if (gone.length > 0) checks.push({ annotations: false, masks: removed });
   return checks;

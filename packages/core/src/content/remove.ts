@@ -15,6 +15,7 @@ import {
   PDFStream,
 } from 'pdf-lib';
 import { PdfToolsError } from '../errors.ts';
+import { Tokenizer } from './tokenizer.ts';
 import type { Run, ShowOp } from './interpreter.ts';
 import { encodeInFont, type FontFacts, fontFacts } from './fontmap.ts';
 import {
@@ -111,6 +112,20 @@ const num = (n: number) => String(Math.round(n * 10_000) / 10_000);
  * which deletes them unless another page still uses them.
  * Throws `invalid_input` when the page changed or a chain can't be removed.
  */
+/** Whether content is only `q` and `Q` (whitespace and comments aside): it draws nothing. */
+function onlySaveRestore(content: Uint8Array): boolean {
+  const tok = new Tokenizer(content);
+  try {
+    for (let t = tok.next(), n = 0; t; t = tok.next()) {
+      if (++n > 10_000) return false;
+      if (t.type !== 'op' || (t.value !== 'q' && t.value !== 'Q')) return false;
+    }
+  } catch {
+    return false;
+  }
+  return true;
+}
+
 export async function removeRuns(
   doc: PDFDocument,
   page: PDFPage,
@@ -182,7 +197,12 @@ export async function removeRuns(
     cuts.push(...span.cuts);
   }
   const kept = interp.runs.filter((r) => !gone.has(r.id));
-  const oldStreams = await Promise.all(text.streams.map((b) => sha256(b)));
+  // A stream that only saves and restores the graphics state (pdf-lib wraps a page it draws on
+  // in "q" and "Q" streams, and does again when the box is painted) holds nothing of the page:
+  // a new one with the same bytes is no old copy.
+  const oldStreams = await Promise.all(
+    text.streams.filter((b) => !onlySaveRestore(b)).map((b) => sha256(b)),
+  );
   // Read before the page gets its new stream.
   const contents = page.node.get(PDFName.of('Contents'));
   const oldRefs = [...text.refs, ...(contents instanceof PDFRef ? [contents] : [])].map(String);

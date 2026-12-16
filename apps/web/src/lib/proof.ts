@@ -1,0 +1,175 @@
+// The removal proof, in the editor (ADR 0009, 1.6.1). Before a file with anything removed is
+// offered, pdf.js reads the original (the bytes the preview showed) and the proof copy (the same
+// removals, boxes unpainted, nothing added), and every page must be the same apart from the
+// runs core reports it removed (`proofDifference` in core). Pages with removals are also
+// rendered and compared outside the removed runs. Any difference refuses: core and pdf.js read
+// the file as different documents, so what was removed may not be what the user saw.
+import {
+  PROOF,
+  PdfToolsError,
+  coveredAnnotations,
+  READ_TWO_WAYS,
+  pixelDifference,
+  proofDifference,
+  readPage,
+  type FractionBox,
+} from '@pdf-tools/core';
+import { AnnotationMode, type PDFDocumentProxy } from 'pdfjs-dist';
+import { readAhead } from './existingText.ts';
+import { MAX_CANVAS_PIXELS, MAX_CANVAS_SIDE, openDocument } from './thumbnails.ts';
+
+export interface ProofPlan {
+  /** Per page (0-based) with removals: the boxes of the runs core removed, from inspectText. */
+  removed: Map<number, FractionBox[]>;
+  /** Pages saved as pictures (0-based). */
+  pictures: Set<number>;
+  /** Per page: text-only redaction boxes, which remove the annotations they cover. */
+  covers: Map<number, FractionBox[]>;
+}
+
+/**
+ * Whether every page's text and annotations are compared, or only those of the pages with
+ * removals (every page's size and turn are always compared, which checks the page order).
+ * Off: on a 1,000-page file, reading every page's text twice more cost 1.4 s in Chromium and
+ * 6.4 s in WebKit (PR #61). Text on other pages is still searched for copies of the removed
+ * words by `checkRemoved`.
+ */
+export const PROOF_ALL_PAGES = false;
+
+const refuse = (why: string): never => {
+  // The reason is for whoever debugs a refusal; the user sees the plain message.
+  console.warn(`Removal proof failed: ${why}`);
+  throw new PdfToolsError('invalid_input', READ_TWO_WAYS);
+};
+
+/** Throws `invalid_input` unless the proof copy reads as the original minus the removed runs. */
+export async function proveRemoval(
+  original: ArrayBuffer,
+  proof: Uint8Array,
+  plan: ProofPlan,
+  options: { signal?: AbortSignal; onProgress?: (f: number) => void; allPages?: boolean } = {},
+): Promise<void> {
+  const started = performance.now();
+  const a = await openDocument(original);
+  const b = await openDocument(proof);
+  const stop = () => {
+    if (options.signal?.aborted) throw new PdfToolsError('cancelled');
+  };
+  try {
+    if (a.doc.numPages !== b.doc.numPages) refuse('the page count differs');
+    const edited = new Set([...plan.removed.keys(), ...plan.pictures, ...plan.covers.keys()]);
+    const all = Array.from({ length: a.doc.numPages }, (_, i) => i);
+    const pages = (options.allPages ?? PROOF_ALL_PAGES) ? all : [...edited].sort((x, y) => x - y);
+    if (pages.length < all.length) {
+      // The order: every page's size and turn, as shown.
+      const shape = async (i: number) => {
+        stop();
+        return Promise.all(
+          [a.doc, b.doc].map(async (d) => {
+            const p = await d.getPage(i + 1);
+            const v = p.getViewport({ scale: 1 });
+            return `${Math.round(v.width * 100)}x${Math.round(v.height * 100)}@${p.rotate}`;
+          }),
+        );
+      };
+      for await (const [i, [x, y]] of readAhead(all, shape, 32)) {
+        if (x !== y) refuse(`page ${i + 1} has another size or turn`);
+      }
+    }
+    let done = 0;
+    const read = async (i: number) => {
+      stop();
+      const [pa, pb] = await Promise.all([a.doc.getPage(i + 1), b.doc.getPage(i + 1)]);
+      try {
+        return await Promise.all([readPage(pa), readPage(pb)]);
+      } finally {
+        pa.cleanup();
+        pb.cleanup();
+      }
+    };
+    const masks = new Map<number, FractionBox[]>();
+    for await (const [i, [before, after]] of readAhead(pages, read, 32)) {
+      const covers = plan.covers.get(i) ?? [];
+      const removed = plan.removed.get(i) ?? [];
+      const why = proofDifference(before, after, removed, plan.pictures.has(i), covers);
+      if (why) refuse(`page ${i + 1}: ${why}`);
+      if (edited.has(i) && !plan.pictures.has(i)) {
+        // Rendered below; an annotation the box removed may change pixels where it was.
+        const gone = coveredAnnotations(before, covers).flatMap((x) =>
+          [x.box, x.parentBox].filter((b): b is FractionBox => !!b && typeof b === 'object'),
+        );
+        masks.set(i, [...removed, ...gone]);
+      }
+      options.onProgress?.(++done / (pages.length + edited.size));
+    }
+    for (const [i, boxes] of masks) {
+      stop();
+      const changed = await renderedDifference(a.doc, b.doc, i, boxes);
+      if (changed > PROOF.pixels) refuse(`page ${i + 1}: ${changed} pixels differ`);
+      options.onProgress?.(++done / (pages.length + edited.size));
+    }
+  } finally {
+    await a.destroy();
+    await b.destroy();
+    // Read by the perf check (e2e/perf/edit.perf.ts).
+    performance.measure('paperhold-proof', { start: started });
+  }
+}
+
+/** Pixels of page `index` (0-based) that differ between the two files, outside `boxes`. */
+async function renderedDifference(
+  a: PDFDocumentProxy,
+  b: PDFDocumentProxy,
+  index: number,
+  boxes: FractionBox[],
+): Promise<number> {
+  const first = await a.getPage(index + 1);
+  const base = first.getViewport({ scale: 1 });
+  const scale = Math.min(
+    2,
+    Math.sqrt(MAX_CANVAS_PIXELS / (base.width * base.height)),
+    MAX_CANVAS_SIDE / Math.max(base.width, base.height),
+  );
+  const draw = async (doc: PDFDocumentProxy) => {
+    const page = doc === a ? first : await doc.getPage(index + 1);
+    const viewport = page.getViewport({ scale });
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.ceil(viewport.width);
+    canvas.height = Math.ceil(viewport.height);
+    const g = canvas.getContext('2d', { alpha: false, willReadFrequently: true });
+    if (!g) throw new PdfToolsError('internal');
+    try {
+      g.fillStyle = '#ffffff';
+      g.fillRect(0, 0, canvas.width, canvas.height);
+      await page.render({
+        canvas,
+        viewport,
+        background: '#ffffff',
+        annotationMode: AnnotationMode.ENABLE,
+      }).promise;
+      return {
+        data: g.getImageData(0, 0, canvas.width, canvas.height).data,
+        w: canvas.width,
+        h: canvas.height,
+      };
+    } finally {
+      page.cleanup();
+      canvas.width = 0;
+    }
+  };
+  const x = await draw(a);
+  const y = await draw(b);
+  if (x.w !== y.w || x.h !== y.h) return x.w * x.h;
+  const padX = (PROOF.maskPadPt / base.width) * x.w;
+  const padY = (PROOF.maskPadPt / base.height) * x.h;
+  const masks = boxes.map(
+    (r) =>
+      [
+        r.x * x.w - padX,
+        r.y * x.h - padY,
+        (r.x + r.width) * x.w + padX,
+        (r.y + r.height) * x.h + padY,
+      ] as [number, number, number, number],
+  );
+  return pixelDifference(x.data, y.data, x.w, x.h, masks);
+}

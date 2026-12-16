@@ -8,7 +8,7 @@ import { readersDisagree, versionsDisagree } from '../src/content/versions.ts';
 import { runOp } from '../src/dispatch.ts';
 import type { EditItem } from '../src/ops/edit.ts';
 import type { InspectTextResult } from '../src/ops/inspect-text.ts';
-import { noopCtx, openWithPdfjs } from './helpers.ts';
+import { noopCtx, openWithPdfjs, proofOf } from './helpers.ts';
 
 const latin1 = new TextDecoder('latin1');
 const buf = (b: Uint8Array) => b.slice().buffer as ArrayBuffer;
@@ -218,6 +218,10 @@ describe('review: a stale twin in an object stream (pdf.js ignores the generatio
     expect(readersDisagree(bytes, core.context)).toMatch(/object 3/);
     // The user boxes the one SECRET they see (y = 700). Core reads the other page.
     expect(await refusedOrGone(bytes, 0, boxAt(700))).toBe('refused');
+    // And the editor's proof would refuse pdf-lib's rewrite of it (see ref-generation-review2).
+    expect(
+      await proofOf(bytes, await (await PDFDocument.load(bytes, { updateMetadata: false })).save()),
+    ).not.toBeNull();
   });
 
   it('was a DIVERGENCE (annotation): a link core could not see over the secret; refused now', async () => {
@@ -293,6 +297,10 @@ describe('review: same number, same generation, packed and plain (related, not g
       readersDisagree(bytes, (await PDFDocument.load(bytes, { updateMetadata: false })).context),
     ).toMatch(/object 3/);
     expect(await refusedOrGone(bytes, 0, boxAt(700))).toBe('refused');
+    // And the editor's proof would refuse pdf-lib's rewrite of it (see ref-generation-review2).
+    expect(
+      await proofOf(bytes, await (await PDFDocument.load(bytes, { updateMetadata: false })).save()),
+    ).not.toBeNull();
   });
 });
 
@@ -328,6 +336,10 @@ describe('review: an object pdf-lib never parses (related, not generation-specif
       readersDisagree(bytes, (await PDFDocument.load(bytes, { updateMetadata: false })).context),
     ).toMatch(/object 3/);
     expect(await refusedOrGone(bytes, 0, boxAt(700))).toBe('refused');
+    // And the editor's proof would refuse pdf-lib's rewrite of it (see ref-generation-review2).
+    expect(
+      await proofOf(bytes, await (await PDFDocument.load(bytes, { updateMetadata: false })).save()),
+    ).not.toBeNull();
   });
 });
 

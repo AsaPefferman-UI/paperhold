@@ -60,6 +60,7 @@ import {
   verifyRemovals,
 } from '../content/remove.ts';
 import { checkRefs, type RefReport, refsUnsafe } from '../content/refs.ts';
+import { READ_TWO_WAYS } from '../proof.ts';
 import { readersDisagree, versionsDisagree } from '../content/versions.ts';
 import { PdfToolsError } from '../errors.ts';
 import { jpegOrientation, sniffImage, validatePng } from '../images.ts';
@@ -198,6 +199,14 @@ export interface EditResult {
   removedAnnotations: { page: number; kinds: Partial<Record<AnnotationKind, number>> }[];
   /** Pages turned into pictures (0-based). */
   pictures: number[];
+  /**
+   * The removal proof this file needs before anyone may see it (`proofDifference`, proof.ts),
+   * or null when nothing was removed and no box was drawn. Core can't run pdf.js; the caller must read the original
+   * and this file with pdf.js and compare every page (`readPage`, `proofDifference`), with
+   * `removedRuns` as the text that may be gone and `pictures` as the pages that may have no
+   * text. Offering the file without a passing proof defeats the 1.6.1 fix.
+   */
+  proof: { removedRuns: { page: number; ids: number[] }[] } | null;
 }
 
 export interface EditArgs {
@@ -527,6 +536,12 @@ function textLabel(text: string, page: number): string {
   return `Text “${first.length > 20 ? `${first.slice(0, 20)}…` : first}” on page ${page + 1}`;
 }
 
+/**
+ * The edit op. When it removes anything (`redact`, `redactPage`, `removeText`, `rewriteText`),
+ * its result is not proven until the caller has compared pdf.js's reading of the original with
+ * its reading of the result (`EditResult.proof`): core reads what pdf-lib reads, and a damaged
+ * file can be another page to pdf.js. The editor always does so before offering a download.
+ */
 export async function edit(args: EditArgs, ctx: OpContext): Promise<OpOutput> {
   const unpainted = args.unpainted === true;
   const edits: unknown = args.edits;
@@ -560,9 +575,7 @@ export async function edit(args: EditArgs, ctx: OpContext): Promise<OpOutput> {
       );
     });
     if (removing && (refsUnsafe(refs) || readers !== null)) {
-      throw bad(
-        'This file’s parts can be read in more than one way, so nothing can be removed from it safely. Save it again in another PDF app first, then try again.',
-      );
+      throw bad(READ_TWO_WAYS);
     }
     if (args.pages !== undefined) {
       const seen = args.pages;
@@ -1058,6 +1071,15 @@ export async function edit(args: EditArgs, ctx: OpContext): Promise<OpOutput> {
       rewritten,
       removedAnnotations,
       pictures: [...pictured.keys()],
+      proof:
+        removals.size > 0 || pictured.size > 0 || redacts.length > 0
+          ? {
+              removedRuns: [...removals].map(([page, r]) => ({
+                page,
+                ids: r.removed.map((run) => run.id),
+              })),
+            }
+          : null,
     };
     return {
       files: [{ name: `${baseName(args.file.name)}-edited.pdf`, mime: PDF_MIME, bytes }],

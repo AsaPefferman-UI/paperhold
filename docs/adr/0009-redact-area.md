@@ -217,8 +217,38 @@ way pdf.js does. Core compares what pdf-lib parsed with the table before anythin
 (`readersDisagree`, `content/versions.ts`) and walks every reference the document reaches
 (`checkRefs`, `content/refs.ts`); the saved file passes both checks or no file is made. The
 "only what pdf.js shows is checked" limit above stands: this makes core and pdf.js agree, not
-every viewer. Files from producers with slightly-off tables are refused for removal and can
-be saved again in another app first.
+every viewer. Files from producers with slightly-off or damaged tables are refused for removal
+and can be saved again in another app first.
+
+Core can't model every way pdf.js reads a damaged file. A second review found six files that
+passed both checks: pdf.js found a table core's reader gave up on, rebuilt a table by scanning
+(where plain objects win over packed ones), or counted offsets from a `%PDF-` that came after
+junk. So there are two gates:
+
+1. **Core's first gate** (`readersDisagree`) also refuses a file when anything comes before
+   `%PDF-`, when the table can't be read or its newest section has no /Root, and when an `obj`
+   keyword is not a header the scan counted (split by a comment, a number of six or more
+   digits). The code no longer assumes pdf.js rescans an unreadable table.
+2. **The removal proof** (`proofDifference`, core `proof.ts`; `proveRemoval`, web
+   `lib/proof.ts`). It runs before any download is offered. pdf.js reads the original the
+   preview opened and a proof copy: the same removals, boxes unpainted, an edited line removed
+   rather than rewritten, nothing added. The two must have the same page count, and every page
+   the same size and turn. Each page with removals must also have:
+   - the same text items, compared by text, origin and height (to 0.1 pt);
+   - the same annotations, apart from those under a redaction box and their pop-ups, which
+     amendment 1 removes (`coveredAnnotations`; the render masks where they were);
+   - nothing missing except the runs core reports it removed (by run id, at their positions
+     from `inspectText`), plus 1.5 pt around them.
+
+   An item that straddles a removed run may lose only characters inside it. Any extra text
+   fails, whatever its size or render mode. Those pages are also rendered, and may differ by at
+   most 4 pixels (a channel differing by more than 48) outside the removed runs. Core
+   publishes the step in `EditResult.proof` for any other caller.
+
+Text and annotations on pages without removals are not compared. On a 1,000-page file that
+cost 1.4 s in Chromium and 6.4 s in WebKit, against 0.27 s and 1.0 s for the narrowed check.
+Those pages are still searched for copies of the removed words (`checkRemoved`). Graphics on
+pages without removals are not compared.
 
 ## Amendment 1 (2026-12-15): annotations under a box
 

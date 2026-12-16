@@ -6,9 +6,9 @@ import { describe, expect, it } from 'vitest';
 import { checkRefs } from '../src/content/refs.ts';
 import { readersDisagree } from '../src/content/versions.ts';
 import { runOp } from '../src/dispatch.ts';
-import type { EditItem } from '../src/ops/edit.ts';
-import type { InspectTextResult } from '../src/ops/inspect-text.ts';
-import { noopCtx, pageTexts } from './helpers.ts';
+import type { EditItem, EditResult } from '../src/ops/edit.ts';
+import type { FractionBox, InspectTextResult } from '../src/ops/inspect-text.ts';
+import { noopCtx, pageTexts, proofOf } from './helpers.ts';
 import { qpdf } from './qpdf.ts';
 
 const enc = new TextEncoder();
@@ -37,6 +37,26 @@ async function redacts(bytes: Uint8Array) {
   const text = (await pageTexts(out.files[0]!.bytes)).join(' ');
   expect(text).not.toContain('SECRET');
   expect(text).toContain('Keep this line');
+  // And the editor's proof passes (no false refusal): its copy with the box unpainted.
+  const copy = await runOp('edit', { file, images: [], edits, unpainted: true }, noopCtx);
+  expect(await proofFor(bytes, info, copy)).toBe(null);
+}
+
+/** The editor's proof of an edit's result against the original. */
+async function proofFor(
+  original: Uint8Array,
+  info: InspectTextResult['pages'],
+  out: Awaited<ReturnType<typeof runOp>>,
+): Promise<string | null> {
+  const proof = (out.data as EditResult).proof!;
+  const removed = new Map<number, FractionBox[]>();
+  for (const { page, ids } of proof.removedRuns) {
+    removed.set(
+      page,
+      ids.map((id) => info[page]!.runs.find((r) => r.id === id)!.box),
+    );
+  }
+  return proofOf(original, out.files[0]!.bytes, removed);
 }
 
 /** Classic xref; objects in the order given; `extra` before the trailer's end. */
@@ -76,6 +96,11 @@ describe('ordinary files still pass the checks and redact', () => {
         expect(readersDisagree(bytes, doc.context)).toMatch(/can't be read/);
         continue;
       }
+      // Built with a broken table: removal is refused rather than guessing how pdf.js rebuilds it.
+      if (name === 'broken-xref.pdf') {
+        expect(readersDisagree(bytes, doc.context)).toMatch(/table can't be read/);
+        continue;
+      }
       expect(checkRefs(doc.context), name).toEqual({
         wrongGeneration: 0,
         missing: 0,
@@ -84,8 +109,40 @@ describe('ordinary files still pass the checks and redact', () => {
       expect(readersDisagree(bytes, doc.context), name).toBe(null);
       checked.push(name);
     }
-    expect(checked.length).toBeGreaterThanOrEqual(10);
+    expect(checked.length).toBeGreaterThanOrEqual(9);
   }, 60_000);
+
+  it('the proof passes removing the first run of each page of every corpus file that has text', async () => {
+    const dir = new URL('../fixtures/corpus/', import.meta.url);
+    let proven = 0;
+    for (const name of readdirSync(dir).filter((n) => n.endsWith('.pdf'))) {
+      const bytes = new Uint8Array(readFileSync(new URL(name, dir)));
+      const file = { name, bytes: buf(bytes) };
+      let info: InspectTextResult['pages'];
+      try {
+        info = ((await runOp('inspectText', { file }, noopCtx)).data as InspectTextResult).pages;
+      } catch {
+        continue; // refused before anything is removed
+      }
+      const edits: EditItem[] = info.flatMap((p, page) =>
+        p.runs.length > 0
+          ? [{ kind: 'removeText', page, hash: p.hash, runs: [p.runs[0]!.id] }]
+          : [],
+      );
+      if (edits.length === 0) continue;
+      let out;
+      try {
+        out = await runOp('edit', { file, images: [], edits, unpainted: true }, noopCtx);
+      } catch (e) {
+        // Refused by core's first gate: only the files built to be read two ways.
+        expect(['broken-xref.pdf', 'nested-bomb.pdf'], `${name}: ${String(e)}`).toContain(name);
+        continue;
+      }
+      expect(await proofFor(bytes, info, out), name).toBe(null);
+      proven++;
+    }
+    expect(proven).toBeGreaterThanOrEqual(3);
+  }, 120_000);
 
   it('a pdf-lib file, with and without object streams', async () => {
     for (const useObjectStreams of [false, true]) {
@@ -179,6 +236,35 @@ describe('ordinary files still pass the checks and redact', () => {
     const bytes = r.files['out.pdf']!;
     await check(bytes);
     await redacts(bytes);
+  });
+
+  it('a linearized file (qpdf --linearize), with and without object streams', async () => {
+    const doc = await PDFDocument.create();
+    const font = await doc.embedFont(StandardFonts.Helvetica);
+    for (let i = 0; i < 3; i++) {
+      const page = doc.addPage([612, 792]);
+      page.node.set(
+        PDFName.of('Contents'),
+        doc.context.register(doc.context.flateStream(enc.encode(i === 0 ? CONTENT : KEEP))),
+      );
+      page.node.set(
+        PDFName.of('Resources'),
+        doc.context.obj({ Font: { F1: font.ref } }) as PDFDict,
+      );
+    }
+    const base = await doc.save({ useObjectStreams: false });
+    for (const streams of ['disable', 'generate']) {
+      const r = await qpdf(
+        ['--linearize', `--object-streams=${streams}`, '/in.pdf', '/out.pdf'],
+        { 'in.pdf': base },
+        ['out.pdf'],
+      );
+      expect(r.code === 0 || r.code === 3, r.stderr).toBe(true);
+      const bytes = r.files['out.pdf']!;
+      expect(new TextDecoder('latin1').decode(bytes.subarray(0, 1024))).toContain('/Linearized');
+      await check(bytes);
+      await redacts(bytes);
+    }
   });
 
   it('an incremental update that changes the content and appends a new section', async () => {

@@ -354,15 +354,23 @@ describe('HOLDS: attacks that the change handles', () => {
     const text = new TextDecoder('latin1').decode(base);
     const prev = Number(/startxref\s+(\d+)/.exec(text.slice(text.lastIndexOf('startxref')))![1]);
     const size = doc.context.largestObjectNumber + 1;
-    const objOffset = base.length;
-    const obj = `${pageRef.objectNumber} 0 obj\n${pageDict.toString()}\nendobj\n`;
-    const xrefOffset = objOffset + obj.length;
-    const off = String(objOffset).padStart(10, '0');
-    const tail = `xref\n${pageRef.objectNumber} 1\n${off} 00000 n \ntrailer\n<< /Size ${size} /Root ${doc.catalog ? String(doc.context.trailerInfo.Root) : ''} /Prev ${prev} >>\nstartxref\n${xrefOffset}\n%%EOF\n`;
-    const bytes = new Uint8Array([...base, ...enc.encode(obj + tail)]);
+    const root = String(doc.context.trailerInfo.Root);
+    /** The update, written after `sep` (pdf-lib ends its file without a line break). */
+    const update = (sep: string) => {
+      const objOffset = base.length + sep.length;
+      const obj = `${pageRef.objectNumber} 0 obj\n${pageDict.toString()}\nendobj\n`;
+      const off = String(objOffset).padStart(10, '0');
+      const tail = `xref\n${pageRef.objectNumber} 1\n${off} 00000 n \ntrailer\n<< /Size ${size} /Root ${root} /Prev ${prev} >>\nstartxref\n${objOffset + obj.length}\n%%EOF\n`;
+      return new Uint8Array([...base, ...enc.encode(sep + obj + tail)]);
+    };
+    // A real update starts on a new line.
+    const bytes = update('\n');
     expect((await PDFDocument.load(bytes)).getPage(0).node.has(PDFName.of('Annots'))).toBe(false);
     // qpdf reads the newest revision too, so check the raw saved bytes instead.
     const out = await redact(bytes);
     expect(new TextDecoder('latin1').decode(out.bytes)).not.toContain('OLDREVSECRET');
+    // Written straight after "%%EOF" ("%%EOF5 0 obj"), the header scan doesn't count it, so the
+    // first gate (1.6.1) refuses rather than guess which revision each reader takes.
+    await expect(redact(update(''))).rejects.toMatchObject({ code: 'invalid_input' });
   });
 });

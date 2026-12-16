@@ -201,3 +201,11 @@ removed; `ops/edit.ts` applies `removeText` items before drawing. The editor re-
 file with pdf.js (`apps/web/src/lib/existingText.ts`). Design and limits: ADR 0008. Redact area (text-only removal under a box, or the page replaced by a
 picture core checks): `packages/core/src/content/redact.ts`, ADR 0009.
 
+**Any caller of the edit op that removes something must run the removal proof before showing
+or offering the result.** Core edits what pdf-lib reads; a damaged file can be another document
+to pdf.js. A removing edit returns `EditResult.proof` (the runs removed, by id); the caller
+reads the original and the result with pdf.js (`readPage`), compares each page with
+`proofDifference` (`packages/core/src/proof.ts`), and refuses on any difference. The editor
+does this in `apps/web/src/lib/proof.ts` (`proveRemoval`), which also renders the edited pages.
+ADR 0009, "After release".
+

@@ -53,6 +53,7 @@ import {
   sweepUnreachable,
   verifyRemovals,
 } from '../content/remove.ts';
+import { canonicalizeRefs, type RefReport } from '../content/refs.ts';
 import { versionsDisagree } from '../content/versions.ts';
 import { PdfToolsError } from '../errors.ts';
 import { jpegOrientation, sniffImage, validatePng } from '../images.ts';
@@ -527,7 +528,24 @@ export async function edit(args: EditArgs, ctx: OpContext): Promise<OpOutput> {
   }
 
   return forFile(args.file.name, async () => {
-    const doc = await loadPdf(args.file.bytes);
+    // References are read as pdf.js reads them (see content/refs.ts): otherwise a page, an
+    // annotation or a part of a page that the viewer shows could be nothing to this op.
+    let refs: RefReport = { rewritten: 0, clash: false };
+    const doc = await loadPdf(args.file.bytes, { onRefs: (r) => (refs = r) });
+    const removing = (edits as unknown[]).some((e) => {
+      const kind = (e as { kind?: unknown } | null)?.kind;
+      return (
+        kind === 'redact' ||
+        kind === 'redactPage' ||
+        kind === 'removeText' ||
+        kind === 'rewriteText'
+      );
+    });
+    if (removing && refs.clash) {
+      throw bad(
+        'This file uses one object number for different parts, which PDF readers can read in different ways, so nothing can be removed from it safely.',
+      );
+    }
     if (args.pages !== undefined) {
       const seen = args.pages;
       const all = doc.getPages();
@@ -974,6 +992,13 @@ export async function edit(args: EditArgs, ctx: OpContext): Promise<OpOutput> {
       bytes = await savePdf(doc);
       ctx.progress(0.85);
       const out = await loadPdf(bytes);
+      const named = canonicalizeRefs(out.context, false);
+      if (named.rewritten > 0 || named.clash) {
+        throw new PdfToolsError(
+          'internal',
+          'The saved file names some of its parts in a way PDF readers can read differently. No file was made.',
+        );
+      }
       await verifyRemovals(out, checked);
       const outPages = out.getPages();
       for (const [i, r] of pictured) verifyPicture(out, outPages[i]!, r);

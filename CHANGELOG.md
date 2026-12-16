@@ -6,6 +6,17 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Security
+
+- Edit PDF: a **Redact area** box could leave a link under it in the saved file, with its web
+  address, when the page listed the link under the wrong generation number (`5 3 R` for object
+  `5 0`). The preview showed the link, but the redaction didn't see it, so it neither blocked
+  the text-only way nor took the link out. Edit PDF now reads such references by object
+  number, as the preview does: the link blocks the text-only way, as any annotation under a box
+  does. The same applies to pages, page content, fonts and images named this way. A file that
+  uses one object number for two different parts is refused for removal and redaction, and the
+  saved file is checked to name every part exactly.
+
 ## [1.6.0] - 2026-12-14
 
 ### Added

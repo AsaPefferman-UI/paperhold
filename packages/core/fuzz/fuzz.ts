@@ -14,7 +14,7 @@ import { fileURLToPath } from 'node:url';
 import { Worker } from 'node:worker_threads';
 import { readFixture } from '../fixtures/corpus.ts';
 import type { OpArgs, OpName } from '../src/protocol.ts';
-import { contentPdf, contentPdfs, generateContent } from './content-corpus.ts';
+import { contentPdf, contentPdfs, generateContent, wrongGenerations } from './content-corpus.ts';
 import type { Auto, CaseResult } from './fuzz-worker.ts';
 import { mutate, rng } from './mutate.ts';
 
@@ -65,7 +65,7 @@ type FileIn = { name: string; bytes: Uint8Array };
 type Case = {
   op: OpName;
   /** 'generated': a fresh random content stream each time (see generateContent). */
-  input: 'pdf' | 'image' | 'text' | 'generated' | 'font';
+  input: 'pdf' | 'image' | 'text' | 'generated' | 'font' | 'generations';
   args: (f: FileIn) => OpArgs[OpName];
   /** Filled in by the worker from an inspectText of the same file (see fuzz-worker.ts). */
   auto?: Auto;
@@ -223,6 +223,20 @@ const CASES: Case[] = [
     auto: 'rewrite',
     args: (f) => ({ file: one(f), images: [], edits: [] }),
   },
+  // References with the wrong generation, read by object number as pdf.js does (refs.ts).
+  { op: 'inspectText', input: 'generations', args: (f) => ({ file: one(f) }) },
+  {
+    op: 'edit',
+    input: 'generations',
+    auto: 'redact',
+    args: (f) => ({ file: one(f), images: [], edits: [] }),
+  },
+  {
+    op: 'edit',
+    input: 'generations',
+    auto: 'remove',
+    args: (f) => ({ file: one(f), images: [], edits: [] }),
+  },
   // A page hash that does not match must be refused with a typed error, never applied.
   {
     op: 'edit',
@@ -342,7 +356,11 @@ for (let i = 0; i < ITERATIONS; i++) {
     let base: FileIn;
     let bytes: Uint8Array;
     let applied: string[];
-    if (c.input === 'generated') {
+    if (c.input === 'generations') {
+      base = TEXT_PDFS[Math.floor(random() * TEXT_PDFS.length)]!;
+      bytes = await wrongGenerations(base.bytes, random);
+      applied = ['wrong generations'];
+    } else if (c.input === 'generated') {
       // Used as made half the time, so well-formed streams reach removal and verification.
       base = { name: 'generated.pdf', bytes: await contentPdf(generateContent(random)) };
       ({ bytes, applied } =
@@ -367,7 +385,7 @@ for (let i = 0; i < ITERATIONS; i++) {
     // In removal and rewrite cases an `internal` error means the op's own verification caught a bad
     // result: the refusal is safe, but the removal code has a bug, so it counts as a failure.
     const caught =
-      (c.auto === 'remove' || c.auto === 'rewrite') &&
+      (c.auto === 'remove' || c.auto === 'rewrite' || c.input === 'generations') &&
       r.outcome === 'typed' &&
       r.code === 'internal';
     if (r.outcome === 'ok') outcomes.ok++;

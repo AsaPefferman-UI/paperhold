@@ -474,6 +474,34 @@ export function copiesOf(before: SeenText[], after: SeenText[], phrases: string[
 /** Pages searched for other copies of removed words, at most. */
 export const SEARCH_PAGES = 2000;
 
+/** Page reads kept in flight when reading a whole file with pdf.js. */
+export const READ_AHEAD = 8;
+
+/**
+ * `read` each item, yielding the results in order while up to `ahead` reads are in flight.
+ * Every pdf.js page read is a round trip to its worker; overlapping them hides the trip, which
+ * is ~15 ms per message in some engines (WebKit on Windows), against ~1 ms of work. Once the
+ * caller stops, no further read starts; a read already started that fails later is ignored.
+ */
+export async function* readAhead<I, T>(
+  items: readonly I[],
+  read: (item: I) => Promise<T>,
+  ahead = READ_AHEAD,
+): AsyncGenerator<[I, T]> {
+  const inFlight: Promise<T>[] = [];
+  let next = 0;
+  for (const item of items) {
+    while (next < items.length && inFlight.length < ahead) {
+      const p = read(items[next++]!);
+      p.catch(() => undefined);
+      inFlight.push(p);
+    }
+    yield [item, await inFlight.shift()!];
+  }
+}
+
+const range = (n: number) => Array.from({ length: n }, (_, i) => i);
+
 export interface RemovalCheck {
   /**
    * Pages (1-based) where removed phrases can still be read, with how many of them and which
@@ -498,7 +526,7 @@ export async function checkRemoved(
 ): Promise<RemovalCheck> {
   const { openDocument } = await import('./thumbnails.ts');
   const a = await openDocument(original);
-  const b = await openDocument(saved.slice().buffer as ArrayBuffer);
+  const b = await openDocument(saved);
   const stop = () => {
     if (options.signal?.aborted) throw new PdfToolsError('cancelled');
   };
@@ -507,22 +535,22 @@ export async function checkRemoved(
     const steps = removed.size + pages;
     let done = 0;
     const step = () => options.onProgress?.(++done / steps);
-    /** Pages already read, by index, so the copies search doesn't read them again. */
-    const read = new Map<number, [SeenText[], SeenText[]]>();
-    const both = async (index: number) => {
-      const hit = read.get(index);
-      if (hit) return hit;
-      stop();
-      const pair: [SeenText[], SeenText[]] = [
-        await seenText(a.doc, index + 1),
-        await seenText(b.doc, index + 1),
-      ];
-      read.set(index, pair);
-      return pair;
+    /** Pages read or being read, by index, so the copies search doesn't read them again. */
+    const read = new Map<number, Promise<[SeenText[], SeenText[]]>>();
+    const both = (index: number) => {
+      let hit = read.get(index);
+      if (!hit) {
+        hit = (async () => {
+          stop();
+          return Promise.all([seenText(a.doc, index + 1), seenText(b.doc, index + 1)]);
+        })();
+        read.set(index, hit);
+      }
+      return hit;
     };
     const phrases = new Map<string, string[]>();
-    for (const [index, { removed: runs, all }] of removed) {
-      const [before, after] = await both(index);
+    for await (const [index, [before, after]] of readAhead([...removed.keys()], both)) {
+      const { removed: runs, all } = removed.get(index)!;
       if (!removedText(before, after, runs, all).ok) {
         throw new PdfToolsError(
           'internal',
@@ -533,12 +561,13 @@ export async function checkRemoved(
       step();
     }
     const remaining: RemovalCheck['remaining'] = [];
-    for (let n = 1; n <= pages; n++) {
-      const [before, after] = await both(n - 1);
+    for await (const [index, [before, after]] of readAhead(range(pages), both)) {
       // Pages not edited were read for this search only.
-      if (!removed.has(n - 1)) read.delete(n - 1);
+      if (!removed.has(index)) read.delete(index);
       const found = copiesOf(before, after, [...phrases.values()]);
-      if (found.length > 0) remaining.push({ page: n, count: found.length, phrases: found });
+      if (found.length > 0) {
+        remaining.push({ page: index + 1, count: found.length, phrases: found });
+      }
       step();
     }
     return { remaining, truncated: b.doc.numPages > SEARCH_PAGES };
@@ -600,12 +629,14 @@ export async function findText(
   try {
     const total = Math.min(d.doc.numPages, SEARCH_PAGES);
     const pages: PageMatches[] = [];
-    for (let n = 1; n <= total; n++) {
+    const page = async (index: number) => {
       if (options.signal?.aborted) throw new PdfToolsError('cancelled');
-      const seen = await seenText(d.doc, n);
+      return seenText(d.doc, index + 1);
+    };
+    for await (const [index, seen] of readAhead(range(total), page)) {
       const hits = matchItems(seen, query);
-      if (hits.length > 0) pages.push({ page: n - 1, seen, hits });
-      options.onProgress?.(n, total);
+      if (hits.length > 0) pages.push({ page: index, seen, hits });
+      options.onProgress?.(index + 1, total);
     }
     return { pages, truncated: d.doc.numPages > SEARCH_PAGES };
   } finally {

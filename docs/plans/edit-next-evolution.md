@@ -1,9 +1,15 @@
 # Edit PDF: next evolution (plan)
 
-- Status: v1.4 (A0–A3, C3) shipped. v1.5 built: B1, B2, B3, C1 (stateless, per page), A4; B4 not
-  done (needs LibreOffice, XeTeX and design-tool samples). v1.6 built: A5. D1 built (ADR 0009), waiting for its independent review. Owner decisions, 2026-12-09: no B5
-  fonts for now (question 3), no stored edits, so C2 is dropped (question 5), workers stay
-  stateless (question 6), and a Redact tool is wanted (question 4).
+- Status (2026-12-15, Paperhold 1.6.0 live):
+  - Shipped: A0–A3 and C3 (Paperhold 1.4.0); B1, B2, B3, A4, A5, C1 (stateless, per page) and
+    D1 Redact area after its fourth independent review (ADR 0009) (Paperhold 1.5.0); C2 keep
+    edits, opt-in (Paperhold 1.6.0). Edit text in the line's own font (ADR 0010 route 1) shipped
+    in 1.5.0 and installed fonts (route 2) in 1.6.0.
+  - In progress: C1's measurement against SPEC §7, B4 (LibreOffice, XeTeX and OCR samples; the
+    design-tool export needs the owner), the D2 spike, and D3.
+  - Owner decisions, 2026-12-09: no B5 fonts for now (question 3), workers stay stateless
+    (question 6), and a Redact tool is wanted (question 4). Question 5 (no stored edits, C2
+    dropped) was reversed by the owner on 2026-12-13: C2 was built, off by default.
 - Written against v1.3.1 (`a0dfd42`), 2026-12-08.
 - Scope: function and user experience of `/edit`. Not a rewrite of the removal engine.
 

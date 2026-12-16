@@ -3,7 +3,7 @@
 import { PDFDocument, PDFName, StandardFonts } from 'pdf-lib';
 import { describe, expect, it } from 'vitest';
 import { decodeStream } from '../src/content/page.ts';
-import { versionsDisagree } from '../src/content/versions.ts';
+import { definitions, versionsDisagree } from '../src/content/versions.ts';
 import { PDFStream } from 'pdf-lib';
 import type { EditResult } from '../src/ops/edit.ts';
 import { loadPdf } from '../src/pdf.ts';
@@ -48,6 +48,63 @@ function update(bytes: Uint8Array, num: number): Uint8Array {
     `trailer\n<< /Size ${size} /Root ${root} /Prev ${prev} >>\nstartxref\n${xref}\n%%EOF\n`;
   return new Uint8Array([...bytes, ...lat(tail)]);
 }
+
+describe('definitions', () => {
+  /** The expression it stands for, over the whole file read as latin1. */
+  const oracle = (bytes: Uint8Array) => {
+    const out = new Map<number, number[]>();
+    for (const m of str(bytes).matchAll(/(?<![\w.+-])(\d{1,10})\s+(\d{1,5})\s+obj\b/g)) {
+      const num = Number(m[1]);
+      out.set(num, [...(out.get(num) ?? []), m.index]);
+    }
+    return out;
+  };
+  // Header-shaped input: number, spaces, generation, spaces, "obj", each slot sometimes swapped
+  // for anything else, so near misses and every kind of boundary come up.
+  const DIGITS = ['0', '7', '42', '12345', '123456', '1234567890', '12345678901', '000'];
+  const SPACE = [' ', '\n', '\r', '\t', '\f', '\v', ' ', '  ', '\r\n'];
+  const OBJ = ['obj', 'obj', 'obj', 'objx', 'obj_', 'obj1', 'obj ', 'ob', 'j'];
+  const OTHER = ['.', '+', '-', '_', 'x', 'Z', '/', '<<', 'ÿ', '\u0080', '\u0085', '\0', ''];
+  const ANY = [...DIGITS, ...SPACE, ...OBJ, ...OTHER];
+
+  it('finds what the expression finds', () => {
+    let seed = 7; // mulberry32
+    const rand = (n: number) => {
+      seed = (seed + 0x6d2b79f5) >>> 0;
+      let x = Math.imul(seed ^ (seed >>> 15), seed | 1);
+      x ^= x + Math.imul(x ^ (x >>> 7), x | 61);
+      return ((x ^ (x >>> 14)) >>> 0) % n;
+    };
+    const one = (list: string[]) => {
+      const from = rand(5) === 0 ? ANY : list;
+      return from[rand(from.length)]!;
+    };
+    let found = 0;
+    for (let trial = 0; trial < 4000; trial++) {
+      let s = '';
+      for (let k = rand(5); k > 0; k--) {
+        s += [OTHER, DIGITS, SPACE, DIGITS, SPACE, OBJ].map(one).join('');
+      }
+      const bytes = lat(s);
+      const want = oracle(bytes);
+      found += want.size;
+      expect(definitions(bytes), JSON.stringify(s)).toEqual(want);
+    }
+    expect(found).toBeGreaterThan(300);
+  });
+
+  it('reads real headers, at the edges of the file too', () => {
+    expect(definitions(lat('1 0 obj\n<<>>\nendobj\n12 3 obj'))).toEqual(
+      new Map([
+        [1, [0]],
+        [12, [20]],
+      ]),
+    );
+    expect(definitions(lat('x1 0 obj -1 0 obj 1.2 0 obj 1 0 objs 1 123456 obj'))).toEqual(
+      new Map(),
+    );
+  });
+});
 
 describe('versionsDisagree', () => {
   it('is false for a file with one definition of each object', async () => {

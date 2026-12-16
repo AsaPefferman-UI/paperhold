@@ -34,7 +34,7 @@ export function useThumbnails(file: File | null, width = THUMB_WIDTH): Thumbnail
       }));
     (async () => {
       const { openDocument, renderThumbnail } = await import('./thumbnails.ts');
-      const opened = await openDocument(await file.arrayBuffer());
+      const opened = await openDocument(await file.arrayBuffer(), true);
       const doc = opened.doc;
       destroy = () => void opened.destroy();
       if (cancelled) return destroy();

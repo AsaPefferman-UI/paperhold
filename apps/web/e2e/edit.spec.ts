@@ -3,7 +3,7 @@ import { PDFDocument } from 'pdf-lib';
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import type { Page } from '@playwright/test';
-import AxeBuilder from '@axe-core/playwright';
+import AxeBuilder from './axe.ts';
 import { expect, fixture, test } from './fixtures.ts';
 
 const DONE = 'Done on this device. Nothing was uploaded.';
@@ -225,8 +225,7 @@ test('edit: ?page= opens that page', async ({ page }) => {
   await expect(page.getByRole('img', { name: 'Page 2 of 3' })).toBeVisible();
 });
 
-test('no axe violations on edit with items placed', async ({ page, browserName }) => {
-  test.skip(browserName === 'firefox', 'axe is skipped in Firefox, see a11y.spec.ts');
+test('no axe violations on edit with items placed', async ({ page }) => {
   await page.goto('/edit');
   await page.getByLabel(PICK).setInputFiles(fixture('simple.pdf'));
   await expect(page.getByRole('img', { name: 'Page 1 of 3' })).toBeVisible();
@@ -335,10 +334,7 @@ const kept = (page: Page) =>
       }),
   );
 
-test('edit: kept edits come back after a reload, and are deleted when saved', async ({
-  page,
-  browserName,
-}) => {
+test('edit: kept edits come back after a reload, and are deleted when saved', async ({ page }) => {
   await page.goto('/edit');
   await page.getByLabel(PICK).setInputFiles(fixture('simple.pdf'));
   await expect(page.getByRole('img', { name: 'Page 1 of 3' })).toBeVisible();
@@ -356,13 +352,11 @@ test('edit: kept edits come back after a reload, and are deleted when saved', as
   await page.reload();
   await page.getByLabel(PICK).setInputFiles(fixture('simple.pdf'));
   await expect(page.getByText(/There are 2 edits to this file kept on this device/)).toBeVisible();
-  if (browserName !== 'firefox') {
-    const results = await new AxeBuilder({ page })
-      .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
-      .options({ resultTypes: ['violations'] })
-      .analyze();
-    expect(results.violations).toEqual([]);
-  }
+  const results = await new AxeBuilder({ page })
+    .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
+    .options({ resultTypes: ['violations'] })
+    .analyze();
+  expect(results.violations).toEqual([]);
   await page.getByRole('button', { name: 'Restore edits' }).click();
   await expect(items(page)).toHaveCount(2);
   await expect(page.locator('.edit-text')).toHaveText(TYPED);
@@ -531,8 +525,7 @@ test('edit: edit text, with the keyboard only', async ({ page }) => {
   expect(text).not.toContain('Hello from page 1');
 });
 
-test('no axe violations on edit with existing text shown', async ({ page, browserName }) => {
-  test.skip(browserName === 'firefox', 'axe is skipped in Firefox, see a11y.spec.ts');
+test('no axe violations on edit with existing text shown', async ({ page }) => {
   await page.goto('/edit');
   await page.getByLabel(PICK).setInputFiles(fixture('simple.pdf'));
   await expect(page.getByRole('img', { name: 'Page 1 of 3' })).toBeVisible();
@@ -746,8 +739,7 @@ test('edit: drag a side handle to resize from that side', async ({ page }) => {
   expect(Number(await field(page, 'Width (%)').inputValue())).toBeCloseTo(30, 0);
 });
 
-test('no axe violations on edit while typing on the page', async ({ page, browserName }) => {
-  test.skip(browserName === 'firefox', 'axe is skipped in Firefox, see a11y.spec.ts');
+test('no axe violations on edit while typing on the page', async ({ page }) => {
   await page.goto('/edit');
   await page.getByLabel(PICK).setInputFiles(fixture('simple.pdf'));
   await expect(page.getByRole('img', { name: 'Page 1 of 3' })).toBeVisible();
@@ -896,11 +888,7 @@ test('edit: small existing text has a target at least 24 px tall', async ({ page
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375);
 });
 
-test('no axe violations on edit zoomed in, with the result shown', async ({
-  page,
-  browserName,
-}) => {
-  test.skip(browserName === 'firefox', 'axe is skipped in Firefox, see a11y.spec.ts');
+test('no axe violations on edit zoomed in, with the result shown', async ({ page }) => {
   await page.goto('/edit');
   await page.getByLabel(PICK).setInputFiles(fixture('simple.pdf'));
   await expect(page.getByRole('img', { name: 'Page 1 of 3' })).toBeVisible();
@@ -1298,8 +1286,7 @@ test('edit: Find says when the words are only inside embedded graphics', async (
   await expect(page.getByText(/was not found/)).toHaveCount(0);
 });
 
-test('no axe violations on edit with Find results shown', async ({ page, browserName }) => {
-  test.skip(browserName === 'firefox', 'axe is skipped in Firefox, see a11y.spec.ts');
+test('no axe violations on edit with Find results shown', async ({ page }) => {
   await openRaw(page, 'line.pdf', await rawPdf([LINE_PIECES]));
   await page.getByRole('search').getByLabel('Words to find').fill('number');
   await page.getByRole('search').getByRole('button', { name: 'Find' }).click();
@@ -1451,8 +1438,7 @@ test('edit: a moved item snaps to the middle of the page and shows a guide', asy
   expect(await fieldNum(page, 'From left (%)')).toBeCloseTo(35, 1);
 });
 
-test('no axe violations on edit with several items selected', async ({ page, browserName }) => {
-  test.skip(browserName === 'firefox', 'axe is skipped in Firefox, see a11y.spec.ts');
+test('no axe violations on edit with several items selected', async ({ page }) => {
   await page.goto('/edit');
   await page.getByLabel(PICK).setInputFiles(fixture('simple.pdf'));
   await expect(page.getByRole('img', { name: 'Page 1 of 3' })).toBeVisible();
@@ -1634,8 +1620,7 @@ test('edit: a redaction over a drawing needs the page turned into a picture', as
   expect((await PDFDocument.load(out)).getPageCount()).toBe(1);
 });
 
-test('no axe violations on edit with a redaction box selected', async ({ page, browserName }) => {
-  test.skip(browserName === 'firefox', 'axe is skipped in Firefox, see a11y.spec.ts');
+test('no axe violations on edit with a redaction box selected', async ({ page }) => {
   const bytes = await rawPdf([`${SECRET_LINE} 0 g 70 695 40 20 re f`]);
   await page.goto('/edit');
   await page

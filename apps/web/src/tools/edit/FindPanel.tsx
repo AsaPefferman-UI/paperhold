@@ -74,7 +74,7 @@ export function FindPanel({
     ctl.current = c;
     setStatus({ kind: 'running', done: 0, total: 0 });
     try {
-      const found = await findText((await bytes).slice(0), q, {
+      const found = await findText(await bytes, q, {
         signal: c.signal,
         onProgress: (done, total) => {
           if (!c.signal.aborted) setStatus({ kind: 'running', done, total });

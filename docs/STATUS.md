@@ -48,10 +48,84 @@ All jobs pass on `main`: typecheck, lint, unit tests, coverage, short fuzz pass,
 `pnpm audit`, licence allowlist; self-host Docker image build and Trivy scan (0 HIGH/CRITICAL);
 CodeQL. The first runs needed fixes, recorded in the CHANGELOG: a reviewed gitleaks false
 positive, nginx mainline plus `apk upgrade` for Trivy, a crash-only retry in the Lighthouse
-script, and the Firefox quarantine below.
+script, and a Firefox axe quarantine (lifted since, see Known gaps).
 
-Not runnable on the original dev machine (Windows): Firefox (`spawn UNKNOWN`) and Docker. Both
-run in CI.
+Not runnable on the original dev machine (Windows): Docker (runs in CI). Firefox's `spawn UNKNOWN`
+there comes from the Claude desktop app, which virtualizes `%LOCALAPPDATA%`: Windows cannot resolve
+Firefox's side-by-side `mozglue` assembly through it (Application event log, source SideBySide). A copy
+of the browsers outside AppData works: set `PLAYWRIGHT_BROWSERS_PATH` to it.
+
+## Edit PDF on large files (measured 2026-12-15)
+
+Plan item C1's Verify step. SPEC §7 has no target for the editor; the nearest is "thumbnail
+grid for 200 pages: first 20 thumbnails < 1 s", read here as **first page shown < 1 s**. For
+work over a second the rule is progress and cancel (CONTRIBUTING); saving has both.
+
+- **Method:** `pnpm build && pnpm perf:edit` (`apps/web/e2e/perf/edit.perf.ts`, Playwright
+  against the production build, 3 runs per file, medians below). The fixtures are generated at
+  run time (`apps/web/e2e/perf/large-files.ts`), never committed: **text-heavy**, 500 pages, 51
+  lines of Helvetica each, 0.9 MB; **image-heavy**, 183 pages of 300 dpi JPEG "scans" with a
+  caption line each, 200.1 MB. Times are taken in the page with `performance.now()`: first page
+  = file chosen until the "Page 1" picture has loaded; first outline = Existing text pressed
+  until the first outline is on the page; save = Save pressed (one piece of text removed) until
+  "Done", including core's check and the pdf.js read-back of every page.
+- **Memory:** `performance.measureUserAgentSpecificMemory()` was not usable: it needs
+  cross-origin isolation (the site sends COOP but not COEP) and Playwright's headless Chromium
+  shell lacks it, while the full Chromium build does not launch on this machine. Reported
+  instead, Chromium only: **JS heap**, the peak of `performance.memory.usedJSHeapSize` (main
+  thread, polled every 50 ms, `--enable-precise-memory-info`), and **renderer**, the renderer
+  process's peak working set from the OS (`PeakWorkingSet64`), which includes the workers,
+  pdf.js and every copy of the file. WebKit has neither, so it reports times only.
+- **Machine:** Windows 11, AMD Ryzen 9 9900X (12 cores), 62 GB RAM; Playwright 1.65.1
+  (Chromium headless shell and WebKit builds 1255 and 2388). That is much faster than SPEC's
+  "mid-range laptop (4-core, 8 GB)", so expect slower times there. WebKit here is the Windows
+  port, not Safari on macOS. Firefox does not launch on this machine.
+
+| Browser | File | First page | First outline | Save | JS heap | Renderer |
+| --- | --- | --- | --- | --- | --- | --- |
+| Chromium | text-heavy, before | 0.16 s | 0.12 s | 1.97 s | 33 MB | 556 MB |
+| Chromium | text-heavy, after | 0.18 s | 0.12 s | 1.26 s | 28 MB | 576 MB |
+| Chromium | image-heavy, before | 0.30 s | 1.70 s | 3.08 s | 1,006 MB | 2,346 MB |
+| Chromium | image-heavy, after | 0.28 s | 0.84 s | 1.99 s | 609 MB | 1,926 MB |
+| WebKit | text-heavy, before | 0.45 s | 0.19 s | 31.9 s | – | – |
+| WebKit | text-heavy, after | 0.44 s | 0.18 s | 3.46 s | – | – |
+| WebKit | image-heavy, before | 1.28 s | 1.89 s | 14.4 s | – | – |
+| WebKit | image-heavy, after | 1.20 s | 0.85 s | 2.76 s | – | – |
+
+"Before" is 1.6.0 (`8968f9e`), "after" is this change. The gap between Chromium's before and
+after on unchanged steps (first page, text-heavy outline) is run-to-run noise.
+
+What was found and fixed:
+
+- **WebKit saves were 10× slower** than Chromium: each pdf.js page read is a round trip to
+  its worker, which cost ~15 ms in WebKit against ~1 ms of work, and the read-back after a
+  save (`checkRemoved`) made 2,000 of them one after another. Reads are now kept 8 in flight
+  (`readAhead`, also used by Find across the document).
+- **The first outline on a 200 MB file took 1.7 s**, most of it in `versionsDisagree`, which
+  decoded the whole file to text and ran a regular expression over it on every page read and
+  every save (~460 ms). It now scans the bytes (~60 ms), with a property test against the
+  expression.
+- **Copies of the file:** callers copied the bytes before `openDocument`, which copies them
+  again for pdf.js; now each opening makes one copy, and buffers read for one opening are
+  handed over with no copy. Renderer peak on the 200 MB file: 2.35 → 1.93 GB.
+
+Still missed, and what it would take:
+
+- **First page of the image-heavy file in WebKit: 1.2 s** (target < 1 s). The time is pdf.js
+  decoding one 2550 × 3300 JPEG in that engine; Chromium does it in 0.3 s. Not contained: it
+  needs a smaller first drawing or pdf.js changes.
+- **Memory on large files: ~1.9 GB peak for a 200 MB file**, a risk on an 8 GB laptop and
+  likely a crash on phones. During a save, the tab holds the file read once by the editor, the
+  page view's pdf.js copy, the worker's copy and its output, and the read-back's own pdf.js
+  copies of the original and the result. Reducing it means the read-back reusing the page
+  view's open document for the original, and the worker op returning the saved file without
+  the main thread keeping a second copy; both cross `usePage`, `checkRemoved` and the
+  save flow in `Edit.tsx`.
+- **Each page read still reloads the whole file in the worker** (workers stay stateless, owner
+  decision 2026-12-09): about 0.2 s of `preflight` and 0.06 s of parsing per call on a 200 MB
+  file, plus the copy to the worker. `preflight` decodes the file to text like
+  `versionsDisagree` did, and could be scanned as bytes the same way, but it is a security guard
+  and was left as is here.
 
 ## Known gaps
 
@@ -60,12 +134,16 @@ run in CI.
   reports were not written (permission refusal in the sub-agent); the structured records are in
   `~/security-audit-skill/pdf-tools/run-1/`.
 - HEIC (HEVC) has no automated test with a real photo (no licence-clean sample).
-- Firefox on CI (first GitHub runs, Nov 2026): Firefox's page process crashes inside the axe scan
-  on random pages, a different set each run, empty pages included. All axe scans are quarantined
-  in Firefox and still run in Chromium and WebKit; every functional test runs in Firefox. Cause
-  not identified; next step is a minimal repro (axe on a static page in Playwright Firefox on
-  ubuntu-latest) to report upstream. The offline test is also skipped in Firefox because
-  Playwright's offline emulation fails navigations before the service worker answers.
+- Firefox axe workaround (Dec 2026): Firefox before 163 crashes the page process when an ARIA
+  element reflection property (`ariaLabelledByElements` and six others) is read on one element from
+  two JS worlds ([Mozilla bug 2090055](https://bugzilla.mozilla.org/show_bug.cgi?id=2090055)).
+  Playwright's `getByRole` reads it from its isolated world, then axe-core reads it from the page.
+  This was the "random" Firefox axe crash that quarantined those scans from Nov 2026. It happened on
+  Windows too. `apps/web/e2e/axe.ts` makes the page's getters return null just before a Firefox scan,
+  so axe reads the `aria-*` attributes instead. The verdicts are the same because the app never uses
+  element reflection. Remove the workaround once Playwright ships Firefox 163 or later (1.65 ships
+  159). The offline test is still skipped in Firefox because Playwright's offline emulation fails
+  navigations before the service worker answers.
 - OCR and watermark/page numbers/forms: Latin-script text only. Pages that already contain text
   are OCR'd again.
 - Performance targets in SPEC §7 (50 MB scan compress < 20 s, 3 s/page OCR on real scans) are
@@ -78,9 +156,9 @@ run in CI.
   links, so they are not redaction.
 - Edit PDF (release 2): removes or replaces text already on a page, verified twice (core and
   pdf.js) before download. Coverage measured on Chromium, Word (Acrobat), Microsoft Print to
-  PDF, pdfTeX (arXiv), Adobe Designer (IRS forms) and pdf-lib files: 96–100% of characters per
-  file. LibreOffice, XeTeX/LuaTeX, design tools and OCR output are not yet measured (ADR 0008,
-  "Coverage gate: partial").
+  PDF, pdfTeX (arXiv), Adobe Designer (IRS forms), pdf-lib, LibreOffice, XeLaTeX, LuaLaTeX,
+  InDesign, Illustrator, Antenna House and Paperhold's own OCR output: 96–100% of characters per
+  file (ADR 0008, "Coverage gate").
 - Edit PDF (release 3, 1.4): items are placed where you click or drag, text is typed on the
   page, and a Result view shows the page as it will be saved. Not done yet: a bottom sheet for
   settings on phones and pinch to zoom.

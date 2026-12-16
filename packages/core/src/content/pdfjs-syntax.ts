@@ -588,6 +588,21 @@ export function pdfjsStreamData(bytes: Uint8Array, streamAt: number): number {
 }
 
 /**
+ * Where pdf-lib 1.17 starts a stream's data, given where its keyword `stream` starts:
+ * right after `stream` followed by SP CR LF, CR LF, CR or LF (PDFObjectParser's streamEOF1-4),
+ * else right after `stream` itself. pdf.js skips to the next line instead (`pdfjsStreamData`),
+ * so the two agree only when one of those line ends follows the keyword.
+ */
+export function pdfLibStreamData(bytes: Uint8Array, streamAt: number): number {
+  const p = streamAt + 6;
+  const at = (k: number, ...b: number[]) => b.every((c, i) => bytes[k + i] === c);
+  if (at(p, 0x20, 0x0d, 0x0a)) return p + 3;
+  if (at(p, 0x0d, 0x0a)) return p + 2;
+  if (at(p, 0x0d) || at(p, 0x0a)) return p + 1;
+  return p;
+}
+
+/**
  * Whether the next token pdf.js reads at `pos` is `endstream` (Parser.makeStream checks this
  * after /Length bytes of data, and otherwise searches for the keyword itself).
  */

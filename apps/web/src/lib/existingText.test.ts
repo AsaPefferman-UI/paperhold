@@ -7,6 +7,7 @@ import {
   matchedRuns,
   matchItems,
   phraseRuns,
+  readAhead,
   lineOf,
   readingOrder,
   overlapShare,
@@ -400,3 +401,84 @@ describe('textUnder', () => {
     expect(await textUnder(d, 1, [box])).toEqual(['x']);
   });
 });
+
+describe('readAhead', () => {
+  /** Reads that finish when told to, recording how many were in flight at most. */
+  function reads() {
+    const started: number[] = [];
+    const finish = new Map<number, (v: string) => void>();
+    let inFlight = 0;
+    let most = 0;
+    const read = (n: number) => {
+      started.push(n);
+      most = Math.max(most, ++inFlight);
+      return new Promise<string>((resolve) =>
+        finish.set(n, (v) => {
+          inFlight--;
+          resolve(v);
+        }),
+      );
+    };
+    return { started, finish, read, most: () => most };
+  }
+  const tick = () => new Promise((r) => setTimeout(r, 0));
+
+  it('yields in order, keeping up to `ahead` reads in flight', async () => {
+    const r = reads();
+    const out: [number, string][] = [];
+    const done = (async () => {
+      for await (const pair of readAhead([0, 1, 2, 3, 4, 5], r.read, 3)) out.push(pair);
+    })();
+    await tick();
+    expect(r.started).toEqual([0, 1, 2]);
+    // Later pages finishing first change nothing about the order.
+    r.finish.get(2)!('c');
+    r.finish.get(1)!('b');
+    await tick();
+    expect(out).toEqual([]);
+    r.finish.get(0)!('a');
+    await tick();
+    expect(out).toEqual([
+      [0, 'a'],
+      [1, 'b'],
+      [2, 'c'],
+    ]);
+    for (const n of [3, 4, 5]) r.finish.get(n)!(String(n));
+    await done;
+    expect(out.map(([n]) => n)).toEqual([0, 1, 2, 3, 4, 5]);
+    expect(r.most()).toBe(3);
+  });
+
+  it('stops starting reads when the caller stops, and ignores later failures', async () => {
+    const started: number[] = [];
+    const read = async (n: number) => {
+      started.push(n);
+      await tick();
+      if (n > 0) throw new Error(`page ${n}`);
+      return n;
+    };
+    for await (const [n] of readAhead(range(100), read, 4)) {
+      expect(n).toBe(0);
+      break;
+    }
+    await tick();
+    await tick();
+    expect(started).toEqual([0, 1, 2, 3]);
+  });
+
+  it('passes a failure on in its turn', async () => {
+    const read = async (n: number) => {
+      if (n === 2) throw new Error('page 2');
+      return n;
+    };
+    const seen: number[] = [];
+    await expect(
+      (async () => {
+        for await (const [n] of readAhead(range(6), read, 4)) seen.push(n);
+      })(),
+    ).rejects.toThrow('page 2');
+    expect(seen).toEqual([0, 1]);
+  });
+});
+
+const range = (n: number) => Array.from({ length: n }, (_, i) => i);

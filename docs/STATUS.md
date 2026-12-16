@@ -53,6 +53,78 @@ script, and the Firefox quarantine below.
 Not runnable on the original dev machine (Windows): Firefox (`spawn UNKNOWN`) and Docker. Both
 run in CI.
 
+## Edit PDF on large files (measured 2026-12-15)
+
+Plan item C1's Verify step. SPEC §7 has no target for the editor; the nearest is "thumbnail
+grid for 200 pages: first 20 thumbnails < 1 s", read here as **first page shown < 1 s**. For
+work over a second the rule is progress and cancel (CONTRIBUTING); saving has both.
+
+- **Method:** `pnpm build && pnpm perf:edit` (`apps/web/e2e/perf/edit.perf.ts`, Playwright
+  against the production build, 3 runs per file, medians below). The fixtures are generated at
+  run time (`apps/web/e2e/perf/large-files.ts`), never committed: **text-heavy**, 500 pages, 51
+  lines of Helvetica each, 0.9 MB; **image-heavy**, 183 pages of 300 dpi JPEG "scans" with a
+  caption line each, 200.1 MB. Times are taken in the page with `performance.now()`: first page
+  = file chosen until the "Page 1" picture has loaded; first outline = Existing text pressed
+  until the first outline is on the page; save = Save pressed (one piece of text removed) until
+  "Done", including core's check and the pdf.js read-back of every page.
+- **Memory:** `performance.measureUserAgentSpecificMemory()` was not usable: it needs
+  cross-origin isolation (the site sends COOP but not COEP) and Playwright's headless Chromium
+  shell lacks it, while the full Chromium build does not launch on this machine. Reported
+  instead, Chromium only: **JS heap**, the peak of `performance.memory.usedJSHeapSize` (main
+  thread, polled every 50 ms, `--enable-precise-memory-info`), and **renderer**, the renderer
+  process's peak working set from the OS (`PeakWorkingSet64`), which includes the workers,
+  pdf.js and every copy of the file. WebKit has neither, so it reports times only.
+- **Machine:** Windows 11, AMD Ryzen 9 9900X (12 cores), 62 GB RAM; Playwright 1.65.1
+  (Chromium headless shell and WebKit builds 1255 and 2388). That is much faster than SPEC's
+  "mid-range laptop (4-core, 8 GB)", so expect slower times there. WebKit here is the Windows
+  port, not Safari on macOS. Firefox does not launch on this machine.
+
+| Browser | File | First page | First outline | Save | JS heap | Renderer |
+| --- | --- | --- | --- | --- | --- | --- |
+| Chromium | text-heavy, before | 0.16 s | 0.12 s | 1.97 s | 33 MB | 556 MB |
+| Chromium | text-heavy, after | 0.18 s | 0.12 s | 1.26 s | 28 MB | 576 MB |
+| Chromium | image-heavy, before | 0.30 s | 1.70 s | 3.08 s | 1,006 MB | 2,346 MB |
+| Chromium | image-heavy, after | 0.28 s | 0.84 s | 1.99 s | 609 MB | 1,926 MB |
+| WebKit | text-heavy, before | 0.45 s | 0.19 s | 31.9 s | – | – |
+| WebKit | text-heavy, after | 0.44 s | 0.18 s | 3.46 s | – | – |
+| WebKit | image-heavy, before | 1.28 s | 1.89 s | 14.4 s | – | – |
+| WebKit | image-heavy, after | 1.20 s | 0.85 s | 2.76 s | – | – |
+
+"Before" is 1.6.0 (`8968f9e`), "after" is this change. The gap between Chromium's before and
+after on unchanged steps (first page, text-heavy outline) is run-to-run noise.
+
+What was found and fixed:
+
+- **WebKit saves were 10× slower** than Chromium: each pdf.js page read is a round trip to
+  its worker, which cost ~15 ms in WebKit against ~1 ms of work, and the read-back after a
+  save (`checkRemoved`) made 2,000 of them one after another. Reads are now kept 8 in flight
+  (`readAhead`, also used by Find across the document).
+- **The first outline on a 200 MB file took 1.7 s**, most of it in `versionsDisagree`, which
+  decoded the whole file to text and ran a regular expression over it on every page read and
+  every save (~460 ms). It now scans the bytes (~60 ms), with a property test against the
+  expression.
+- **Copies of the file:** callers copied the bytes before `openDocument`, which copies them
+  again for pdf.js; now each opening makes one copy, and buffers read for one opening are
+  handed over with no copy. Renderer peak on the 200 MB file: 2.35 → 1.93 GB.
+
+Still missed, and what it would take:
+
+- **First page of the image-heavy file in WebKit: 1.2 s** (target < 1 s). The time is pdf.js
+  decoding one 2550 × 3300 JPEG in that engine; Chromium does it in 0.3 s. Not contained: it
+  needs a smaller first drawing or pdf.js changes.
+- **Memory on large files: ~1.9 GB peak for a 200 MB file**, a risk on an 8 GB laptop and
+  likely a crash on phones. During a save, the tab holds the file read once by the editor, the
+  page view's pdf.js copy, the worker's copy and its output, and the read-back's own pdf.js
+  copies of the original and the result. Reducing it means the read-back reusing the page
+  view's open document for the original, and the worker op returning the saved file without
+  the main thread keeping a second copy; both cross `usePage`, `checkRemoved` and the
+  save flow in `Edit.tsx`.
+- **Each page read still reloads the whole file in the worker** (workers stay stateless, owner
+  decision 2026-12-09): about 0.2 s of `preflight` and 0.06 s of parsing per call on a 200 MB
+  file, plus the copy to the worker. `preflight` decodes the file to text like
+  `versionsDisagree` did, and could be scanned as bytes the same way, but it is a security guard
+  and was left as is here.
+
 ## Known gaps
 
 - The security audit could not execute code (no OS sandbox), cover WASM internals, or see

@@ -54,7 +54,8 @@ export function useResult(
       const bytes = await make.current(ctl.signal);
       if (ctl.signal.aborted) return;
       const { openDocument } = await import('../../lib/thumbnails.ts');
-      const o = await openDocument(bytes);
+      // `produce` makes a new buffer each time: pdf.js can have it without a copy.
+      const o = await openDocument(bytes, true);
       destroy = o.destroy;
       if (ctl.signal.aborted) return void destroy();
       setOpened({ key, doc: o.doc });

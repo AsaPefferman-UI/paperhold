@@ -256,7 +256,12 @@ it:
 1. `pageTreeProblem` (in `readersDisagree`) refuses a /Count that differs from the leaves
    under it, a kid that is not an indirect /Page or /Pages (pdf.js takes a dictionary without
    /Kids as a page; pdf-lib skips it), a node reached twice (a cycle or a shared kid), and a
-   /Page with /Kids.
+   /Page with /Kids. It also refuses a page with /Annots anywhere up its /Parent chain (the
+   review of #57, B1): pdf.js reads /Annots as inheritable (`Page.annotations`, up the /Parent
+   chain to an object met before), pdf-lib only from the page, so a link or comment on a
+   /Pages node showed in the preview under a text-only box that core judged empty, and stayed
+   in the download. Refused whether or not the page has /Annots of its own, so an edit that
+   empties the page's own can't uncover the inherited ones.
 2. For every removal, not only redaction boxes, the editor sends pdf.js's page count and every
    page's object, and core refuses unless they are its own list (`checkPages`). Core requires
    the list on every removing edit, covering every page once.

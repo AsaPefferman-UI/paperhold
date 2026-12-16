@@ -24,6 +24,9 @@ All notable changes to this project are documented here. The format is based on
   - the table points somewhere other than the object Edit PDF read;
   - the page tree could list different pages to different readers (a page count that doesn't
     match the pages under it, a page without its type, or the same page listed twice);
+  - a page takes links or comments from the page tree above it (`/Annots` on a `/Pages`
+    node): the preview shows them on the page and Edit PDF didn't see them, so a text-only
+    Redact box over one kept the link or comment, address and text included, in the download;
   - a stream's stated length is missing, or differs from the data Edit PDF read (the two can
     then end the stream in different places);
   - a stream's data doesn't start on the line after the word `stream` (a space before the line

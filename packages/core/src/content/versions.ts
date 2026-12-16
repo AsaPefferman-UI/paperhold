@@ -16,6 +16,7 @@ import {
   PDFArray,
   PDFContext,
   PDFDict,
+  PDFHexString,
   PDFName,
   PDFNumber,
   PDFInvalidObject,
@@ -24,6 +25,7 @@ import {
   PDFRawStream,
   PDFRef,
   PDFStream,
+  PDFString,
   decodePDFRawStream,
 } from 'pdf-lib';
 import { decodeMismatch, inflateCapped } from './page.ts';
@@ -1060,8 +1062,8 @@ export function orderProblem(ctx: PDFContext, root: PDFRef): string | null {
     if (file instanceof PDFRawStream && fontFileKind(file) !== null) return null;
     const names = new Set<string>();
     for (const n of [
-      nameOf(descriptor?.get(PDFName.of('FontName'))),
-      nameOf(font.get(PDFName.of('BaseFont'))),
+      fontName(ctx, descriptor?.get(PDFName.of('FontName'))),
+      fontName(ctx, font.get(PDFName.of('BaseFont'))),
     ]) {
       if (n === undefined) continue;
       const normal = n.replaceAll(/[,_]/g, '-').replaceAll(/\s/g, '');
@@ -1250,6 +1252,17 @@ export function readersDisagree(bytes: Uint8Array, ctx: PDFContext): string | nu
   return null;
 }
 
+/**
+ * A font's name as pdf.js reads it: a name, or a string (translateFont turns a string /FontName
+ * or /BaseFont into a name, and keys its system-font cache by it; review 13).
+ */
+function fontName(ctx: PDFContext, o: PDFObject | undefined): string | undefined {
+  const v = o instanceof PDFRef ? ctx.lookup(o) : o;
+  if (v instanceof PDFName) return v.decodeText();
+  if (v instanceof PDFString || v instanceof PDFHexString) return v.decodeText();
+  return undefined;
+}
+
 /** The standard 14 fonts' names. */
 const STANDARD_14 = new Set([
   'Times-Roman',
@@ -1293,6 +1306,12 @@ interface MetFont {
  *    resource it lacks, or draws something that reaches a font or a form without /Resources
  *    (drawn with its caller's resources).
  *
+ * A font name may be a name or a string (pdf.js reads both). A widget on the pictured page
+ * brings the fonts of its field's /DR (inherited through /Parent) and the form's /DR: with no
+ * appearance stream, the viewer draws it from its /DA with them (review 13). Rule 2 reads no
+ * font file: a file that starts as a font program and then fails to parse falls back to a
+ * system font, so a file is no proof of being embedded.
+ *
  * The same font object on both sides is no problem: only different objects are conflated.
  */
 export function pictureProblem(ctx: PDFContext, root: PDFRef, pictured: PDFDict[]): string | null {
@@ -1325,7 +1344,7 @@ export function pictureProblem(ctx: PDFContext, root: PDFRef, pictured: PDFDict[
       dict.get(PDFName.of('BaseFont')),
       font?.get(PDFName.of('BaseFont')),
     ]) {
-      const n = nameOf(o);
+      const n = fontName(ctx, o);
       if (n === undefined) continue;
       names.add(
         n
@@ -1458,6 +1477,29 @@ export function pictureProblem(ctx: PDFContext, root: PDFRef, pictured: PDFDict[
   const own = new Map<PDFDict, Map<PDFDict, MetFont>>();
   for (const page of pictured) {
     const start: PDFObject[] = [page];
+    // A widget with no appearance (with /NeedAppearances) is drawn by the viewer from its /DA,
+    // loading the font from its field's /DR (inherited through /Parent) and the form's /DR:
+    // with a widget on the page, those fonts are the page's own too (review 13).
+    const annots = look(page.get(PDFName.of('Annots')));
+    const widgets = (annots instanceof PDFArray ? annots.asArray() : [])
+      .map((a) => dictOf(a))
+      .filter(
+        (d): d is PDFDict =>
+          d !== undefined &&
+          (nameOf(d.get(PDFName.of('Subtype'))) === 'Widget' || d.has(PDFName.of('FT'))),
+      );
+    if (widgets.length > 0) {
+      const form = dictOf(dictOf(root)?.get(PDFName.of('AcroForm')));
+      const dr = form?.get(PDFName.of('DR'));
+      if (dr) start.push(dr);
+      for (const w of widgets) {
+        for (let f: PDFDict | undefined = w, n = 0; f && n < 64; n++) {
+          const own = f.get(PDFName.of('DR'));
+          if (own) start.push(own);
+          f = dictOf(f.get(PDFName.of('Parent')));
+        }
+      }
+    }
     // Inherited attributes (resources, most of all) are drawn as the page's own.
     for (let up = dictOf(page.get(PDFName.of('Parent'))), n = 0; up && n < 64; n++) {
       const inherited = up.get(PDFName.of('Resources'));

@@ -470,14 +470,24 @@ picture way, strict rules now hold between each pictured page and the rest of th
 
 The same font object on both sides passes. The removal gate (`orderProblem`) keeps its rules;
 for B2 only, a font file now counts as embedded only when it starts as a font program pdf.js
-recognises (`fontFileKind`, after `getFontFileType`); a file that starts right and fails further
-in is not modelled. The cost is real: in the review 12 sweep (78 files: the samples, the
-watermarked copies and the fixtures), rule 1 refuses picturing any page of every Chromium,
-pdfLaTeX, LuaLaTeX and XeLaTeX file with more than one page (16 files). Those producers
-write one descriptor per font and a font dictionary per subset range, on different pages. Rule 2
-refuses Paperhold's own merge of a file with itself, since the copies are different
-dictionaries with one name. Rule 3 refuses no sample. Nothing else is refused, and the gate change
-refuses no sample. For those files the text-only way is left.
+recognises (`fontFileKind`, after `getFontFileType`). That is a header check and no more: a
+file that starts right and then fails to parse falls back to a system font, so rule 2 reads no
+font file at all.
+
+The thirteenth review found two more ways in, both through the picture way: font names written
+as strings (pdf.js turns a string /FontName or /BaseFont into a name, and the rules read only
+names), and a widget on the pictured page with no appearance stream, which pdf.js draws from
+its /DA with a font from its field's /DR (inherited through /Parent) or the form's /DR, fonts
+the page's walk never reached. Both rules now read a string name as a name, and a page with a
+widget counts the form's /DR and its fields' /DR fonts as its own.
+
+**The cost is plain: picturing is refused on many ordinary files.** In the reviewer's sweep of
+106 real files, 18 are refused: Chromium and Google Docs 7, TeX 4, Paperhold's merged outputs
+6, Word 2016 1, Microsoft Print to PDF 1. These producers share one font descriptor across
+fonts on different pages, or merge copies of one font under one name. In my sweep (78 files:
+the samples, the watermarked copies and the fixtures), every multi-page Chromium, pdfLaTeX,
+LuaLaTeX and XeLaTeX file is refused on every page. Refusing is safe: those files keep the
+text-only way, and the picture way for them is left for a later release.
 
 ## Amendment 1 (2026-12-15): annotations under a box
 

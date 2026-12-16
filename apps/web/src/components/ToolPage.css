@@ -56,4 +56,25 @@
       min-width: 0;
     }
   }
+
+  /* A notice with more to say: a short lead, the rest behind a disclosure in regular weight. */
+  .notice-lead {
+    margin: 0;
+  }
+
+  .notice-more {
+    margin-top: var(--space-2);
+    font-weight: 400;
+
+    & summary {
+      cursor: pointer;
+      font-weight: 600;
+      color: var(--primary);
+    }
+
+    & p {
+      margin: var(--space-2) 0 0;
+      max-inline-size: 70ch;
+    }
+  }
 }

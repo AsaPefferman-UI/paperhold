@@ -82,12 +82,28 @@
     gap: var(--space-2);
     min-height: 2.75rem;
     padding: var(--space-2) var(--space-5);
-    border: 1px solid transparent;
+    /* A button without a variant: the folder's ground colour, never the browser's grey. */
+    border: 1px solid var(--paper-edge);
+    background: var(--manila-ground);
+    color: var(--ink);
     font-weight: 700;
     text-decoration: none;
+
+    &:hover:not(:where(:disabled)) {
+      background: color-mix(in oklab, var(--manila) 35%, var(--manila-ground));
+    }
+
+    /* Disabled looks it (a quiet Undo with nothing to undo looked the same as one that works). */
+    &:disabled {
+      cursor: not-allowed;
+      background: var(--paper);
+      border-color: color-mix(in oklab, var(--paper-edge) 55%, var(--paper));
+      color: var(--ink-soft);
+    }
   }
 
   .button-primary {
+    border-color: transparent;
     background: var(--primary);
     color: var(--on-primary);
 
@@ -117,7 +133,7 @@
     color: var(--ink);
     border-color: var(--paper-edge);
 
-    &:hover {
+    &:hover:not(:where(:disabled)) {
       background: var(--manila-ground);
     }
   }

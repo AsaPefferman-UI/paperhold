@@ -21,7 +21,7 @@ import {
   type KeyboardEvent,
   type PointerEvent,
 } from 'react';
-import { Icon } from '../components/Icon.tsx';
+import { Icon, type IconName } from '../components/Icon.tsx';
 import { RunPanel } from '../components/RunPanel.tsx';
 import { SingleFile } from '../components/SingleFile.tsx';
 import { ToolPage } from '../components/ToolPage.tsx';
@@ -115,6 +115,22 @@ type SavedResult = EditResult & { check?: RemovalCheck };
 const ZOOMS = [1, 1.5, 2, 3];
 /** Widest the page is drawn, in CSS pixels (the device pixel ratio is applied on top, up to 2). */
 const MAX_DRAW = 2400;
+
+/** The icon on each "add" tool's button. */
+const TOOL_ICONS: Record<Kind, IconName> = {
+  text: 'text',
+  image: 'image',
+  rectangle: 'rectangle',
+  ellipse: 'ellipse',
+  line: 'line',
+  highlight: 'highlight',
+  cover: 'cover',
+  tick: 'check',
+  cross: 'remove',
+  redact: 'redact',
+};
+/** Tools whose icon says it all; the others show their word too. */
+const ICON_ONLY = new Set<Kind>(['rectangle', 'ellipse', 'line', 'highlight', 'tick', 'cross']);
 
 const LEAVE_MESSAGE =
   'You have edits that are not saved. If you leave, you will lose your changes. Continue?';
@@ -1803,10 +1819,64 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
   const ptWidth = view.info?.width ?? 612;
   const ptHeight = view.info?.height ?? 792;
 
+  /** One "add" tool: arms it for a click or drag on the page; the keyboard puts it in the middle. */
+  const toolButton = (kind: Kind) => {
+    const { label } = KINDS.find((k) => k.kind === kind)!;
+    // Plain shapes and marks show only their icon (named for screen readers, with a tooltip);
+    // the rest keep their word, as their icon alone would not say what they do.
+    const iconOnly = ICON_ONLY.has(kind);
+    return (
+      <button
+        key={kind}
+        type="button"
+        className={iconOnly ? 'button edit-tool-icon' : 'button'}
+        aria-label={iconOnly ? label : undefined}
+        title={iconOnly ? label : undefined}
+        aria-pressed={kind === 'image' ? undefined : armed === kind}
+        onClick={(e) => {
+          if (kind === 'image') {
+            disarm();
+            imageInput.current?.click();
+          } else if (e.detail === 0 || armed === kind) {
+            // Keyboard, or a second click: put it in the middle of the page.
+            disarm();
+            add(kind);
+          } else {
+            arm(kind, label);
+          }
+        }}
+      >
+        <Icon name={TOOL_ICONS[kind]} />
+        {!iconOnly && ` ${label}`}
+      </button>
+    );
+  };
+
   return (
     <ToolPage
       tool={tool}
-      notice="Removing text takes the text you select out of the page itself, and the saved file is read back to check it is gone and to look for other copies of the same words in the pages’ text. It does not reach words in pictures (such as scans), embedded graphics, form fields, comments, bookmarks, attachments, the document’s properties or hidden application data, and the file’s fonts may still hold the letter shapes they used. A cover box only hides what is under it: covered text can still be selected, copied or found by search. Neither is a certified redaction tool."
+      notice={
+        // Short enough to read before choosing a file; every caveat stays one click away (and
+        // the settings repeat the ones for Cover, Redact area and Existing text when used).
+        <>
+          <p className="notice-lead">
+            Removing text takes it out of the file. A cover box only hides what is under it. Neither
+            is certified redaction.
+          </p>
+          <details className="notice-more">
+            <summary>What removal does and does not reach</summary>
+            <p>
+              Removing text takes the text you select out of the page itself, and the saved file is
+              read back to check it is gone and to look for other copies of the same words in the
+              pages’ text. It does not reach words in pictures (such as scans), embedded graphics,
+              form fields, comments, bookmarks, attachments, the document’s properties or hidden
+              application data, and the file’s fonts may still hold the letter shapes they used. A
+              cover box only hides what is under it: covered text can still be selected, copied or
+              found by search. Neither is a certified redaction tool.
+            </p>
+          </details>
+        </>
+      }
     >
       <section className="sheet edit-wide" aria-labelledby="step-file">
         <h2 id="step-file">1. Choose a PDF</h2>
@@ -1859,68 +1929,61 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
           <h2 id="step-edit">2. Edit the pages</h2>
           <div className="edit-top" ref={top}>
             <div className="edit-bar cluster">
-              <div role="group" aria-label="Add to this page" className="edit-add cluster">
-                {KINDS.map(({ kind, label }) => (
+              <div role="group" aria-label="Add to this page" className="edit-add">
+                <div role="group" aria-label="Add" className="edit-tools cluster">
+                  {(['text', 'image', 'rectangle', 'ellipse', 'line', 'highlight'] as const).map(
+                    toolButton,
+                  )}
+                </div>
+                <div role="group" aria-label="Fill in" className="edit-tools cluster">
+                  {toolButton('tick')}
+                  {toolButton('cross')}
                   <button
-                    key={kind}
                     type="button"
                     className="button"
-                    aria-pressed={kind === 'image' ? undefined : armed === kind}
-                    onClick={(e) => {
-                      if (kind === 'image') {
-                        disarm();
-                        imageInput.current?.click();
-                      } else if (e.detail === 0 || armed === kind) {
-                        // Keyboard, or a second click: put it in the middle of the page.
-                        disarm();
-                        add(kind);
-                      } else {
-                        arm(kind, label);
-                      }
+                    // The full name for screen readers and voice control; it contains the word shown.
+                    aria-label="Today’s date"
+                    onClick={() => {
+                      disarm();
+                      addDate();
                     }}
                   >
-                    {label}
+                    <Icon name="calendar" /> Date
                   </button>
-                ))}
-                <button
-                  type="button"
-                  className="button"
-                  onClick={() => {
-                    disarm();
-                    addDate();
-                  }}
-                >
-                  Today’s date
-                </button>
-                <button
-                  type="button"
-                  className="button"
-                  onClick={() => {
-                    disarm();
-                    setSigning(true);
-                  }}
-                >
-                  Signature
-                </button>
-                <button
-                  type="button"
-                  className="button"
-                  aria-pressed={textMode}
-                  onClick={() => {
-                    disarm();
-                    boxedEarly.current = null;
-                    setMode('edit');
-                    setTextMode(!textMode);
-                    setSelectedRuns([]);
-                    say(
-                      textMode
-                        ? 'Existing text hidden.'
-                        : 'Existing text shown. Pick a piece of text on the page or in “Text on this page” to remove or edit it.',
-                    );
-                  }}
-                >
-                  Existing text
-                </button>
+                  <button
+                    type="button"
+                    className="button"
+                    onClick={() => {
+                      disarm();
+                      setSigning(true);
+                    }}
+                  >
+                    <Icon name="signature" /> Signature
+                  </button>
+                </div>
+                <div role="group" aria-label="Hide or remove" className="edit-tools cluster">
+                  {toolButton('cover')}
+                  {toolButton('redact')}
+                  <button
+                    type="button"
+                    className="button"
+                    aria-pressed={textMode}
+                    onClick={() => {
+                      disarm();
+                      boxedEarly.current = null;
+                      setMode('edit');
+                      setTextMode(!textMode);
+                      setSelectedRuns([]);
+                      say(
+                        textMode
+                          ? 'Existing text hidden.'
+                          : 'Existing text shown. Pick a piece of text on the page or in “Text on this page” to remove or edit it.',
+                      );
+                    }}
+                  >
+                    <Icon name="textSelect" /> Existing text
+                  </button>
+                </div>
                 <SignatureDialog
                   open={signing}
                   onClose={() => setSigning(false)}

@@ -70,9 +70,36 @@
     --gap: var(--space-2);
   }
 
-  /* Twelve tools: narrower buttons keep the sticky bar short. */
+  /* Thirteen tools in three groups (add, fill in, hide or remove), split by a hairline, so
+     they fit one row on a laptop and the sticky bar stays short. */
+  .edit-add {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-2) var(--space-3);
+  }
+
+  .edit-tools {
+    --gap: var(--space-1);
+  }
+
+  /* The hairline between groups only where they share a row; on a phone they wrap. */
+  @container (min-width: 46rem) {
+    .edit-tools + .edit-tools {
+      padding-inline-start: var(--space-3);
+      border-inline-start: 1px solid var(--paper-edge);
+    }
+  }
+
   .edit-add .button {
-    padding-inline: var(--space-3);
+    gap: var(--space-1);
+    padding-inline: var(--space-2);
+    font-size: 0.9375rem;
+  }
+
+  .edit-add .edit-tool-icon {
+    width: 2.75rem;
+    padding-inline: 0;
   }
 
   /* "Existing text" is a toggle: show when it is on. */
@@ -379,6 +406,19 @@
       max-height: calc(100vh - var(--edit-bar-height, 0px) - var(--space-5));
       overflow-y: auto;
       overscroll-behavior: contain;
+
+      /* A fade at the panel's bottom edge while there is more below, so settings cut off by
+         the edge read as "scroll for more". It ends the panel, so once scrolled to the end it
+         fades only empty paper. */
+      &::after {
+        content: '';
+        position: sticky;
+        bottom: 0;
+        height: var(--space-7);
+        margin-top: calc(-1 * var(--space-5));
+        background: linear-gradient(to bottom, transparent, var(--paper) 85%);
+        pointer-events: none;
+      }
     }
   }
 

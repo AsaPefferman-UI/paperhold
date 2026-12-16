@@ -27,6 +27,7 @@ import {
   decodePDFRawStream,
 } from 'pdf-lib';
 import { decodeMismatch, inflateCapped } from './page.ts';
+import { pdfjsObject, type PdfjsValue } from './pdfjs-syntax.ts';
 
 /** Sections followed along /Prev, at most. */
 const MAX_SECTIONS = 1000;
@@ -443,113 +444,82 @@ function tableObject(
   }
 }
 
-const WHITE = new Set([0, 9, 10, 12, 13, 32]);
-const DELIM = new Set([...'()<>[]{}/%'].map((c) => c.charCodeAt(0)));
-const HEX_UPPER = /^[0-9A-F]{2}$/;
-
 /**
- * Why one object's source, starting at `start`, may read differently in pdf.js and pdf-lib, or
- * null. pdf-lib re-serializes every object it doesn't copy (dictionaries, arrays, names,
- * keywords) in its own spelling, so a token the two read differently changes the download for
- * pdf.js (review 6). Two such shapes are known:
- * - a name with `#` not followed by two uppercase hex digits: pdf.js also decodes lowercase
- *   `#6a` and splits a malformed `#2#41` differently, while pdf-lib 1.17 decodes only
- *   `#[0-9A-F]{2}` and writes the rest back as `#23`;
- * - `true`, `false` or `null` run into other characters (`[truefalse]`): pdf-lib matches the
- *   keyword without a delimiter, pdf.js reads one unknown word.
- * The scan reads like pdf.js's lexer: comments, literal and hex strings are skipped, and it
- * stops once the top-level object is complete, or at `stream` (the data is copied as stored).
+ * Why pdf.js may read pdf-lib's rewrite of the object whose source starts at `start` other than
+ * it read the source, or null. pdf-lib re-serializes every object it doesn't copy
+ * (dictionaries, arrays, names, numbers, keywords, and every stream's dictionary) in its own
+ * spelling, so a token the two read differently changes the download for pdf.js (review 6:
+ * `/G#6a`, `[truefalse]`; review 7: `[8 0 R0]`, a reference only pdf-lib sees). Rather than
+ * list such tokens, this reads the source with a mirror of pdf.js's lexer and parser
+ * (`pdfjsObject`), parses it with pdf-lib, serializes what pdf-lib read, and reads that with the
+ * mirror too: the two readings must be the same. For a stream only the dictionary is compared,
+ * without /Length (pdf-lib writes the data's length; `lengthProblem` checks it was the same),
+ * and pdf-lib is given only the bytes before the keyword `stream`, so it doesn't copy the data.
+ * Numbers may differ in the last bits: pdf.js and pdf-lib turn decimals into doubles slightly
+ * differently.
  */
 export function syntaxProblem(bytes: Uint8Array, start: number): string | null {
-  let i = start;
-  let depth = 0;
-  let seen = false; // a complete top-level value was read
-  const end = bytes.length;
-  while (i < end) {
-    const c = bytes[i]!;
-    if (WHITE.has(c)) {
-      i++;
-      continue;
-    }
-    if (seen && depth === 0) {
-      // After the object: "endobj", or "stream" for a stream; nothing else is read here.
-      return null;
-    }
-    if (c === 0x25) {
-      while (i < end && bytes[i] !== 10 && bytes[i] !== 13) i++;
-      continue;
-    }
-    if (c === 0x28) {
-      let level = 0;
-      for (; i < end; i++) {
-        const k = bytes[i]!;
-        if (k === 0x5c) i++;
-        else if (k === 0x28) level++;
-        else if (k === 0x29 && --level === 0) break;
-      }
-      i++;
-      if (depth === 0) seen = true;
-      continue;
-    }
-    if (c === 0x3c && bytes[i + 1] === 0x3c) {
-      depth++;
-      i += 2;
-      continue;
-    }
-    if (c === 0x3e && bytes[i + 1] === 0x3e) {
-      depth--;
-      i += 2;
-      if (depth === 0) seen = true;
-      continue;
-    }
-    if (c === 0x3c) {
-      while (i < end && bytes[i] !== 0x3e) i++;
-      i++;
-      if (depth === 0) seen = true;
-      continue;
-    }
-    if (c === 0x5b) {
-      depth++;
-      i++;
-      continue;
-    }
-    if (c === 0x5d) {
-      depth--;
-      i++;
-      if (depth === 0) seen = true;
-      continue;
-    }
-    if (c === 0x2f) {
-      let j = i + 1;
-      while (j < end && !WHITE.has(bytes[j]!) && !DELIM.has(bytes[j]!)) j++;
-      const name = latin1(bytes, i + 1, j);
-      for (let k = name.indexOf('#'); k >= 0; k = name.indexOf('#', k + 1)) {
-        if (!HEX_UPPER.test(name.slice(k + 1, k + 3))) {
-          return `the name /${name} has a # escape pdf.js and pdf-lib read differently`;
-        }
-      }
-      i = j;
-      if (depth === 0) seen = true;
-      continue;
-    }
-    if (DELIM.has(c)) {
-      i++; // a stray delimiter ({, }, ) or >): pdf.js and pdf-lib both skip or fail on it
-      continue;
-    }
-    let j = i;
-    while (j < end && !WHITE.has(bytes[j]!) && !DELIM.has(bytes[j]!)) j++;
-    const word = latin1(bytes, i, j);
-    if (word === 'stream' || word === 'endobj') return null;
-    if (/^(true|false|null)./.test(word)) {
-      return `the word "${word.slice(0, 20)}" runs a keyword into other characters`;
-    }
-    i = j;
-    // A number may be the first of "n g R"; the object is complete at depth 0 anyway once
-    // something else follows, which the next pass sees.
-    if (depth === 0 && !/^[+-]?[\d.]/.test(word)) seen = true;
-    else if (depth === 0 && word === 'R') seen = true;
+  const theirs = pdfjsObject(bytes, start);
+  if (!theirs) return "pdf.js can't read it";
+  const end = theirs.streamAt ?? bytes.length;
+  let obj: PDFObject;
+  try {
+    obj = PDFObjectParser.forBytes(bytes.subarray(start, end), PDFContext.create()).parseObject();
+  } catch {
+    return "pdf-lib can't read it";
+  }
+  const out = new Uint8Array(obj.sizeInBytes());
+  obj.copyBytesInto(out, 0);
+  const ours = pdfjsObject(out, 0);
+  const strip = (v: PdfjsValue): PdfjsValue =>
+    theirs.streamAt !== undefined && typeof v === 'object' && v !== null && 'dict' in v
+      ? { dict: v.dict.filter(([k]) => k !== 'Length') }
+      : v;
+  const before = strip(theirs.value);
+  const after = ours && ours.streamAt === undefined ? strip(ours.value) : undefined;
+  if (after === undefined || !sameValue(before, after)) {
+    return `pdf.js would read pdf-lib's rewrite of it differently (${describeDifference(before, after)})`;
   }
   return null;
+}
+
+/** Two readings are the same, numbers within rounding. */
+function sameValue(a: PdfjsValue, b: PdfjsValue): boolean {
+  if (typeof a === 'number' || typeof b === 'number') {
+    return (
+      typeof a === 'number' &&
+      typeof b === 'number' &&
+      (a === b || Math.abs(a - b) <= 1e-12 * Math.max(1, Math.abs(a)))
+    );
+  }
+  if (a === null || b === null || typeof a !== 'object' || typeof b !== 'object') return a === b;
+  if (Array.isArray(a) || Array.isArray(b)) {
+    return (
+      Array.isArray(a) &&
+      Array.isArray(b) &&
+      a.length === b.length &&
+      a.every((x, i) => sameValue(x, b[i]!))
+    );
+  }
+  if ('dict' in a || 'dict' in b) {
+    return (
+      'dict' in a &&
+      'dict' in b &&
+      a.dict.length === b.dict.length &&
+      a.dict.every(([k, v], i) => b.dict[i]![0] === k && sameValue(v, b.dict[i]![1]))
+    );
+  }
+  return JSON.stringify(a) === JSON.stringify(b);
+}
+
+/** A short pointer to where two readings first differ, for whoever debugs a refusal. */
+function describeDifference(a: PdfjsValue, b: PdfjsValue | undefined): string {
+  const x = JSON.stringify(a) ?? 'nothing';
+  const y = JSON.stringify(b) ?? 'nothing';
+  let i = 0;
+  while (i < x.length && x[i] === y[i]) i++;
+  const from = Math.max(0, i - 20);
+  return `${x.slice(from, i + 30)} vs ${y.slice(from, i + 30)}`;
 }
 
 /** The object written "num gen obj" at `offset` (whitespace before it allowed), or null. */

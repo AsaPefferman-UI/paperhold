@@ -322,6 +322,19 @@ export interface PdfjsDrawingPage {
   getOperatorList(): Promise<{ fnArray: number[]; argsArray: unknown[] }>;
   objs: PdfjsObjects;
   commonObjs: PdfjsObjects;
+  /** The crop box, in default user space. */
+  view: number[];
+  userUnit: number;
+  rotate: number;
+}
+
+/**
+ * The document's optional content configuration as pdf.js renders with it
+ * (`doc.getOptionalContentConfig({ intent: 'display' })`): whether a group or membership
+ * dictionary named in an `OC` marker is shown.
+ */
+export interface PdfjsOptionalContent {
+  isVisible(group: unknown): boolean;
 }
 
 /**
@@ -361,16 +374,35 @@ async function sha256(bytes: Uint8Array): Promise<string> {
 }
 
 /**
- * What pdf.js draws on a page: one canonical string per operator of its operator list, with
- * every object pdf.js sends separately (fonts, images, masks, patterns) replaced by a digest
- * of its content. Two files whose pages draw the same have equal readings, whatever ids and
- * load order pdf.js used; any reader mismatch that changes a drawing changes the reading
- * (review 6: a name, a keyword or a parameter pdf-lib wrote back in another spelling).
+ * What pdf.js draws on a page, as it renders it in the editor's preview: one canonical string
+ * per operator of its operator list (`AnnotationMode.ENABLE`, so annotation appearances are
+ * included, Hidden and NoView ones left out, and form appearances pdf.js generates for
+ * /NeedAppearances included), with every object pdf.js sends separately (fonts, images,
+ * masks, patterns, Type 3 glyphs) replaced by a digest of its content. Two files whose pages
+ * draw the same have equal readings, whatever ids and load order pdf.js used.
+ *
+ * The operator list is not all a render uses. What else pdf.js 6.5 reads when it renders a
+ * page, and how each is covered (ADR 0009, review 7):
+ * - the optional content configuration (the catalog's /OCProperties): whether each `OC`
+ *   marker's content is shown is decided at render time. Each marker's reading ends in
+ *   ` oc:shown` or ` oc:hidden`, from `optionalContent`, so a group shown in one file and
+ *   hidden in the other differs;
+ * - the viewport: the crop box (`view`), /UserUnit and /Rotate, the first reading;
+ * - whether the page's resources use blend modes (pdf.js then draws on a transparent canvas
+ *   and composites it on white): pdf.js reads it from the page's resources, not the list. Not
+ *   compared: it changes pixels only when a blend mode is drawn, and that blend mode is in the
+ *   list; the resources are reached objects, so the first gate (`syntaxProblem`) checks pdf.js
+ *   reads them as written;
+ * - the app's render options (scale, background, page colours), the same for both files.
+ * So: a reader mismatch that changes what the page shows changes the reading, as long as it
+ * reaches the render through one of these (review 6: a name, a keyword or a parameter pdf-lib
+ * wrote back in another spelling; review 7: an optional content group listed differently).
  * `fonts` caches font digests across the pages of one document.
  * Image data must arrive as bytes: open the document with `isOffscreenCanvasSupported: false`.
  */
 export async function readDrawing(
   page: PdfjsDrawingPage,
+  optionalContent: PdfjsOptionalContent,
   fonts: Map<string, Promise<string>> = new Map(),
 ): Promise<string[]> {
   const list = await page.getOperatorList();
@@ -402,7 +434,17 @@ export async function readDrawing(
     return got;
   };
   const texts = await canonical(list.argsArray, fetch);
-  return texts.map((t, i) => `${list.fnArray[i]} ${t}`);
+  const view = JSON.stringify([page.view, page.userUnit, page.rotate]);
+  return [
+    `view ${view}`,
+    ...texts.map((t, i) => {
+      const args = list.argsArray[i];
+      // beginMarkedContentProps with tag OC: pdf.js's canvas asks the config (`isVisible`).
+      const oc = Array.isArray(args) && args[0] === 'OC';
+      const shown = oc ? (optionalContent.isVisible(args[1]) ? ' oc:shown' : ' oc:hidden') : '';
+      return `${list.fnArray[i]} ${t}${shown}`;
+    }),
+  ];
 }
 
 /** Buffers larger than this many bytes are compared by SHA-256, smaller ones in full. */
@@ -519,8 +561,17 @@ async function canonical(
 /** Why two readings of a page's drawing (`readDrawing`) differ, or null when they are equal. */
 export function drawingDifference(before: string[], after: string[]): string | null {
   const n = Math.min(before.length, after.length);
-  for (let i = 0; i < n; i++) {
-    if (before[i] !== after[i]) return `drawing operation ${i + 1} differs`;
+  if (before[0] !== after[0] && before[0]?.startsWith('view ')) {
+    return 'its crop box, unit or turn differs';
+  }
+  const shown = / oc:(shown|hidden)$/;
+  for (let i = 1; i < n; i++) {
+    const [x, y] = [before[i]!, after[i]!];
+    if (x === y) continue;
+    if (shown.test(x) && x.replace(shown, '') === y.replace(shown, '')) {
+      return `optional content at drawing operation ${i} is ${shown.exec(y)![1]} in the saved file`;
+    }
+    return `drawing operation ${i} differs`;
   }
   if (before.length !== after.length) {
     return `it draws ${after.length} operations instead of ${before.length}`;

@@ -342,11 +342,38 @@ catalog, not in the list. Both halves are closed:
    | Fonts, images, masks, patterns, Type 3 glyphs, sent outside the list | `readDrawing`, by digest |
    | Optional content config: `/OCProperties /D` (`/BaseState`, `/ON`, `/OFF`), each group's `/Usage /View /ViewState`, membership dictionaries (`/P`, `/VE`), for page content and annotations with `/OC` | `readDrawing`: each `OC` marker reads `oc:shown` or `oc:hidden` from `getOptionalContentConfig({ intent: 'display' })`, the object the canvas asks |
    | Viewport: crop box, `/UserUnit`, `/Rotate` | `readDrawing`'s first entry; size and turn also in `proofDifference` |
-   | Page uses blend modes (`transparency`: pdf.js draws on a transparent canvas, then composites on white) | Not compared: read from the page's resources, not public. It changes pixels only when a blend mode is drawn, which is in the list; the resources are reached objects, so `syntaxProblem` checks pdf.js reads them as written |
+   | `transparency`, sent with StartRenderPage (`hasBlendModes`: the page's own ExtGStates and forms name a blend mode, used or not, skipping any pdf.js can't fetch). When set, pdf.js draws on a transparent canvas and composites it on white, so a blend mode drawn anywhere, a Type 3 glyph's own resources included, blends differently | `readDrawing`'s second entry: pdf.js's own flag, read by wrapping `PDFPageProxy._startRenderPage` (not public API; a page whose flag doesn't arrive is refused). Review 7 left it uncompared, reasoning that a blend mode that matters is in the list; review 8 showed an unused ExtGState flips the flag |
+   | The rest of StartRenderPage (`pageProxyId`, `cacheKey`) and the operator list chunks' `separateAnnots` | Internal ids; `separateAnnots` matters only with an `annotationCanvasMap` or the HTML form layer, which the preview doesn't use |
+   | pdf.js's renderer worker (`RenderFrame`, `InitializeGraphics`, `ExecuteOperatorList`), where the browser has one | Executes the same inputs elsewhere: the list, the flag, the optional content config and the objects above |
+   | Standard font and CMap data (`FetchBinaryData`), annotation storage | The app's own files, the same for both; the proof's documents are fresh, so their annotation storage is empty |
    | Annotation fields the HTML layer uses (form values, links) | `proofDifference` compares annotations on every page; the preview doesn't use the HTML form layer |
    | Render options (scale, background, page colours) | The app's, the same for both files |
 
    Pages with removals are rendered, so all of these reach the pixel comparison there.
+
+The eighth review found four ways for pdf.js and pdf-lib to read a resource differently, each
+used to flip `transparency` through an ExtGState page 2 lists and never uses, while the
+operator list stayed the same (a Type 3 glyph filled white with blend mode Difference: black on
+the white page, white on the transparent one):
+
+1. pdf.js parses object stream member *i* only up to member *i + 1*'s offset
+   (`fetchCompressed`); pdf-lib reads on. `/Normal1` was `/Normal` to pdf.js.
+2. Offsets out of order make pdf.js throw for every member of the stream, and `hasBlendModes`
+   skips what it can't fetch; pdf-lib reads them.
+3. The last member of an object stream with no filter runs, in pdf.js, to the end of the file
+   (`makeSubStream` with no length): `/Normal` + `endstream` was one name.
+4. The gate read a classic trailer's `/Prev`, `/Root` and `/XRefStm` with regular
+   expressions, so `/Note (/Prev N)` counted.
+
+Fixed in the gate: object stream members are read as pdf.js bounds them, and `syntaxProblem`
+compares pdf.js's reading of those bytes (for the last member of an unfiltered stream, the file
+to its end) with pdf.js's reading of pdf-lib's rewrite; offsets that don't increase, and an
+object listed twice in one stream, are refused; object headers (an `obj.5` or `obj5` word is
+refused), classic tables with their trailers, and cross-reference stream dictionaries are read
+with the mirror (`pdfjsHeader`, `pdfjsXrefTable`, `pdfjsObjStmHeader`), and a /Prev,
+/XRefStm, /W, /Index, /Length or decode parameter that pdf.js would resolve as a reference is
+refused. And in the proof, independently: pdf.js's own `transparency` flag is compared on every
+page without removals, so each of the four is also refused by the proof alone.
 
 Text and annotations are compared on every page, and drawings on every page without
 removals. Cost of the proof (`perf:edit`, 2 runs): 500 pages 1.6–1.8 s in Chromium and

@@ -4,7 +4,8 @@
 // runs core reports it removed (`proofDifference` in core). Pages with removals are also
 // rendered and compared outside the removed runs. Every other page must draw the same: its
 // pdf.js operator list, with fonts and images compared by digest (`readDrawing`, review 6),
-// each optional content marker shown or hidden as the render would, and its crop box (review 7).
+// each optional content marker shown or hidden as the render would, its crop box (review 7),
+// and pdf.js's own transparency flag for the page (review 8).
 // Any difference refuses: core and pdf.js read the file as different documents, so what was
 // removed may not be what the user saw.
 // The proof checks that nothing ELSE changed. That the removed text is gone, on every page

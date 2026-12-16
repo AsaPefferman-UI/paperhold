@@ -427,15 +427,20 @@ async function sha256(bytes: Uint8Array): Promise<string> {
  *   ` oc:shown` or ` oc:hidden`, from `optionalContent`, so a group shown in one file and
  *   hidden in the other differs;
  * - the viewport: the crop box (`view`), /UserUnit and /Rotate, the first reading;
- * - whether the page's resources use blend modes (pdf.js then draws on a transparent canvas
- *   and composites it on white): pdf.js reads it from the page's resources, not the list. Not
- *   compared: it changes pixels only when a blend mode is drawn, and that blend mode is in the
- *   list; the resources are reached objects, so the first gate (`syntaxProblem`) checks pdf.js
- *   reads them as written;
+ * - `transparency`, which pdf.js sends with StartRenderPage before the list: whether the
+ *   page's own ExtGStates and forms name a blend mode (`hasBlendModes`: used or not, skipping
+ *   any it can't fetch). When set, pdf.js draws the page on a transparent canvas and composites
+ *   it on white, so a blend mode drawn anywhere (a Type 3 glyph's own resources, say) blends
+ *   with transparency instead of white (review 8). The second reading is pdf.js's own flag,
+ *   read by wrapping `_startRenderPage` (`withTransparency`);
  * - the app's render options (scale, background, page colours), the same for both files.
  * So: a reader mismatch that changes what the page shows changes the reading, as long as it
  * reaches the render through one of these (review 6: a name, a keyword or a parameter pdf-lib
- * wrote back in another spelling; review 7: an optional content group listed differently).
+ * wrote back in another spelling; review 7: an optional content group listed differently;
+ * review 8: an unused ExtGState that flips `transparency`). The rest of what pdf.js sends
+ * (StartRenderPage's ids, `separateAnnots`, which matters only with an annotation canvas map
+ * or the form layer, the renderer worker, which runs the same inputs, and the app's font data)
+ * is listed in ADR 0009.
  * `fonts` caches font digests across the pages of one document.
  * Image data must arrive as bytes: open the document with `isOffscreenCanvasSupported: false`.
  */
@@ -444,7 +449,7 @@ export async function readDrawing(
   optionalContent: PdfjsOptionalContent,
   fonts: Map<string, Promise<string>> = new Map(),
 ): Promise<string[]> {
-  const list = await page.getOperatorList();
+  const list = await withTransparency(page);
   const local = new Map<string, Promise<string>>();
   const fetch = (id: string): Promise<string> => {
     const cache = id.startsWith('g_') ? fonts : local;
@@ -476,6 +481,7 @@ export async function readDrawing(
   const view = JSON.stringify([page.view, page.userUnit, page.rotate]);
   return [
     `view ${view}`,
+    `transparency ${list.transparency}`,
     ...texts.map((t, i) => {
       const args = list.argsArray[i];
       // beginMarkedContentProps with tag OC: pdf.js's canvas asks the config (`isVisible`).
@@ -484,6 +490,37 @@ export async function readDrawing(
       return `${list.fnArray[i]} ${t}${shown}`;
     }),
   ];
+}
+
+/**
+ * The page's operator list, and the `transparency` flag pdf.js sends with it. pdf.js 6.5 gives
+ * the flag only to `PDFPageProxy._startRenderPage`, so that method is wrapped for the call.
+ * Throws when pdf.js doesn't call it (another pdf.js version, or a list pdf.js had cached):
+ * the page then can't be compared, and the proof refuses.
+ */
+async function withTransparency(
+  page: PdfjsDrawingPage,
+): Promise<{ fnArray: number[]; argsArray: unknown[]; transparency: boolean }> {
+  // `PDFPageProxy._startRenderPage(transparency, cacheKey)`: private in pdf.js's types.
+  const hooked = page as unknown as {
+    _startRenderPage?: (transparency: boolean, cacheKey: unknown) => void;
+  };
+  const start = hooked._startRenderPage;
+  if (typeof start !== 'function') throw new Error('pdf.js gives no transparency flag');
+  const own = Object.hasOwn(page, '_startRenderPage');
+  let transparency: unknown;
+  hooked._startRenderPage = function (this: unknown, flag: boolean, cacheKey: unknown) {
+    transparency = flag;
+    start.call(this, flag, cacheKey);
+  };
+  try {
+    const list = await page.getOperatorList();
+    if (typeof transparency !== 'boolean') throw new Error('pdf.js sent no transparency flag');
+    return { ...list, transparency };
+  } finally {
+    if (own) hooked._startRenderPage = start;
+    else delete hooked._startRenderPage;
+  }
 }
 
 /** Buffers larger than this many bytes are compared by SHA-256, smaller ones in full. */
@@ -600,20 +637,22 @@ async function canonical(
 /** Why two readings of a page's drawing (`readDrawing`) differ, or null when they are equal. */
 export function drawingDifference(before: string[], after: string[]): string | null {
   const n = Math.min(before.length, after.length);
-  if (before[0] !== after[0] && before[0]?.startsWith('view ')) {
-    return 'its crop box, unit or turn differs';
+  if (before[0] !== after[0]) return 'its crop box, unit or turn differs';
+  if (before[1] !== after[1]) {
+    // pdf.js draws one on a transparent canvas, composited on white, and the other on white.
+    return `pdf.js's transparency flag is ${after[1]?.endsWith('true') ? 'on' : 'off'} in the saved file`;
   }
   const shown = / oc:(shown|hidden)$/;
-  for (let i = 1; i < n; i++) {
+  for (let i = 2; i < n; i++) {
     const [x, y] = [before[i]!, after[i]!];
     if (x === y) continue;
     if (shown.test(x) && x.replace(shown, '') === y.replace(shown, '')) {
-      return `optional content at drawing operation ${i} is ${shown.exec(y)![1]} in the saved file`;
+      return `optional content at drawing operation ${i - 1} is ${shown.exec(y)![1]} in the saved file`;
     }
-    return `drawing operation ${i} differs`;
+    return `drawing operation ${i - 1} differs`;
   }
   if (before.length !== after.length) {
-    return `it draws ${after.length} operations instead of ${before.length}`;
+    return `it draws ${after.length - 2} operations instead of ${before.length - 2}`;
   }
   return null;
 }

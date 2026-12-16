@@ -27,7 +27,15 @@ import {
   decodePDFRawStream,
 } from 'pdf-lib';
 import { decodeMismatch, inflateCapped } from './page.ts';
-import { pdfjsObject, type PdfjsValue } from './pdfjs-syntax.ts';
+import {
+  pdfjsEndstreamAt,
+  pdfjsHeader,
+  pdfjsObjStmHeader,
+  pdfjsObject,
+  pdfjsStreamData,
+  pdfjsXrefTable,
+  type PdfjsValue,
+} from './pdfjs-syntax.ts';
 
 /** Sections followed along /Prev, at most. */
 const MAX_SECTIONS = 1000;
@@ -169,19 +177,23 @@ function readTables(bytes: Uint8Array): Table | null {
     if (visited.has(offset)) continue;
     if (visited.size >= MAX_SECTIONS || offset >= bytes.length) return null;
     visited.add(offset);
-    const head = latin1(bytes, offset, offset + 64);
-    if (head.startsWith('xref')) {
-      if (!readTable(bytes, offset, set, queue, setRoot)) return null;
-    } else if (/^\d+\s+\d+\s+obj\b/.test(head)) {
-      if (!readStream(bytes, offset, set, queue, setRoot)) return null;
-    } else {
+    // As pdf.js's readXRef: "xref" starts a table, "num gen obj" a stream.
+    const header = pdfjsHeader(bytes, offset);
+    if (header) {
+      if (!readStream(bytes, header.body, set, queue, setRoot)) return null;
+    } else if (!readTable(bytes, offset, set, queue, setRoot)) {
       return null;
     }
   }
   return table;
 }
 
-/** A classic "xref" table and its trailer. */
+/**
+ * A classic "xref" table and its trailer, read with the mirror of pdf.js's parser
+ * (`pdfjsXrefTable`), so what pdf.js doesn't read as /Prev, /XRefStm or /Root (in a string,
+ * say: review 8) isn't taken as one. A /Prev or /XRefStm that is not a direct integer is
+ * refused: pdf.js would resolve a reference, with the table not yet read.
+ */
 function readTable(
   bytes: Uint8Array,
   offset: number,
@@ -189,42 +201,40 @@ function readTable(
   queue: number[],
   setRoot: (root: string) => void,
 ): boolean {
-  const line = /\s*(\d+)\s+(\d+)\s*[\r\n]/y;
-  const entry = /(\d{10})\s(\d{5})\s([nf])/y;
-  // Read in windows: a section is 20 bytes per entry.
-  const text = latin1(bytes, offset + 4, offset + 4 + 64 * 1024 * 1024);
-  let pos = 0;
-  for (;;) {
-    line.lastIndex = pos;
-    const sub = line.exec(text);
-    if (!sub) break;
-    pos = line.lastIndex;
-    const first = Number(sub[1]);
-    const count = Number(sub[2]);
-    for (let k = 0; k < count; k++) {
-      while (pos < text.length && /\s/.test(text[pos]!)) pos++;
-      entry.lastIndex = pos;
-      const e = entry.exec(text);
-      if (!e) return false;
-      pos = entry.lastIndex;
-      set(
-        first + k,
-        e[3] === 'n'
-          ? { type: 1, offset: Number(e[1]), third: Number(e[2]) }
-          : { type: 0, offset: 0, third: 0 },
-      );
-    }
+  const table = pdfjsXrefTable(bytes, offset);
+  if (!table) return false;
+  for (const e of table.entries) {
+    // pdf.js throws on a table whose object 0 is in use.
+    if (e.num === 0 && !e.free) return false;
+    set(
+      e.num,
+      e.free ? { type: 0, offset: 0, third: 0 } : { type: 1, offset: e.offset, third: e.gen },
+    );
   }
-  const rest = text.slice(pos, pos + 4096);
-  if (!/^\s*trailer/.test(rest)) return false;
-  const trailer = rest.slice(0, rest.search(/startxref|\bxref\b/) >>> 0 || rest.length);
-  // A hybrid file's /XRefStm lists the objects in object streams; newer than /Prev.
-  const root = /\/Root\s+(\d+)\s+(\d+)\s+R/.exec(trailer);
-  if (root) setRoot(`${root[1]} ${root[2]}`);
-  const stm = /\/XRefStm\s+(\d+)/.exec(trailer);
-  if (stm) queue.unshift(Number(stm[1]));
-  const prev = /\/Prev\s+(\d+)/.exec(trailer);
-  if (prev) queue.push(Number(prev[1]));
+  return trailerLinks(table.trailer, queue, setRoot, true);
+}
+
+/** /Root, /Prev and (for a classic trailer) /XRefStm from a trailer read by the mirror. */
+function trailerLinks(
+  dict: Map<string, PdfjsValue>,
+  queue: number[],
+  setRoot: (root: string) => void,
+  classic: boolean,
+): boolean {
+  const root = dict.get('Root');
+  if (root && typeof root === 'object' && 'ref' in root) setRoot(root.ref);
+  const int = (v: PdfjsValue | undefined) => typeof v === 'number' && Number.isInteger(v) && v >= 0;
+  const stm = dict.get('XRefStm');
+  if (classic && stm !== undefined) {
+    if (!int(stm)) return false;
+    // A hybrid file's /XRefStm lists the objects in object streams; newer than /Prev.
+    queue.unshift(stm as number);
+  }
+  const prev = dict.get('Prev');
+  if (prev !== undefined) {
+    if (!int(prev)) return false;
+    queue.push(prev as number);
+  }
   return true;
 }
 
@@ -262,104 +272,105 @@ function unpredict(data: Uint8Array, columns: number): Uint8Array | null {
   return out;
 }
 
-/** A cross-reference stream object. */
+/**
+ * A cross-reference stream object whose body starts at `body`. Its dictionary is read with the
+ * mirror of pdf.js's parser (review 8: pdf-lib's reading could differ), and every value used
+ * must be direct: pdf.js would resolve a reference with the table not yet read. The data are
+ * /Length bytes after the line that holds `stream`, and `endstream` must follow, so pdf.js
+ * doesn't search for the end itself.
+ */
 function readStream(
   bytes: Uint8Array,
-  offset: number,
+  body: number,
   set: (num: number, e: Entry) => void,
   queue: number[],
   setRoot: (root: string) => void,
 ): boolean {
-  const head = /^\d+\s+\d+\s+obj\b/.exec(latin1(bytes, offset, offset + 64))!;
-  try {
-    const parser = PDFObjectParser.forBytes(
-      bytes.subarray(offset + head[0].length),
-      PDFContext.create(),
-    );
-    const stream = parser.parseObject();
-    if (!(stream instanceof PDFRawStream)) return false;
-    const dict = stream.dict;
-    if (dict.get(PDFName.of('Type')) !== PDFName.of('XRef')) return false;
-    const ints = (key: string) => {
-      const a = dict.get(PDFName.of(key));
-      if (!(a instanceof PDFArray)) return null;
-      const out = a.asArray().map((v) => (v instanceof PDFNumber ? v.asNumber() : NaN));
-      return out.every((v) => Number.isInteger(v) && v >= 0) ? out : null;
-    };
-    const w = ints('W');
-    if (!w || w.length !== 3 || w.some((v) => v > 8)) return false;
-    const size = dict.get(PDFName.of('Size'));
-    const index = ints('Index') ?? (size instanceof PDFNumber ? [0, size.asNumber()] : null);
-    if (!index || index.length % 2 !== 0) return false;
-    let data = stream.contents;
-    const filter = dict.get(PDFName.of('Filter'));
-    const flate = PDFName.of('FlateDecode');
-    if (
-      filter === flate ||
-      (filter instanceof PDFArray && filter.size() === 1 && filter.get(0) === flate)
-    ) {
+  const read = pdfjsObject(bytes, body);
+  if (!read || read.streamAt === undefined) return false;
+  const value = read.value;
+  if (typeof value !== 'object' || value === null || !('dict' in value)) return false;
+  const dict = new Map(value.dict);
+  const name = (v: PdfjsValue | undefined) =>
+    v && typeof v === 'object' && 'name' in v ? v.name : undefined;
+  const int = (v: PdfjsValue | undefined) =>
+    typeof v === 'number' && Number.isInteger(v) && v >= 0 ? v : undefined;
+  const ints = (key: string) => {
+    const a = dict.get(key);
+    if (!Array.isArray(a)) return null;
+    const out = a.map((v) => int(v) ?? NaN);
+    return out.every((v) => !Number.isNaN(v)) ? out : null;
+  };
+  if (name(dict.get('Type')) !== 'XRef') return false;
+  const w = ints('W');
+  if (!w || w.length !== 3 || w.some((v) => v > 8)) return false;
+  const size = int(dict.get('Size'));
+  const index = dict.has('Index') ? ints('Index') : size !== undefined ? [0, size] : null;
+  if (!index || index.length % 2 !== 0) return false;
+  const length = int(dict.get('Length'));
+  if (length === undefined) return false;
+  const start = pdfjsStreamData(bytes, read.streamAt);
+  if (start + length > bytes.length || !pdfjsEndstreamAt(bytes, start + length)) return false;
+  let data = bytes.subarray(start, start + length);
+  // pdf.js reads /F and /DP before /Filter and /DecodeParms: refuse rather than guess.
+  if (dict.has('F') || dict.has('DP')) return false;
+  const filter = dict.get('Filter');
+  if (filter !== undefined) {
+    const one = Array.isArray(filter) && filter.length === 1 ? filter[0] : filter;
+    if (name(one) !== 'FlateDecode') return false;
+    try {
       data = inflateCapped(data, MAX_XREF_BYTES);
-    } else if (filter !== undefined) return false;
-    // pdf.js reads /F and /DP before /Filter and /DecodeParms: refuse rather than guess.
-    if (dict.has(PDFName.of('F')) || dict.has(PDFName.of('DP'))) return false;
-    let parms = dict.get(PDFName.of('DecodeParms'));
-    // One filter in an array takes its parameters from an array too.
-    if (filter instanceof PDFArray && parms instanceof PDFArray && parms.size() === 1) {
-      parms = parms.get(0);
+    } catch {
+      return false;
     }
-    if (parms !== undefined && !(parms instanceof PDFDict)) return false;
-    if (parms instanceof PDFDict) {
-      // unpredict handles one 8-bit colour per sample, as xref streams use.
-      const colors = parms.get(PDFName.of('Colors'));
-      const bits = parms.get(PDFName.of('BitsPerComponent')) ?? parms.get(PDFName.of('BPC'));
-      if (colors !== undefined && !(colors instanceof PDFNumber && colors.asNumber() === 1)) {
-        return false;
-      }
-      if (bits !== undefined && !(bits instanceof PDFNumber && bits.asNumber() === 8)) return false;
-      const predictor = parms.get(PDFName.of('Predictor'));
-      const columns = parms.get(PDFName.of('Columns'));
-      // An indirect value can't be resolved here, but pdf.js would resolve it.
-      if (predictor !== undefined && !(predictor instanceof PDFNumber)) return false;
-      if (columns !== undefined && !(columns instanceof PDFNumber)) return false;
-      const p = predictor instanceof PDFNumber ? predictor.asNumber() : 1;
-      if (p >= 10) {
-        const un = unpredict(data, columns instanceof PDFNumber ? columns.asNumber() : 1);
-        if (!un) return false;
-        data = un;
-      } else if (p !== 1) return false;
-    }
-    const width = w[0]! + w[1]! + w[2]!;
-    let at = 0;
-    const field = (n: number, fallback: number) => {
-      if (n === 0) return fallback;
-      let v = 0;
-      for (let k = 0; k < n; k++) v = v * 256 + data[at++]!;
-      return v;
-    };
-    for (let i = 0; i < index.length; i += 2) {
-      for (let k = 0; k < index[i + 1]!; k++) {
-        if (at + width > data.length) return false;
-        const type = field(w[0]!, 1);
-        const second = field(w[1]!, 0);
-        const third = field(w[2]!, 0);
-        set(
-          index[i]! + k,
-          type === 1
-            ? { type: 1, offset: second, third }
-            : type === 2
-              ? { type: 2, offset: second, third }
-              : { type: 0, offset: 0, third: 0 },
-        );
-      }
-    }
-    const root = dict.get(PDFName.of('Root'));
-    if (root instanceof PDFRef) setRoot(`${root.objectNumber} ${root.generationNumber}`);
-    const prev = dict.get(PDFName.of('Prev'));
-    if (prev instanceof PDFNumber) queue.push(prev.asNumber());
-    return true;
-  } catch {
-    return false;
   }
+  let parms = dict.get('DecodeParms');
+  // One filter in an array takes its parameters from an array too.
+  if (Array.isArray(filter) && Array.isArray(parms) && parms.length === 1) parms = parms[0];
+  if (parms !== undefined && parms !== null) {
+    if (typeof parms !== 'object' || !('dict' in parms)) return false;
+    const p = new Map(parms.dict);
+    // unpredict handles one 8-bit colour per sample, as xref streams use.
+    const colors = p.get('Colors');
+    const bits = p.get('BitsPerComponent') ?? p.get('BPC');
+    if (colors !== undefined && colors !== 1) return false;
+    if (bits !== undefined && bits !== 8) return false;
+    const predictor = p.get('Predictor');
+    const columns = p.get('Columns');
+    if (predictor !== undefined && int(predictor) === undefined) return false;
+    if (columns !== undefined && int(columns) === undefined) return false;
+    const pr = int(predictor) ?? 1;
+    if (pr >= 10) {
+      const un = unpredict(data, int(columns) ?? 1);
+      if (!un) return false;
+      data = un;
+    } else if (pr !== 1) return false;
+  }
+  const width = w[0]! + w[1]! + w[2]!;
+  let at = 0;
+  const field = (n: number, fallback: number) => {
+    if (n === 0) return fallback;
+    let v = 0;
+    for (let k = 0; k < n; k++) v = v * 256 + data[at++]!;
+    return v;
+  };
+  for (let i = 0; i < index.length; i += 2) {
+    for (let k = 0; k < index[i + 1]!; k++) {
+      if (at + width > data.length) return false;
+      const type = field(w[0]!, 1);
+      const second = field(w[1]!, 0);
+      const third = field(w[2]!, 0);
+      set(
+        index[i]! + k,
+        type === 1
+          ? { type: 1, offset: second, third }
+          : type === 2
+            ? { type: 2, offset: second, third }
+            : { type: 0, offset: 0, third: 0 },
+      );
+    }
+  }
+  return trailerLinks(dict, queue, setRoot, false);
 }
 
 /**
@@ -386,13 +397,30 @@ export function versionsDisagree(bytes: Uint8Array): boolean {
 /** Objects compared at most; past it the file counts as disagreeing. */
 const MAX_COMPARED = 1_000_000;
 
-type Pack = { data: Uint8Array; first: number; pairs: number[] } | { problem: string } | null;
+/**
+ * An object stream as both readers see it: the decoded data pdf-lib parses each member from
+ * (to its end), and, per member, the bytes pdf.js parses it from (XRef.fetchCompressed: up to
+ * the next member's offset; the last member to the end of the decoded data, or, for a stream
+ * with no filter, to the end of the FILE, `Stream.makeSubStream` with no length).
+ */
+type Pack =
+  | {
+      data: Uint8Array;
+      first: number;
+      nums: number[];
+      offsets: number[];
+      /** pdf.js's source for the last member: the bytes and where the decoded data start. */
+      tail: [Uint8Array, number];
+    }
+  | { problem: string }
+  | null;
 
 /**
  * pdf.js's object for `num`, read where the table says: null when it can't be read there, or
- * a problem when its object stream may decode differently in pdf.js (`decodeMismatch`). The
- * object stream is decoded with pdf-lib's own decoder, which is what pdf-lib read, so a
- * mismatch must be refused rather than compared.
+ * a problem when its object stream may decode differently in pdf.js (`decodeMismatch`) or
+ * pdf.js reads its members differently. The object stream is decoded with pdf-lib's own
+ * decoder, which is what pdf-lib read, so a mismatch must be refused rather than compared.
+ * `src` is where pdf-lib parses the object; `pdfjs` is the source pdf.js parses it from.
  */
 function tableObject(
   bytes: Uint8Array,
@@ -400,48 +428,95 @@ function tableObject(
   num: number,
   ctx: PDFContext,
   packs: Map<number, Pack>,
-): { gen: number; obj: PDFObject; src: [Uint8Array, number] } | { problem: string } | null {
+):
+  | { gen: number; obj: PDFObject; src: [Uint8Array, number]; pdfjs: [Uint8Array, number] }
+  | { problem: string }
+  | null {
   const e = table.entries.get(num);
   if (!e || e.type === 0) return null;
-  if (e.type === 1) return plainAt(bytes, e.offset, num, e.third, ctx);
+  if (e.type === 1) {
+    const plain = plainAt(bytes, e.offset, num, e.third, ctx);
+    return plain && { ...plain, pdfjs: plain.src };
+  }
   let pack = packs.get(e.offset);
   if (pack === undefined) {
-    pack = null;
-    const holder = table.entries.get(e.offset);
-    const raw =
-      holder?.type === 1 ? plainAt(bytes, holder.offset, e.offset, holder.third, ctx) : null;
-    const why = raw && raw.obj instanceof PDFRawStream ? decodeMismatch(ctx, raw.obj.dict) : null;
-    if (why) pack = { problem: `its object stream ${e.offset} ${why}` };
-    else if (raw && raw.obj instanceof PDFRawStream) {
-      try {
-        const data = decodePDFRawStream(raw.obj).decode();
-        const first = raw.obj.dict.get(PDFName.of('First'));
-        const n = raw.obj.dict.get(PDFName.of('N'));
-        if (first instanceof PDFNumber && n instanceof PDFNumber) {
-          const head = latin1(data, 0, first.asNumber());
-          const pairs = head.trim().split(/\s+/).map(Number);
-          if (pairs.length >= 2 * n.asNumber() && pairs.every(Number.isInteger)) {
-            pack = { data, first: first.asNumber(), pairs };
-          }
-        }
-      } catch {
-        pack = null;
-      }
-    }
+    pack = readPack(bytes, table, e.offset, ctx);
     packs.set(e.offset, pack);
   }
   if (pack && 'problem' in pack) return pack;
-  if (!pack || pack.pairs[2 * e.third] !== num) return null;
-  const at = pack.first + pack.pairs[2 * e.third + 1]!;
+  if (!pack || pack.nums[e.third] !== num) return null;
+  const i = e.third;
+  const at = pack.first + pack.offsets[i]!;
+  const pdfjs: [Uint8Array, number] =
+    i < pack.nums.length - 1
+      ? [pack.data.subarray(at, pack.first + pack.offsets[i + 1]!), 0]
+      : [pack.tail[0], pack.tail[1] + at];
   try {
     return {
       gen: 0,
       obj: PDFObjectParser.forBytes(pack.data.subarray(at), ctx).parseObject(),
       src: [pack.data, at],
+      pdfjs,
     };
   } catch {
     return null;
   }
+}
+
+/** Object stream `holderNum`, decoded, with its header as pdf.js reads it (see `Pack`). */
+function readPack(bytes: Uint8Array, table: Table, holderNum: number, ctx: PDFContext): Pack {
+  const holder = table.entries.get(holderNum);
+  const raw =
+    holder?.type === 1 ? plainAt(bytes, holder.offset, holderNum, holder.third, ctx) : null;
+  if (!raw || !(raw.obj instanceof PDFRawStream)) return null;
+  const why = decodeMismatch(ctx, raw.obj.dict);
+  if (why) return { problem: `its object stream ${holderNum} ${why}` };
+  // /First and /N as pdf.js reads them (direct integers; a reference is refused).
+  const read = pdfjsObject(raw.src[0], raw.src[1]);
+  const value = read?.value;
+  if (!read || read.streamAt === undefined || typeof value !== 'object' || value === null) {
+    return null;
+  }
+  if (!('dict' in value)) return null;
+  const dict = new Map(value.dict);
+  const first = dict.get('First');
+  const n = dict.get('N');
+  if (typeof first !== 'number' || !Number.isInteger(first) || first < 0) return null;
+  if (typeof n !== 'number' || !Number.isInteger(n) || n < 0) return null;
+  let data: Uint8Array;
+  try {
+    data = decodePDFRawStream(raw.obj).decode();
+  } catch {
+    return null;
+  }
+  const header = pdfjsObjStmHeader(data, n);
+  // pdf.js throws for every member of the stream.
+  if (!header) return null;
+  for (let i = 0; i + 1 < n; i++) {
+    // pdf.js throws on a negative length, for every member; an empty one reads nothing.
+    if (header.offsets[i + 1]! <= header.offsets[i]!) {
+      return { problem: `its object stream ${holderNum} lists offsets out of order` };
+    }
+  }
+  if (new Set(header.nums).size !== header.nums.length) {
+    return { problem: `its object stream ${holderNum} lists an object twice` };
+  }
+  let tail: [Uint8Array, number] = [data, 0];
+  if (!dict.has('Filter') && !dict.has('F')) {
+    // No filter: pdf.js's last member runs on into the file. pdf-lib's data must be the bytes
+    // there, or the two read different streams.
+    const start = pdfjsStreamData(raw.src[0], read.streamAt);
+    const there = raw.src[0].subarray(start, start + data.length);
+    if (
+      raw.src[0] !== bytes ||
+      there.length !== data.length ||
+      there.some((b, k) => b !== data[k])
+    ) {
+      return { problem: `its object stream ${holderNum} is not where pdf.js reads it` };
+    }
+    tail = [bytes, start];
+  }
+  return { data, first, nums: header.nums, offsets: header.offsets, tail };
 }
 
 /**
@@ -456,11 +531,19 @@ function tableObject(
  * without /Length (pdf-lib writes the data's length; `lengthProblem` checks it was the same),
  * and pdf-lib is given only the bytes before the keyword `stream`, so it doesn't copy the data.
  * Numbers may differ in the last bits: pdf.js and pdf-lib turn decimals into doubles slightly
- * differently.
+ * differently. `pdfjs` is the source pdf.js reads, when it is not pdf-lib's: an object stream
+ * member pdf.js reads only up to the next member, or past the stream's end (review 8).
  */
-export function syntaxProblem(bytes: Uint8Array, start: number): string | null {
-  const theirs = pdfjsObject(bytes, start);
+export function syntaxProblem(
+  bytes: Uint8Array,
+  start: number,
+  pdfjs: [Uint8Array, number] = [bytes, start],
+): string | null {
+  const theirs = pdfjsObject(pdfjs[0], pdfjs[1]);
   if (!theirs) return "pdf.js can't read it";
+  const same = pdfjs[0] === bytes && pdfjs[1] === start;
+  // A stream is only read from where pdf-lib reads it (an object stream holds no streams).
+  if (theirs.streamAt !== undefined && !same) return 'a stream inside an object stream';
   const end = theirs.streamAt ?? bytes.length;
   let obj: PDFObject;
   try {
@@ -522,7 +605,11 @@ function describeDifference(a: PdfjsValue, b: PdfjsValue | undefined): string {
   return `${x.slice(from, i + 30)} vs ${y.slice(from, i + 30)}`;
 }
 
-/** The object written "num gen obj" at `offset` (whitespace before it allowed), or null. */
+/**
+ * The object written "num gen obj" at `offset`, or null. The header is read as pdf.js reads it
+ * (`pdfjsHeader`: whitespace and comments before and between the tokens; "obj.5" or "obj5"
+ * refused).
+ */
 function plainAt(
   bytes: Uint8Array,
   offset: number,
@@ -530,14 +617,11 @@ function plainAt(
   gen: number,
   ctx: PDFContext,
 ): { gen: number; obj: PDFObject; src: [Uint8Array, number] } | null {
-  const head = /^\s*(\d+)\s+(\d+)\s+obj\b/.exec(latin1(bytes, offset, offset + 64));
-  if (!head || Number(head[1]) !== num || Number(head[2]) !== gen) return null;
+  const head = pdfjsHeader(bytes, offset);
+  if (!head || head.num !== num || head.gen !== gen) return null;
   try {
-    const obj = PDFObjectParser.forBytes(
-      bytes.subarray(offset + head[0].length),
-      ctx,
-    ).parseObject();
-    return { gen, obj, src: [bytes, offset + head[0].length] };
+    const obj = PDFObjectParser.forBytes(bytes.subarray(head.body), ctx).parseObject();
+    return { gen, obj, src: [bytes, head.body] };
   } catch {
     return null;
   }
@@ -720,7 +804,7 @@ export function readersDisagree(bytes: Uint8Array, ctx: PDFContext): string | nu
       return `object ${num} has another generation in the cross-reference table`;
     }
     if (!sameObject(kept[1], theirs.obj)) return `object ${num} differs from the one listed`;
-    const syntax = syntaxProblem(theirs.src[0], theirs.src[1]);
+    const syntax = syntaxProblem(theirs.src[0], theirs.src[1], theirs.pdfjs);
     if (syntax) return `object ${num}: ${syntax}`;
     // What is saved must read back as the same object, or the output's readers may disagree.
     if (!roundTrips(kept[1], ctx)) return `object ${num} would not read back the same once saved`;

@@ -22,11 +22,16 @@ All notable changes to this project are documented here. The format is based on
     number reused by a later update);
   - an object header can be read more than one way (split by a comment, or a number too long);
   - the table points somewhere other than the object Edit PDF read;
+  - the page tree could list different pages to different readers (a page count that doesn't
+    match the pages under it, a page without its type, or a page reached twice);
   - a reference names an object the file doesn't have.
 
-  Before it offers the download, the editor also reads the original and a copy of the result
-  with the preview's own reader. Every page must be the same, apart from the text Edit PDF
-  removed. If anything else differs, nothing is saved. Saving the file again in another PDF
+  Edit PDF also checks that the preview's page list is its own: the same number of pages, each
+  the same page. Before it offers the download, the editor reads the original and a copy of the
+  result with the preview's own reader. Every page must keep its size and turn. On the pages
+  with removals, the text and links must be the same apart from the text Edit PDF removed. If
+  anything else differs, nothing is saved. As before, the editor then checks the removed words
+  are gone, on every page the preview shows. Saving the file again in another PDF
   app usually fixes a refused file. Adding text, images and shapes to such files works as
   before.
 

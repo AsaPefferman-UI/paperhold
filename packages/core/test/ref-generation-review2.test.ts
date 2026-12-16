@@ -200,7 +200,8 @@ async function bothGatesRefuse(bytes: Uint8Array) {
   expect(readersDisagree(bytes, await load(bytes))).not.toBeNull();
   expect(await refusedOrGone(bytes, 0, boxAt(700))).toBe('refused');
   const rewrite = await (await PDFDocument.load(bytes, { updateMetadata: false })).save();
-  expect(await proofOf(bytes, rewrite)).not.toBeNull();
+  // Page 1 is the edited page: its content is compared.
+  expect(await proofOf(bytes, rewrite, new Map([[0, []]]))).not.toBeNull();
 }
 
 const load = async (bytes: Uint8Array) =>

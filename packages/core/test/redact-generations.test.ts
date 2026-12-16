@@ -273,7 +273,7 @@ describe("readersDisagree: pdf-lib's objects against the cross-reference table",
 
   /** A pdf-lib file, then an incremental update appended by hand (a classic xref section). */
   async function updated(
-    change: (ids: { root: PDFRef; font: PDFRef; orphan: PDFRef }) => {
+    change: (ids: { root: PDFRef; font: PDFRef; orphan: PDFRef; pages: PDFRef }) => {
       objects: [PDFRef, string][];
       free?: PDFRef[];
       root?: string;
@@ -290,7 +290,8 @@ describe("readersDisagree: pdf-lib's objects against the cross-reference table",
     const base = await doc.save({ useObjectStreams: false });
     const prev = Number(/startxref\s+(\d+)\s+%%EOF\s*$/.exec(latin1(base))![1]);
     const size = ctx.largestObjectNumber + 1;
-    const plan = change({ root, font: font.ref, orphan });
+    const pages = doc.catalog.get(PDFName.of('Pages')) as PDFRef;
+    const plan = change({ root, font: font.ref, orphan, pages });
     let tail = '\n';
     const rows: string[] = [];
     for (const [ref, body] of plan.objects) {
@@ -331,12 +332,11 @@ describe("readersDisagree: pdf-lib's objects against the cross-reference table",
   });
 
   it('agrees on an honest incremental update: a new catalog, and an unreached object freed', async () => {
-    const bytes = await updated(({ root, orphan }) => ({
-      objects: [[root, `<< /Type /Catalog /Pages ${root.objectNumber + 1} 0 R /Extra 1 >>`]],
+    const bytes = await updated(({ root, orphan, pages }) => ({
+      objects: [[root, `<< /Type /Catalog /Pages ${pages.objectNumber} 0 R /Extra 1 >>`]],
       free: [orphan],
     }));
     const doc = await load(bytes);
-    // (Pages is the object after the catalog in what pdf-lib writes.)
     expect(doc.catalog.get(PDFName.of('Extra'))).toBeDefined();
     expect(readersDisagree(bytes, doc.context)).toBe(null);
   });
@@ -355,8 +355,8 @@ describe("readersDisagree: pdf-lib's objects against the cross-reference table",
   });
 
   it('refuses an update whose table points at the old copy of an object', async () => {
-    const bytes = await updated(({ root }) => ({
-      objects: [[root, `<< /Type /Catalog /Pages ${root.objectNumber + 1} 0 R /Extra 1 >>`]],
+    const bytes = await updated(({ root, pages }) => ({
+      objects: [[root, `<< /Type /Catalog /Pages ${pages.objectNumber} 0 R /Extra 1 >>`]],
     }));
     // Point the update's entry back at the original catalog: pdf-lib keeps the new one.
     const text = latin1(bytes);
@@ -411,6 +411,92 @@ describe("readersDisagree: pdf-lib's objects against the cross-reference table",
         expect(await why(s)).toMatch(/object header at byte \d+/);
       });
     }
+
+    describe('a page tree the two readers walk differently (review 3)', () => {
+      /** Objects 1..n with a classic table; 1 is the catalog, 2 the root /Pages. */
+      const tree = (bodies: string[]) => {
+        let out = '%PDF-1.7\n';
+        const at: number[] = [];
+        bodies.forEach((b, i) => {
+          at.push(out.length);
+          out += `${i + 1} 0 obj\n${b}\nendobj\n`;
+        });
+        const x = out.length;
+        out += `xref\n0 ${bodies.length + 1}\n0000000000 65535 f \n`;
+        for (const o of at) out += `${String(o).padStart(10, '0')} 00000 n \n`;
+        out += `trailer\n<< /Size ${bodies.length + 1} /Root 1 0 R >>\nstartxref\n${x}\n%%EOF\n`;
+        return out;
+      };
+      const PG = '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>';
+      const CAT = '<< /Type /Catalog /Pages 2 0 R >>';
+      for (const [name, bodies, reason] of [
+        [
+          'an honest two-level tree',
+          [
+            CAT,
+            '<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>',
+            '<< /Type /Pages /Parent 2 0 R /Kids [5 0 R] /Count 1 >>',
+            PG,
+            PG,
+          ],
+          null,
+        ],
+        [
+          '/Count lower than the leaves',
+          [CAT, '<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 1 >>', PG, PG],
+          /Count 1 but has 2/,
+        ],
+        [
+          '/Count higher than the leaves',
+          [CAT, '<< /Type /Pages /Kids [3 0 R] /Count 2 >>', PG],
+          /Count 2 but has 1/,
+        ],
+        [
+          'a kid without /Type',
+          [
+            CAT,
+            '<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>',
+            PG,
+            '<< /Parent 2 0 R /MediaBox [0 0 612 792] >>',
+          ],
+          /neither \/Page nor \/Pages/,
+        ],
+        [
+          'a kid that is not a reference',
+          [CAT, `<< /Type /Pages /Kids [3 0 R ${PG}] /Count 2 >>`, PG],
+          /not a reference/,
+        ],
+        [
+          'the same page twice',
+          [CAT, '<< /Type /Pages /Kids [3 0 R 3 0 R] /Count 2 >>', PG],
+          /reached twice/,
+        ],
+        [
+          'a cycle',
+          [
+            CAT,
+            '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+            '<< /Type /Pages /Parent 2 0 R /Kids [2 0 R] /Count 1 >>',
+          ],
+          /reached twice/,
+        ],
+        [
+          'a /Page with /Kids',
+          [
+            CAT,
+            '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+            '<< /Type /Page /Parent 2 0 R /Kids [] /MediaBox [0 0 612 792] >>',
+          ],
+          /also has \/Kids/,
+        ],
+      ] as const) {
+        it(name, async () => {
+          const reason2 = await why(tree([...bodies]));
+          if (reason === null) expect(reason2).toBe(null);
+          else expect(reason2).toMatch(reason);
+        });
+      }
+    });
 
     it('the word "obj" in text, and "endobj", are not headers', async () => {
       const s = `${await base()}\n(an obj here) (3 0 endobj)\n`;

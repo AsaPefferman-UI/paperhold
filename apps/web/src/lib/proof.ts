@@ -4,6 +4,9 @@
 // runs core reports it removed (`proofDifference` in core). Pages with removals are also
 // rendered and compared outside the removed runs. Any difference refuses: core and pdf.js read
 // the file as different documents, so what was removed may not be what the user saw.
+// The proof checks that nothing ELSE changed. That the removed text is gone, on every page
+// pdf.js shows, is checked by `checkRemoved` (existingText.ts); that pdf.js and core list the
+// same pages, by core (`checkPages`, with the page list Edit.tsx sends for every removal).
 import {
   PROOF,
   PdfToolsError,

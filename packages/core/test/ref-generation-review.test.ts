@@ -220,7 +220,11 @@ describe('review: a stale twin in an object stream (pdf.js ignores the generatio
     expect(await refusedOrGone(bytes, 0, boxAt(700))).toBe('refused');
     // And the editor's proof would refuse pdf-lib's rewrite of it (see ref-generation-review2).
     expect(
-      await proofOf(bytes, await (await PDFDocument.load(bytes, { updateMetadata: false })).save()),
+      await proofOf(
+        bytes,
+        await (await PDFDocument.load(bytes, { updateMetadata: false })).save(),
+        new Map([[0, []]]),
+      ),
     ).not.toBeNull();
   });
 
@@ -299,7 +303,11 @@ describe('review: same number, same generation, packed and plain (related, not g
     expect(await refusedOrGone(bytes, 0, boxAt(700))).toBe('refused');
     // And the editor's proof would refuse pdf-lib's rewrite of it (see ref-generation-review2).
     expect(
-      await proofOf(bytes, await (await PDFDocument.load(bytes, { updateMetadata: false })).save()),
+      await proofOf(
+        bytes,
+        await (await PDFDocument.load(bytes, { updateMetadata: false })).save(),
+        new Map([[0, []]]),
+      ),
     ).not.toBeNull();
   });
 });
@@ -338,7 +346,11 @@ describe('review: an object pdf-lib never parses (related, not generation-specif
     expect(await refusedOrGone(bytes, 0, boxAt(700))).toBe('refused');
     // And the editor's proof would refuse pdf-lib's rewrite of it (see ref-generation-review2).
     expect(
-      await proofOf(bytes, await (await PDFDocument.load(bytes, { updateMetadata: false })).save()),
+      await proofOf(
+        bytes,
+        await (await PDFDocument.load(bytes, { updateMetadata: false })).save(),
+        new Map([[0, []]]),
+      ),
     ).not.toBeNull();
   });
 });

@@ -239,7 +239,22 @@ junk. So there are two gates:
    An item that straddles a removed run may lose only characters inside it. Any extra text
    fails, whatever its size or render mode. Those pages are also rendered, and may differ by at
    most 4 pixels (a channel differing by more than 48) outside the removed runs. Core
-   publishes the step in `EditResult.proof` for any other caller.
+   publishes the step in `EditResult.proof` for any other caller. The proof checks that
+   nothing else changed. That the removed text is gone is the older check's job
+   (`checkRemoved`): it reads every page pdf.js shows and searches for copies of the removed
+   words.
+
+A third review found a page tree pdf.js and pdf-lib walk differently. pdf.js trusts each
+/Pages node's /Count and showed two pages; pdf-lib walked every kid and found a third, which
+kept the removed text. Every page the user saw matched, so the proof passed. Two checks close
+it:
+
+1. `pageTreeProblem` (in `readersDisagree`) refuses a /Count that differs from the leaves
+   under it, a kid that is not an indirect /Page or /Pages (pdf.js takes a dictionary without
+   /Kids as a page; pdf-lib skips it), a node reached twice (a cycle or a shared kid), and a
+   /Page with /Kids.
+2. For every removal, not only redaction boxes, the editor sends pdf.js's page count and every
+   page's object, and core refuses unless they are its own list (`checkPages`).
 
 Text and annotations on pages without removals are not compared. On a 1,000-page file that
 cost 1.4 s in Chromium and 6.4 s in WebKit, against 0.27 s and 1.0 s for the narrowed check.

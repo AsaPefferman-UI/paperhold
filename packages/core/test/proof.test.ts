@@ -124,9 +124,11 @@ describe('the proof refuses what the user did not see removed', () => {
   it('a kept line moved by a point, or changed by a letter', async () => {
     const before = await pdf([`${SECRET}\n${KEEP}`]);
     const moved = await pdf([`${SECRET}\nBT /F1 14 Tf 72 501 Td (Keep this line) Tj ET`]);
-    expect(await proofOf(before, moved)).toMatch(/Keep this line.*missing or moved/);
+    expect(await proofOf(before, moved, new Map(), new Set(), new Set([0]))).toMatch(
+      /Keep this line.*missing or moved/,
+    );
     const changed = await pdf([`${SECRET}\nBT /F1 14 Tf 72 500 Td (Keep this lime) Tj ET`]);
-    expect(await proofOf(before, changed)).not.toBe(null);
+    expect(await proofOf(before, changed, new Map(), new Set(), new Set([0]))).not.toBe(null);
   });
 
   it('text removed that core did not report removing', async () => {
@@ -138,7 +140,13 @@ describe('the proof refuses what the user did not see removed', () => {
   it('a page that differs where nothing was edited, and a different page count', async () => {
     const before = await pdf([`${SECRET}\n${KEEP}`, KEEP]);
     const after = await pdf([`${SECRET}\n${KEEP}`, `${KEEP}\n${SECRET}`]);
-    expect(await proofOf(before, after)).toMatch(/^page 2:/);
+    // Text on a page without removals is not compared (the narrowed proof; checkRemoved still
+    // searches it for the removed words), but its size and turn are.
+    expect(await proofOf(before, after)).toBe(null);
+    expect(await proofOf(before, after, new Map(), new Set(), new Set([1]))).toMatch(/^page 2:/);
+    const wide = await PDFDocument.load(after);
+    wide.getPage(1).setSize(792, 612);
+    expect(await proofOf(before, await wide.save())).toMatch(/page 2 has another size/);
     expect(await proofOf(before, await pdf([KEEP]))).toMatch(/page count/);
   });
 
@@ -153,11 +161,27 @@ describe('the proof refuses what the user did not see removed', () => {
         } as never),
       );
     const before = await pdf([KEEP], link('https://example.invalid/a'));
-    expect(await proofOf(before, await pdf([KEEP], link('https://example.invalid/a')))).toBe(null);
-    expect(await proofOf(before, await pdf([KEEP], link('https://example.invalid/b')))).toMatch(
+    expect(
+      await proofOf(
+        before,
+        await pdf([KEEP], link('https://example.invalid/a')),
+        new Map(),
+        new Set(),
+        new Set([0]),
+      ),
+    ).toBe(null);
+    expect(
+      await proofOf(
+        before,
+        await pdf([KEEP], link('https://example.invalid/b')),
+        new Map(),
+        new Set(),
+        new Set([0]),
+      ),
+    ).toMatch(/annotations/);
+    expect(await proofOf(before, await pdf([KEEP]), new Map(), new Set(), new Set([0]))).toMatch(
       /annotations/,
     );
-    expect(await proofOf(before, await pdf([KEEP]))).toMatch(/annotations/);
   });
 
   it('a pictured page with text or annotations left', async () => {

@@ -483,6 +483,54 @@ function sameObject(a: PDFObject, b: PDFObject): boolean {
  * reads a damaged file. It is a first gate; the editor's proof (`proofDifference`, proof.ts)
  * compares what pdf.js shows of the original and of the saved file.
  */
+/**
+ * Why pdf.js and pdf-lib could list different pages, or null. pdf.js trusts each /Pages node's
+ * /Count to skip subtrees and treats any kid without /Kids as a page; pdf-lib walks every kid
+ * and keeps only /Type /Page leaves. They agree only on a strict tree: every kid an indirect
+ * /Page or /Pages, each node reached once, and each /Count equal to the leaves under it.
+ */
+export function pageTreeProblem(ctx: PDFContext, root: PDFRef): string | null {
+  const catalog = ctx.lookup(root);
+  if (!(catalog instanceof PDFDict)) return 'the catalog is not a dictionary';
+  const top = catalog.get(PDFName.of('Pages'));
+  if (!(top instanceof PDFRef)) return 'the catalog names no page tree';
+  const seen = new Set<string>();
+  let steps = 0;
+  /** Leaves under `ref`, or a reason. */
+  const leaves = (ref: PDFRef, depth: number): number | string => {
+    const key = `${ref.objectNumber} ${ref.generationNumber}`;
+    if (seen.has(key)) return `page tree node ${key} is reached twice`;
+    seen.add(key);
+    if (++steps > MAX_COMPARED || depth > 64) return 'the page tree is too large to compare';
+    const node = ctx.lookup(ref);
+    if (!(node instanceof PDFDict)) return `page tree node ${key} is not a dictionary`;
+    const type = node.get(PDFName.of('Type'));
+    const kids = node.get(PDFName.of('Kids'));
+    if (type === PDFName.of('Page')) {
+      return kids === undefined ? 1 : `page ${key} also has /Kids`;
+    }
+    if (type !== PDFName.of('Pages')) return `page tree node ${key} is neither /Page nor /Pages`;
+    const list = kids instanceof PDFRef ? ctx.lookup(kids) : kids;
+    if (!(list instanceof PDFArray)) return `page tree node ${key} has no /Kids array`;
+    let total = 0;
+    for (const kid of list.asArray()) {
+      if (!(kid instanceof PDFRef))
+        return `page tree node ${key} has a kid that is not a reference`;
+      const n = leaves(kid, depth + 1);
+      if (typeof n === 'string') return n;
+      total += n;
+    }
+    const count = node.get(PDFName.of('Count'));
+    const c = count instanceof PDFRef ? ctx.lookup(count) : count;
+    if (!(c instanceof PDFNumber) || c.asNumber() !== total) {
+      return `page tree node ${key} says /Count ${c instanceof PDFNumber ? c.asNumber() : '?'} but has ${total} pages`;
+    }
+    return total;
+  };
+  const n = leaves(top, 0);
+  return typeof n === 'string' ? n : null;
+}
+
 export function readersDisagree(bytes: Uint8Array, ctx: PDFContext): string | null {
   const mine = new Map<number, [PDFRef, PDFObject]>();
   for (const [ref, obj] of ctx.enumerateIndirectObjects()) {
@@ -500,6 +548,8 @@ export function readersDisagree(bytes: Uint8Array, ctx: PDFContext): string | nu
   if (table.root !== `${root.objectNumber} ${root.generationNumber}`) {
     return 'the cross-reference table names a different /Root';
   }
+  const tree = pageTreeProblem(ctx, root);
+  if (tree) return tree;
   const packs = new Map<number, { data: Uint8Array; first: number; pairs: number[] } | null>();
   const seen = new Set<number>();
   const queue: number[] = [root.objectNumber];

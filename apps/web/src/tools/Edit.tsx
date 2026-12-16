@@ -1560,6 +1560,10 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
             }),
           );
         }
+        // A page with a Redact box is edited even when the box took nothing: core normalises
+        // the page in the proof copy as drawing the box does in the download (review of #68),
+        // so it is rendered and compared outside the boxes, not compared operation by operation.
+        for (const p of textBoxes.keys()) if (!removedBoxes.has(p)) removedBoxes.set(p, []);
         const { proveRemoval } = await import('../lib/proof.ts');
         await proveRemoval(
           await bytes!,

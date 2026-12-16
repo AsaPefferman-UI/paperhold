@@ -1669,6 +1669,24 @@ test('edit: redacting an area with only text under it removes the text', async (
   expect(text).toContain('Keep this');
 });
 
+test('edit: a redaction box over blank paper saves, and the check passes', async ({ page }) => {
+  // The proof copy gets the page changes the painted box makes (review of #68), so the page is
+  // rendered and compared outside the box rather than operation by operation.
+  const bytes = await rawPdf([SECRET_LINE]);
+  await page.goto('/edit');
+  await page
+    .getByLabel(PICK)
+    .setInputFiles({ name: 'r.pdf', mimeType: 'application/pdf', buffer: bytes });
+  await expect(page.getByRole('img', { name: 'Page 1 of 1' })).toBeVisible();
+  await drawRedaction(page, { x: 0.5, y: 0.4 }, { x: 0.7, y: 0.5 });
+  await expect(page.locator('.edit-redact')).toHaveCount(1);
+  await page.getByRole('button', { name: 'Save edited PDF' }).click();
+  await expect(page.getByText(DONE)).toBeVisible({ timeout: 20_000 });
+  const text = await pageText(await download(page, /Download r-edited\.pdf/), 1);
+  expect(text).toContain('SECRET 4711');
+  expect(text).toContain('Keep this');
+});
+
 test('edit: text added on a redacted page is saved and the check still passes', async ({
   page,
 }) => {

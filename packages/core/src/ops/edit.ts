@@ -844,7 +844,14 @@ export async function edit(args: EditArgs, ctx: OpContext): Promise<OpOutput> {
         case 'redactPage':
           break;
         case 'redact': {
-          if (unpainted) break;
+          if (unpainted) {
+            // Everything drawing the box does to the page but the box: pdf-lib normalises the
+            // page (a /Contents array, /Font, /XObject and /ExtGState added to its own
+            // /Resources, an /Annots array) and adds a content stream. The proof copy must
+            // differ from the download by the box alone (review of #68, B1).
+            page.pushOperators();
+            break;
+          }
           const o = boxOrigin(page, item);
           page.drawRectangle({
             x: o.x,

@@ -319,10 +319,15 @@ const cmykHex = (c: number, m: number, y: number, k: number) =>
 
 const finite = (m: Matrix) => m.every(Number.isFinite);
 
-/** Stands in for a font that can't be read, so its text is still listed (as not removable). */
+/**
+ * Stands in for a font that can't be read, so its text is still listed (as not removable). Its
+ * widths are guesses: pdf.js draws such text in a font of its own, maybe wider, so a redaction
+ * box can't rely on the run's box (review of #68, B2).
+ */
 const FALLBACK_FONT: FontInfo = {
   codeLength: 1,
   width: () => 500,
+  guessed: true,
   ascent: 800,
   descent: -200,
   refuse: 'missing-font',
@@ -621,7 +626,7 @@ export function interpret(content: Uint8Array, res: Resources): Interpretation {
         glyphs += r.glyphs;
       }
     }
-    if (font?.guessed) chain.guessed = true;
+    if ((font ?? FALLBACK_FONT).guessed) chain.guessed = true;
     chain.glyphs += glyphs;
     if (glyphs > 0) {
       const f = font ?? FALLBACK_FONT;

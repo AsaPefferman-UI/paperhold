@@ -1039,12 +1039,12 @@ describe('(E) stream data pdf-lib and pdf.js start in different places', () => {
   for (const extra of [0, 1]) {
     it(`FIXED (/Length = pdf-lib's length + ${extra}): the gate refuses where the data starts`, async () => {
       const bytes = twoStarts(extra);
-      expect(await gate(bytes)).toMatch(/object 5: its data starts at another byte for pdf.js/);
+      expect(await gate(bytes)).toMatch(/stream 5: its data starts at another byte for pdf.js/);
       await expect(removeLine(bytes, 0, () => true)).rejects.toThrow(READ_TWO_WAYS);
     });
   }
-  it('a /Length 2 more is refused (lengthProblem)', async () => {
-    expect(await gate(twoStarts(2))).toMatch(/Length/);
+  it('a /Length 2 more is refused (since review 15, first for where the data starts)', async () => {
+    expect(await gate(twoStarts(2))).toMatch(/starts at another byte|Length/);
   });
 });
 
@@ -1067,7 +1067,7 @@ describe('(F) removing a line shows what only core read inside its box', () => {
     it(`FIXED (/Length + ${extra}): the gate refuses, so no red bar can reach a download`, async () => {
       const bytes = twoStarts(extra, `${LINE} ${BAR}`, LINE);
       expect(red(await renderAfter(bytes, 1))).toBe(0);
-      expect(await gate(bytes)).toMatch(/object 5: its data starts at another byte for pdf.js/);
+      expect(await gate(bytes)).toMatch(/stream 5: its data starts at another byte for pdf.js/);
       await expect(removeLine(bytes, 0, () => true)).rejects.toThrow(READ_TWO_WAYS);
     });
   }
@@ -1084,7 +1084,7 @@ describe('(F2) a redact box over text that core reads elsewhere', () => {
         'BT /F1 24 Tf 72 400 Td (SECRET) Tj ET',
         'BT /F1 24 Tf 72 700 Td (SECRET) Tj ET',
       );
-      expect(await gate(bytes)).toMatch(/object 5: its data starts at another byte for pdf.js/);
+      expect(await gate(bytes)).toMatch(/stream 5: its data starts at another byte for pdf.js/);
       const file = { name: 'in.pdf', bytes: buf(bytes) };
       const info = ((await runOp('inspectText', { file }, noopCtx)).data as InspectTextResult)
         .pages;

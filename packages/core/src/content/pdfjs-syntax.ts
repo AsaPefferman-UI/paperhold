@@ -588,6 +588,20 @@ export function pdfjsStreamData(bytes: Uint8Array, streamAt: number): number {
 }
 
 /**
+ * A hex string's characters as pdf.js's lexer reads them, given the text between `<` and `>`:
+ * white space skipped, other non-hex characters ignored, digits paired in order, and an odd
+ * last digit padded with 0 (`Lexer.getHexString`). pdf-lib pairs the raw characters instead.
+ */
+export function pdfjsHexString(text: string): string {
+  const bytes = new Uint8Array(text.length + 2);
+  bytes[0] = 0x3c;
+  for (let i = 0; i < text.length; i++) bytes[i + 1] = text.charCodeAt(i) & 0xff;
+  bytes[text.length + 1] = 0x3e;
+  const lexer = new Lexer(bytes, 1);
+  return lexer.getHexString();
+}
+
+/**
  * Where pdf-lib 1.17 starts a stream's data, given where its keyword `stream` starts:
  * right after `stream` followed by SP CR LF, CR LF, CR or LF (PDFObjectParser's streamEOF1-4),
  * else right after `stream` itself. pdf.js skips to the next line instead (`pdfjsStreamData`),

@@ -498,6 +498,69 @@ The fourteenth review found two more:
 The test helper's proof model now renders pages with removals as the editor's proof does, so a
 core test can't pass where the app would refuse.
 
+The fifteenth review found the stream checks ran only on objects reached by reference. An object
+stream is reached through the table, and its container was read as pdf-lib reads it: with the
+same `stream(` trick on a Flate object stream, a page's /Contents was one object to core and
+another to pdf.js. Now every stream either reader parses goes through one check,
+`streamProblem` (`content/versions.ts`): every object header in the file, object streams and
+cross-reference streams included, reached or not. The two readers must start its data at the
+same byte, take the same length (an indirect /Length's object is compared too), find
+`endstream` right after it, and, for an object stream, decode it alike (`decodeMismatch` now
+also refuses one filter with an array of /DecodeParms, several filters with one dictionary, and
+an /EarlyChange other than 0 or 1). It also found hex-string font names read unlike pdf.js:
+pdf.js's lexer skips white space and other non-hex characters in `<...>` and pads an odd last
+digit, so `<46 6F 6F>` is Foo; `fontName` now reads them with the mirror of that lexer
+(`pdfjsHexString`).
+
+The sixteenth review found two ways past those checks:
+
+- **A header the scan missed.** `definitions` wanted white space before `obj`; pdf-lib and pdf.js
+  both read `10 0obj`, so an object stream with such a header escaped `streamProblem`. The
+  scan now takes `obj` right after the generation, and `streamProblem` also runs on every
+  object the cross-reference tables name (in-use entries, object streams' holders, the
+  cross-reference streams themselves), so what is checked no longer hinges on one scan.
+- **Decoding past a predictor.** Type 3 glyphs and font files were decoded with pdf-lib's
+  decoder, which applies no predictor: a /Predictor 10 glyph's row bytes split `Tf` for pdf-lib
+  while pdf.js read `/F 500 Tf`, hiding a font load from the Type 3 rules. Every decode core
+  does of file data now goes through `decodeStream` (page content, font maps, programs) or
+  `decodeChecked` (`content/page.ts`: `decodeMismatch` first, else nothing), so a stream pdf.js
+  may decode differently counts as unreadable: a glyph is refused, a font file counts as not
+  embedded.
+
+The seventeenth review found core reading Flate data pdf.js doesn't: `inflateCapped` fell back
+to raw deflate when the zlib header was invalid, where pdf.js's FlateStream throws on a bad
+method, FCHECK or FDICT and reads the stream as empty. A page whose content held raw deflate
+was blank in the preview and editable text to core; any edit rewrote it as proper zlib, so the
+download showed what the preview never did. This was live in 1.6.0. `inflateCapped` now
+inflates only what FlateStream accepts (a valid header; a missing or wrong checksum is still
+read, as pdf.js never reads it), so such a page is unreadable and nothing on it can be removed,
+and a cross-reference stream without a valid header makes the table unreadable (refused;
+pdf.js would rebuild its table instead).
+
+The eighteenth review found the decoder itself was the last place core read file data with a
+different implementation than pdf.js: a stored block whose NLEN doesn't match its LEN stops
+pdf.js's FlateStream (it catches its own FormatError and keeps what it has), while fflate
+ignores NLEN and reads on, so a red bar in a final stored block was invisible in the preview
+and in the download after removing a line. Rather than patch fflate's differences one at a
+time, core's Flate decoder is now pdf.js 6.5.438's FlateStream, ported (`content/flate.ts`,
+Apache-2.0, its header kept), with every error pdf.js would swallow turned into a refusal: a
+bad stored length or block header, a bad code, an unknown block type, input running out, and
+three cases where pdf.js reads on without an error into bytes the data doesn't define (a stored
+block cut short, distance codes 30 and 31, a distance before the start). One quirk of pdf.js's
+own makes it read a stream two ways: after a Huffman block it may hold whole input bytes in its
+bit buffer and drop them before a stored block's length, where zlib (which pdf.js uses for
+content streams of 1 KB or more, through DecompressionStream) reads them as the length; core
+refuses a stored block in that state. Every Flate decode of file data uses it: page content,
+fonts and CMaps (`decodeStream`), cross-reference streams (`readStream`), and object streams,
+glyphs and font files (`decodeChecked`, which until now used pdf-lib's port of an older
+FlateStream). The cross-reference stream reader also follows pdf.js's predictor reading: /BPC
+before /BitsPerComponent, and predictors above 15 refused. fflate stays for data that isn't
+from the file being edited (the user's PNGs and ICC profiles, the editor's picture) and for
+Compress. A differential test decodes 400 random and mutated deflate streams with both
+decoders, pdf.js's through a real document (`getAttachmentContent`), and requires core to
+return exactly pdf.js's bytes or refuse, and to refuse whenever pdf.js stops early; a test pins
+the pdf.js version the port came from.
+
 **The cost is plain: picturing is refused on many ordinary files.** In the reviewer's sweep of
 106 real files, 18 are refused: Chromium and Google Docs 7, TeX 4, Paperhold's merged outputs
 6, Word 2016 1, Microsoft Print to PDF 1. These producers share one font descriptor across

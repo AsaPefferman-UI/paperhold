@@ -196,7 +196,7 @@ describe('review 5: an object stream with a predictor reads differently in pdf-l
   it('the first gate refuses it: the object stream has a predictor', async () => {
     const ctx = (await PDFDocument.load(file, { updateMetadata: false })).context;
     expect(readersDisagree(file, ctx)).toBe(
-      'object 6: its object stream 9 has a /Predictor, which pdf.js applies and pdf-lib does not',
+      'stream 9: has a /Predictor, which pdf.js applies and pdf-lib does not',
     );
   });
 
@@ -233,23 +233,23 @@ describe('review 5 sweep: other decoding pdf.js does and pdf-lib does not', () =
   it('a PNG predictor (/Predictor 12) is refused by name, not by accident', async () => {
     expect(
       await gate(build('/Filter /FlateDecode /DecodeParms << /Predictor 12 /Columns 4 >>')),
-    ).toMatch(/object stream 9 has a \/Predictor/);
+    ).toMatch(/stream 9: has a \/Predictor/);
   });
 
   it('parameters given as an array, one per filter, are checked too', async () => {
     expect(
       await gate(build(`/Filter [/FlateDecode] /DecodeParms [${'<< /Predictor 2 >>'}]`)),
-    ).toMatch(/object stream 9 has a \/Predictor/);
+    ).toMatch(/stream 9: has a \/Predictor/);
   });
 
   it('/F and /DP, which pdf.js reads before /Filter and /DecodeParms, are refused', async () => {
     // pdf-lib inflates; pdf.js would decode ASCII hex instead.
     expect(await gate(build('/Filter /FlateDecode /F /ASCIIHexDecode', deflateSync(same)))).toMatch(
-      /object stream 9 uses \/F or \/DP/,
+      /stream 9: uses \/F or \/DP/,
     );
     expect(
       await gate(build('/Filter /FlateDecode /DP << /Predictor 12 >>', deflateSync(same))),
-    ).toMatch(/object stream 9 uses \/F or \/DP/);
+    ).toMatch(/stream 9: uses \/F or \/DP/);
   });
 
   it("a filter abbreviation pdf.js knows and pdf-lib doesn't leaves pdf-lib without the object", async () => {
@@ -328,5 +328,29 @@ describe('review 5 sweep: core reads an xref stream only as pdf.js would', () =>
     ]) {
       expect(await gate(withTable(decoding, png)), decoding).toBe(refused);
     }
+  });
+
+  it('review 18: /BPC read before /BitsPerComponent, and predictors above 15, as pdf.js does', async () => {
+    const refused = "the cross-reference table can't be read";
+    // pdf.js reads /BPC 4 here; core read /BitsPerComponent 8.
+    expect(
+      await gate(
+        withTable(
+          '/Filter /FlateDecode /DecodeParms << /Predictor 12 /Columns 7 /BitsPerComponent 8 /BPC 4 >>',
+          png,
+        ),
+      ),
+    ).toBe(refused);
+    // pdf.js throws "Unsupported predictor" and rebuilds its table; core read it as PNG.
+    expect(
+      await gate(
+        withTable('/Filter /FlateDecode /DecodeParms << /Predictor 16 /Columns 7 >>', png),
+      ),
+    ).toBe(refused);
+    expect(
+      await gate(
+        withTable('/Filter /FlateDecode /DecodeParms << /Predictor 15 /Columns 7 >>', png),
+      ),
+    ).toBeNull();
   });
 });

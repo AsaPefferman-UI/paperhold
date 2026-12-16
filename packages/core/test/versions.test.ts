@@ -53,7 +53,7 @@ describe('definitions', () => {
   /** The expression it stands for, over the whole file read as latin1. */
   const oracle = (bytes: Uint8Array) => {
     const out = new Map<number, number[]>();
-    for (const m of str(bytes).matchAll(/(?<![\w.+-])(\d{1,10})\s+(\d{1,5})\s+obj\b/g)) {
+    for (const m of str(bytes).matchAll(/(?<![\w.+-])(\d{1,10})\s+(\d{1,5})\s*obj\b/g)) {
       const num = Number(m[1]);
       out.set(num, [...(out.get(num) ?? []), m.index]);
     }

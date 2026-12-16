@@ -28,7 +28,17 @@ All notable changes to this project are documented here. The format is based on
     then end the stream in different places);
   - a stream's data doesn't start on the line after the word `stream` (a space before the line
     end, or no line end): the preview starts the data on the next line, Edit PDF's PDF library
-    right after the word, so the two could read different content;
+    right after the word, so the two could read different content. Every stream in the file is
+    checked this way, and for its length, including the compressed groups of objects and the
+    cross-reference streams;
+  - a Type 3 font's glyph is stored with decoding settings the preview applies and Edit PDF's
+    PDF library doesn't (a predictor), so the two would read different drawing instructions;
+  - (text on a page) the page's compressed content has no valid compression header: the
+    preview shows nothing there, while Edit PDF read the data anyway, so any edit made the
+    hidden content visible in the download. Such a page's text can't be edited now;
+  - (text on a page) the page's compressed content is damaged in a way the preview stops
+    reading at, while Edit PDF read on: Edit PDF now decompresses with the preview's own
+    method, and refuses wherever the preview would stop early;
   - a compressed group of objects (an object stream) or the cross-reference table is stored
     with decoding settings Edit PDF's PDF library doesn't apply but the preview does (a
     predictor, or the short keys `/F` and `/DP`), so the two could read different objects;
@@ -87,6 +97,14 @@ All notable changes to this project are documented here. The format is based on
 
 - Edit PDF: removing a title under a watermark made with the Watermark tool no longer fails the
   check before download (the diagonal watermark was taken for what was left of the title).
+- Edit PDF: **Redact area** could not remove text from a one-page file watermarked with the
+  Watermark tool, such as a LibreOffice document. Saving stopped with "an old copy of the page
+  is still in the file", although nothing of the page was left: painting the box adds two tiny
+  streams that only save and restore the drawing state, the same as two the watermark added, and
+  the check took them for copies of the old page. Only the old streams that held something
+  removed count now, unless the same bytes are still drawn on purpose (on another page, or
+  untouched on the same one). A stream of up to 1 MB that holds one of them (8 bytes or longer)
+  inside it is now caught too.
 - Edit PDF: **Redact area** could not turn a page into a picture in many LibreOffice files
   (Impress slides, Writer pages with transparent objects, and files watermarked with the
   Watermark tool). Saving stopped with "something only the old page drew is still in the file"

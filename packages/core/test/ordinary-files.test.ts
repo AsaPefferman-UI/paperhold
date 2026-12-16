@@ -112,37 +112,58 @@ describe('ordinary files still pass the checks and redact', () => {
     expect(checked.length).toBeGreaterThanOrEqual(9);
   }, 60_000);
 
-  it('the proof passes removing the first run of each page of every corpus file that has text', async () => {
-    const dir = new URL('../fixtures/corpus/', import.meta.url);
-    let proven = 0;
-    for (const name of readdirSync(dir).filter((n) => n.endsWith('.pdf'))) {
-      const bytes = new Uint8Array(readFileSync(new URL(name, dir)));
+  // One case per corpus file, so each has its own time budget and a slow file is named (CI's
+  // coverage run took 145 s for all of them in one test).
+  const corpus = new URL('../fixtures/corpus/', import.meta.url);
+  // large-page-count.pdf has 1,000 pages, each edited and rendered by the proof (113 s under
+  // coverage locally): its pages are split into ten cases of 100.
+  const CHUNK = 100;
+  type Case = [label: string, name: string, from: number, to: number];
+  const cases: Case[] = readdirSync(corpus)
+    .filter((n) => n.endsWith('.pdf'))
+    .flatMap((n): Case[] =>
+      n === 'large-page-count.pdf'
+        ? Array.from({ length: 10 }, (_, k): Case => {
+            const from = k * CHUNK;
+            return [`${n}, pages ${from + 1} to ${from + CHUNK}`, n, from, from + CHUNK];
+          })
+        : [[n, n, 0, Infinity]],
+    );
+  const proven = new Set<string>();
+  it.each(cases)(
+    'the proof passes removing the first run of each page of %s, if it has text',
+    async (_label, name, from, to) => {
+      const bytes = new Uint8Array(readFileSync(new URL(name, corpus)));
       const file = { name, bytes: buf(bytes) };
       let info: InspectTextResult['pages'];
       try {
         info = ((await runOp('inspectText', { file }, noopCtx)).data as InspectTextResult).pages;
       } catch {
-        continue; // refused before anything is removed
+        return; // refused before anything is removed
       }
       const edits: EditItem[] = info.flatMap((p, page) =>
-        p.runs.length > 0
+        p.runs.length > 0 && page >= from && page < to
           ? [{ kind: 'removeText', page, hash: p.hash, runs: [p.runs[0]!.id] }]
           : [],
       );
-      if (edits.length === 0) continue;
+      if (edits.length === 0) return;
       let out;
       try {
         out = await runOp('edit', { file, images: [], edits, unpainted: true }, noopCtx);
       } catch (e) {
         // Refused by core's first gate: only the files built to be read two ways.
         expect(['broken-xref.pdf', 'nested-bomb.pdf'], `${name}: ${String(e)}`).toContain(name);
-        continue;
+        return;
       }
       expect(await proofFor(bytes, info, out), name).toBe(null);
-      proven++;
-    }
-    expect(proven).toBeGreaterThanOrEqual(3);
-  }, 120_000);
+      proven.add(name);
+    },
+    60_000,
+  );
+
+  it('the proof was checked on at least 3 corpus files (the cases above run first)', () => {
+    expect(proven.size).toBeGreaterThanOrEqual(3);
+  });
 
   it('a pdf-lib file, with and without object streams', async () => {
     for (const useObjectStreams of [false, true]) {

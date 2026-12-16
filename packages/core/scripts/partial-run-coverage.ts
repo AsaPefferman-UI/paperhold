@@ -9,19 +9,10 @@
 // Usage: node packages/core/scripts/partial-run-coverage.ts <folder> [--fonts]
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import {
-  PDFArray,
-  PDFDict,
-  PDFName,
-  PDFNumber,
-  PDFRef,
-  PDFStream,
-  type PDFContext,
-  type PDFObject,
-} from 'pdf-lib';
-import { parseToUnicode } from '../src/content/fontmap.ts';
-import { decodeStream, pageResources, readPageText } from '../src/content/page.ts';
+import { PDFName } from 'pdf-lib';
+import { pageResources, readPageText } from '../src/content/page.ts';
 import { loadPdf } from '../src/pdf.ts';
+import { dictOf, fontText, nameOf, type FontText } from './font-text.ts';
 import { readChain, type Chain } from './partial-run.ts';
 
 const dir = process.argv[2];
@@ -38,125 +29,6 @@ type Reason =
   | 'code without a width'
   | 'text of a glyph unknown';
 
-const lookup = (ctx: PDFContext, v: PDFObject | undefined) =>
-  v instanceof PDFRef ? ctx.lookup(v) : v;
-const dictOf = (ctx: PDFContext, v: PDFObject | undefined) => {
-  const o = lookup(ctx, v);
-  return o instanceof PDFDict ? o : o instanceof PDFStream ? o.dict : undefined;
-};
-const nameOf = (ctx: PDFContext, v: PDFObject | undefined) => {
-  const o = lookup(ctx, v);
-  return o instanceof PDFName ? o.decodeText() : undefined;
-};
-
-/** Glyph names we can read without a glyph list: enough to tell whether Differences is plain. */
-const GLYPH_NAMES: Record<string, string> = {
-  space: ' ',
-  period: '.',
-  comma: ',',
-  hyphen: '-',
-  colon: ':',
-  semicolon: ';',
-  zero: '0',
-  one: '1',
-  two: '2',
-  three: '3',
-  four: '4',
-  five: '5',
-  six: '6',
-  seven: '7',
-  eight: '8',
-  nine: '9',
-  parenleft: '(',
-  parenright: ')',
-  quoteright: '’',
-  quoteleft: '‘',
-  slash: '/',
-  question: '?',
-  exclam: '!',
-  ampersand: '&',
-  percent: '%',
-  dollar: '$',
-  quotedbl: '"',
-  quotesingle: "'",
-  at: '@',
-  numbersign: '#',
-  asterisk: '*',
-  plus: '+',
-  equal: '=',
-  fi: 'fi',
-  fl: 'fl',
-  ff: 'ff',
-  ffi: 'ffi',
-  ffl: 'ffl',
-  endash: '–',
-  emdash: '—',
-};
-const glyphName = (n: string) =>
-  /^[A-Za-z]$/.test(n)
-    ? n
-    : /^uni[0-9A-F]{4}$/.test(n)
-      ? String.fromCharCode(parseInt(n.slice(3), 16))
-      : GLYPH_NAMES[n];
-
-const STANDARD = /^(times|helvetica|courier|arial|timesnewroman)/i;
-
-interface FontText {
-  kind: 'ToUnicode' | 'encoding' | 'none';
-  map: (code: number) => string | undefined;
-}
-
-/** What text a font's codes stand for, as far as this script can tell. */
-function fontText(ctx: PDFContext, dict: PDFDict | undefined): FontText {
-  if (!dict) return { kind: 'none', map: () => undefined };
-  const subtype = nameOf(ctx, dict.get(PDFName.of('Subtype')));
-  const tu = lookup(ctx, dict.get(PDFName.of('ToUnicode')));
-  if (tu instanceof PDFStream) {
-    const bytes = decodeStream(ctx, tu, 1 << 20);
-    if (typeof bytes !== 'string') {
-      const m = parseToUnicode(bytes, subtype === 'Type0' ? 2 : 1);
-      return { kind: 'ToUnicode', map: (c) => m.get(c) };
-    }
-  }
-  if (subtype === 'Type0' || subtype === 'Type3') return { kind: 'none', map: () => undefined };
-  const base = (nameOf(ctx, dict.get(PDFName.of('BaseFont'))) ?? '').replace(/^[A-Z]{6}\+/, '');
-  const descriptor = dictOf(ctx, dict.get(PDFName.of('FontDescriptor')));
-  const flagsObj = lookup(ctx, descriptor?.get(PDFName.of('Flags')));
-  const flags = flagsObj instanceof PDFNumber ? flagsObj.asNumber() : 0;
-  const encObj = lookup(ctx, dict.get(PDFName.of('Encoding')));
-  const encDict = encObj instanceof PDFDict ? encObj : undefined;
-  const encName =
-    encObj instanceof PDFName
-      ? encObj.decodeText()
-      : encDict
-        ? nameOf(ctx, encDict.get(PDFName.of('BaseEncoding')))
-        : undefined;
-  // Symbolic fonts with no encoding use the program's own built-in encoding: unknown here.
-  const symbolic = (flags & 4) !== 0 && !(flags & 32);
-  if (!encObj && (symbolic || !STANDARD.test(base))) return { kind: 'none', map: () => undefined };
-  const decoder = new TextDecoder(encName === 'MacRomanEncoding' ? 'macintosh' : 'windows-1252');
-  const differences = new Map<number, string | undefined>();
-  const diff = lookup(ctx, encDict?.get(PDFName.of('Differences')));
-  if (diff instanceof PDFArray) {
-    let code = 0;
-    for (let i = 0; i < diff.size(); i++) {
-      const v = lookup(ctx, diff.get(i));
-      if (v instanceof PDFName) differences.set(code++, glyphName(v.decodeText()));
-      else if (v instanceof PDFNumber) code = v.asNumber();
-    }
-  }
-  return {
-    kind: 'encoding',
-    map: (c) => {
-      if (differences.has(c)) return differences.get(c);
-      if (c < 32 || c === 127) return undefined;
-      // StandardEncoding (no /Encoding on a standard font) is ASCII below 127 except the quotes.
-      if (!encName && c >= 128) return undefined;
-      return decoder.decode(new Uint8Array([c]));
-    },
-  };
-}
-
 interface Row {
   file: string;
   pages: number;
@@ -165,6 +37,8 @@ interface Row {
   exact: number;
   multiGlyphs: number;
   exactGlyphs: number;
+  /** Multi-word chains where the advance arithmetic is exact (text may still be unknown). */
+  widths: number;
   /** Pages with at least one multi-word chain, and those where every such chain is exact. */
   pagesWithMulti: number;
   pagesExact: number;
@@ -219,6 +93,7 @@ for (const name of readdirSync(dir)
     exact: 0,
     multiGlyphs: 0,
     exactGlyphs: 0,
+    widths: 0,
     pagesWithMulti: 0,
     pagesExact: 0,
     spacing: 0,
@@ -278,6 +153,7 @@ for (const name of readdirSync(dir)
           row.spacing++;
         if (chain.glyphs.some((g) => (g.text ?? '').length > 1)) row.ligature++;
         const why = judge(chain, run.spans.length > 0);
+        if (!why || why === 'text of a glyph unknown') row.widths++;
         if (why) bump(row.why, why);
         else {
           row.exact++;
@@ -298,9 +174,9 @@ for (const name of readdirSync(dir)
 
 const pct = (a: number, b: number) => (b === 0 ? '-' : `${((100 * a) / b).toFixed(1)}%`);
 console.info(
-  '| File | Pages | Removable chains | Multi-word | Exact (chains) | Exact (glyphs) | Pages all exact | Uses Tc/Tw/Tz | Not exact, by reason |',
+  '| File | Pages | Removable chains | Multi-word | Widths exact | Exact (chains) | Exact (glyphs) | Pages all exact | Uses Tc/Tw/Tz | Not exact, by reason |',
 );
-console.info('| --- | --- | --- | --- | --- | --- | --- | --- | --- |');
+console.info('| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |');
 const total = {
   pages: 0,
   chains: 0,
@@ -308,6 +184,7 @@ const total = {
   exact: 0,
   mg: 0,
   eg: 0,
+  w: 0,
   pm: 0,
   pe: 0,
   sp: 0,
@@ -325,6 +202,7 @@ for (const r of rows) {
   total.exact += r.exact;
   total.mg += r.multiGlyphs;
   total.eg += r.exactGlyphs;
+  total.w += r.widths;
   total.pm += r.pagesWithMulti;
   total.pe += r.pagesExact;
   total.sp += r.spacing;
@@ -339,12 +217,12 @@ for (const r of rows) {
   const why = [...r.why].map(([k, v]) => `${k} ${v}`).join(', ') || '-';
   console.info(
     r.error
-      ? `| ${r.file} | error: ${r.error} | | | | | | | |`
-      : `| ${r.file} | ${r.pages} | ${r.chains} | ${r.multi} | ${pct(r.exact, r.multi)} | ${pct(r.exactGlyphs, r.multiGlyphs)} | ${r.pagesExact}/${r.pagesWithMulti} | ${r.spacing} | ${why} |`,
+      ? `| ${r.file} | error: ${r.error} | | | | | | | | |`
+      : `| ${r.file} | ${r.pages} | ${r.chains} | ${r.multi} | ${pct(r.widths, r.multi)} | ${pct(r.exact, r.multi)} | ${pct(r.exactGlyphs, r.multiGlyphs)} | ${r.pagesExact}/${r.pagesWithMulti} | ${r.spacing} | ${why} |`,
   );
 }
 console.info(
-  `| **All (${rows.length} files)** | ${total.pages} | ${total.chains} | ${total.multi} | **${pct(total.exact, total.multi)}** | ${pct(total.eg, total.mg)} | ${total.pe}/${total.pm} (${pct(total.pe, total.pm)}) | ${total.sp} | ${[...total.why].map(([k, v]) => `${k} ${v}`).join(', ') || '-'} |`,
+  `| **All (${rows.length} files)** | ${total.pages} | ${total.chains} | ${total.multi} | ${pct(total.w, total.multi)} | **${pct(total.exact, total.multi)}** | ${pct(total.eg, total.mg)} | ${total.pe}/${total.pm} (${pct(total.pe, total.pm)}) | ${total.sp} | ${[...total.why].map(([k, v]) => `${k} ${v}`).join(', ') || '-'} |`,
 );
 console.info(
   `\nFiles where every multi-word chain is exact: ${total.filesExact}/${total.files} (${pct(total.filesExact, total.files)}).`,

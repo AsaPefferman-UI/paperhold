@@ -1860,6 +1860,36 @@ test('edit: picturing slide 1 of a LibreOffice Impress file leaves nothing of it
   expect(await pageText(out, 2)).toContain('Slide two text');
 });
 
+test('edit: picturing slide 1 while adding text to slide 2, which shares its parts', async ({
+  page,
+}) => {
+  // Slide 2 shares slide 1's resources and has an edit of its own: the app compares it, drawn
+  // by pdf.js, in a copy saved with only slide 1 turned into a picture.
+  const bytes = await impressTwoSlides();
+  await page.goto('/edit');
+  await page
+    .getByLabel(PICK)
+    .setInputFiles({ name: 'slides.pdf', mimeType: 'application/pdf', buffer: bytes });
+  await expect(page.getByRole('img', { name: 'Page 1 of 2' })).toBeVisible();
+  await drawRedaction(page, { x: 0.1, y: 0.085 }, { x: 0.5, y: 0.2 });
+  await page.getByRole('checkbox', { name: 'Turn page 1 into a picture when saving' }).check();
+  await page.getByRole('button', { name: 'Next' }).click();
+  await expect(page.getByRole('img', { name: 'Page 2 of 2' })).toBeVisible();
+  await page.getByRole('button', { name: 'Text', exact: true }).focus();
+  await page.keyboard.press('Enter');
+  await page.locator('#edit-text').fill(TYPED);
+  await page.getByRole('button', { name: 'Save edited PDF' }).click();
+  await expect(page.getByText(DONE)).toBeVisible({ timeout: 30_000 });
+  const out = await download(page, /Download slides-edited\.pdf/);
+  const raw = out.toString('latin1');
+  expect(raw).not.toContain('SECRET');
+  expect(raw).not.toContain('IMGSECRET');
+  expect((await pageText(out, 1)).trim()).toBe('');
+  const two = await pageText(out, 2);
+  expect(two).toContain('Slide two text');
+  expect(two).toContain(TYPED);
+});
+
 test('no axe violations on edit with a redaction box selected', async ({ page }) => {
   const bytes = await rawPdf([`${SECRET_LINE} 0 g 70 695 40 20 re f`]);
   await page.goto('/edit');

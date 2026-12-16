@@ -66,7 +66,6 @@ async function picture(
   }
   return new Uint8Array(await canvas.encode('png')).buffer as ArrayBuffer;
 }
-/** Darkest pixel (min of r,g,b) inside a fractional box of the rendered page. */
 
 // LibreOffice (Impress, and Writer pages with transparent objects) gives the page tree node, the
 // page and every transparency-group form one resources dictionary. Turning the page into a

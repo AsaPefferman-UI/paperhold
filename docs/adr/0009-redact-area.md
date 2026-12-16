@@ -236,6 +236,36 @@ pdfLaTeX, XeLaTeX, LuaLaTeX, Chromium, Word-style, Paperhold's own outputs, 20 o
 watermarked): none refused, page 1 reads empty, every other page's text is unchanged, and no
 surviving form draws page 1's text. 1.6.0 refused 10 of them and leaked page 1's text in 2.
 
+#### Second review (2026-12-16): two blockers, fixed
+
+- **Form fields.** The rest of the file (the catalog's entries) was still counted by plain
+  reachability, so /AcroForm /Fields → page 2's widget → its appearance → /Resources R → every
+  page's images and groups counted as drawn (LibreOffice Impress with a text field per slide:
+  slide 1's text survived). Now `Drawing.rest` does not follow annotations (a page's are read
+  with the page; one on no page is drawn by nothing), reads any form it reaches as content, and
+  treats /DR as a holder pruned like the page's resources: only the fonts the fields' /DA name
+  are drawn from it. The check after saving uses the same walk.
+- **Colour spaces naming colour spaces.** pdf.js looks up a name inside a colour space array
+  (an Indexed base, a Pattern's underlying space, a Separation or DeviceN alternate) in the
+  resources' /ColorSpace, and so does an inline image's /CS array; the walker missed those, so
+  the pruning deleted entries page 2 needed and page 2 changed. Now every name in a colour
+  space, at any depth, that is no family name counts as drawn from /ColorSpace, and so does a
+  shading's or a group's named /ColorSpace.
+- **Backstop: misses damage, so they must show.** With "used" read from content, a name the
+  walker misses no longer leaks: it gets deleted and the other page changes. Core lists the
+  other pages that reach a dictionary the pruning changed (`EditResult.shared`); the app draws
+  each with pdf.js in the original and the saved file (its operator list, annotation
+  appearances included, with pdf.js's load-order ids numbered by first use) and refuses on any
+  difference. A page with edits of its own is compared in a copy saved with only the pictures.
+  On 51 real files every other page draws identically; a missing image, font (other than
+  Helvetica, which pdf.js substitutes), graphics state or colour space shows. Cost, 500 pages
+  sharing one dictionary (`shared-heavy` in the perf suite): saving goes from 3.2 to 5.0 s in
+  Chromium and from 6.1 to 13.1 s in WebKit. Files whose pages have their own resources list
+  no pages and pay nothing.
+- Known over-counts, kept on purpose (they keep the old page's parts in the file rather than
+  risk another page): a page's private data (/PieceInfo) linking the shared dictionary keeps
+  all it names, and a hidden annotation's appearance counts as drawn.
+
 ## Alternatives rejected
 
 - **Black box plus text removal, always.** Leaves pictures, outlines, form XObjects and fields

@@ -11,12 +11,14 @@ import {
   PDFArray,
   PDFDict,
   type PDFDocument,
+  PDFHexString,
   PDFName,
   PDFNumber,
   type PDFObject,
   type PDFPage,
   PDFRef,
   PDFStream,
+  PDFString,
 } from 'pdf-lib';
 import { PdfToolsError } from '../errors.ts';
 import { sniffImage } from '../images.ts';
@@ -366,6 +368,8 @@ export interface PictureRemoval extends Removal {
   /** Everything the old page's resources reached, and the holders among it (kept, emptied). */
   oldReach: string[];
   holders: string[];
+  /** Other pages (indices) that reach a resources dictionary the pruning changed. */
+  shared: number[];
 }
 
 /** Whether a dictionary is a page or a page-tree node (walks stop there). */
@@ -432,6 +436,40 @@ const NAMED: Record<string, string> = {
   DP: 'Properties',
 };
 const DEVICE = new Set(['DeviceGray', 'DeviceRGB', 'DeviceCMYK', 'G', 'RGB', 'CMYK', 'Pattern']);
+/** Colour space family names: inside a colour space array, any other name is a resource. */
+const FAMILY = new Set([
+  ...DEVICE,
+  'CalGray',
+  'CalRGB',
+  'Lab',
+  'ICCBased',
+  'Indexed',
+  'I',
+  'Separation',
+  'DeviceN',
+]);
+
+/** A stream drawn as content: a form (or one without /Subtype but with /BBox), a tiling pattern. */
+function drawsContent(ctx: PDFDocument['context'], v: PDFObject | undefined): v is PDFStream {
+  if (!(v instanceof PDFStream)) return false;
+  const sub = v.dict.get(PDFName.of('Subtype'));
+  const subtype = sub instanceof PDFName ? sub.decodeText() : undefined;
+  const pattern = ctx.lookup(v.dict.get(PDFName.of('PatternType')));
+  return (
+    subtype === 'Form' ||
+    (subtype === undefined && v.dict.has(PDFName.of('BBox'))) ||
+    (pattern instanceof PDFNumber && pattern.asNumber() === 1)
+  );
+}
+
+/** An annotation (a widget merged with its field included): drawn only as a page's. */
+function annotation(d: PDFDict): boolean {
+  const type = d.get(PDFName.of('Type'));
+  if (type instanceof PDFName && type.decodeText() === 'Annot') return true;
+  const sub = d.get(PDFName.of('Subtype'));
+  if (sub instanceof PDFName && sub.decodeText() === 'Widget') return true;
+  return d.has(PDFName.of('Rect')) && (d.has(PDFName.of('AP')) || d.has(PDFName.of('Subtype')));
+}
 
 /**
  * What some pages draw, found by reading their content the way a viewer draws it, not by what
@@ -448,6 +486,7 @@ class Drawing {
   /** The resources dictionaries readable content was drawn with. */
   readonly resources = new Set<PDFDict>();
   private readonly walked = new Set<string>();
+  private readonly spaces = new Set<string>();
   private readonly resIds = new Map<PDFDict, number>();
   private steps = 0;
   private readonly doc: PDFDocument;
@@ -494,6 +533,7 @@ class Drawing {
       set.add(name);
       this.names.set(sub, set);
       this.object(sub.get(PDFName.of(name)), res);
+      if (kind === 'ColorSpace') this.spaceNames(sub.get(PDFName.of(name)), res);
     };
     const tok = new Tokenizer(data);
     const operands: Token[] = [];
@@ -516,12 +556,19 @@ class Drawing {
               key = u.type === 'name' ? u.value : '';
               continue;
             }
-            if (
-              (key === 'CS' || key === 'ColorSpace') &&
-              u.type === 'name' &&
-              !DEVICE.has(u.value)
-            ) {
-              named('ColorSpace', u.value);
+            if (key === 'CS' || key === 'ColorSpace') {
+              if (u.type === 'name' && !DEVICE.has(u.value)) named('ColorSpace', u.value);
+              // An array ([/I /CS0 1 <...>]): every name in it that is no family is a resource.
+              if (u.type === 'arrayStart') {
+                for (let depth = 1, w = head.next(); w && depth > 0; w = head.next()) {
+                  if (w.type === 'arrayStart') depth++;
+                  else if (w.type === 'arrayEnd') depth--;
+                  else if (w.type === 'name' && !FAMILY.has(w.value)) named('ColorSpace', w.value);
+                  else if (w.type === 'junk' || (w.type === 'name' && w.cut)) {
+                    return this.unsure(res);
+                  }
+                }
+              }
             }
             key = undefined;
           }
@@ -542,16 +589,115 @@ class Drawing {
   }
 
   /**
+   * The names inside a colour space drawn with `res`, at any depth (an Indexed base, a Pattern's
+   * underlying space, a Separation or DeviceN alternate, a DeviceN attribute's spaces): pdf.js
+   * looks each up in the resources' /ColorSpace, so each is drawn from there too.
+   */
+  private spaceNames(o: PDFObject | undefined, res: PDFDict | undefined): void {
+    const ctx = this.doc.context;
+    const cs = ctx.lookup(res?.get(PDFName.of('ColorSpace')));
+    const stack: PDFObject[] = o === undefined ? [] : [o];
+    const seen = new Set<PDFObject>();
+    while (stack.length > 0) {
+      this.tick();
+      let v = stack.pop()!;
+      if (v instanceof PDFRef) v = ctx.lookup(v) ?? v;
+      if (seen.has(v)) continue;
+      seen.add(v);
+      if (v instanceof PDFName) {
+        const n = v.decodeText();
+        if (FAMILY.has(n) || !(cs instanceof PDFDict)) continue;
+        const key = `${this.resId(res)}|${n}`;
+        if (this.spaces.has(key)) continue;
+        this.spaces.add(key);
+        const set = this.names.get(cs) ?? new Set<string>();
+        set.add(n);
+        this.names.set(cs, set);
+        const value = cs.get(PDFName.of(n));
+        this.object(value, res);
+        if (value !== undefined) stack.push(value);
+      } else if (v instanceof PDFArray) stack.push(...v.asArray());
+      else if (v instanceof PDFDict) stack.push(...v.values());
+      else if (v instanceof PDFStream) stack.push(...v.dict.values());
+    }
+  }
+
+  /**
+   * The rest of the file: the catalog's entries other than the page tree (bookmarks, names,
+   * optional content, the form...). What they link to stays, but an annotation is drawn only as
+   * some page's (a form field's widget is in /Fields too, and its appearance may use a shared
+   * resources dictionary: review of #66), a form reached here is read as content, and /DR (the
+   * form's default resources, which LibreOffice makes the pages' shared dictionary) is a
+   * holder: the fonts its fields' default appearances name are drawn from it, nothing else.
+   */
+  rest(): void {
+    const ctx = this.doc.context;
+    const stack: PDFObject[] = this.doc.catalog
+      .entries()
+      .flatMap(([k, v]) => (k.decodeText() === 'Pages' ? [] : [v]));
+    const seen = new Set<string>();
+    const defaults: PDFDict[] = [];
+    const appearances: Uint8Array[] = [];
+    while (stack.length > 0) {
+      this.tick();
+      let v = stack.pop()!;
+      if (v instanceof PDFRef) {
+        const key = String(v);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        const next = ctx.lookup(v);
+        if (next instanceof PDFDict && pageNode(next)) continue;
+        this.refs.add(key);
+        if (next === undefined) continue;
+        if (drawsContent(ctx, next)) {
+          this.object(v, undefined);
+          continue;
+        }
+        v = next;
+      }
+      if (v instanceof PDFArray) {
+        stack.push(...v.asArray());
+        continue;
+      }
+      const dict = v instanceof PDFStream ? v.dict : v instanceof PDFDict ? v : undefined;
+      if (!dict || pageNode(dict)) continue;
+      const da = dict.get(PDFName.of('DA'));
+      if (da instanceof PDFString || da instanceof PDFHexString) {
+        appearances.push(new Uint8Array(da.asBytes()));
+      }
+      if (annotation(dict)) continue;
+      for (const [k, x] of dict.entries()) {
+        const key = k.decodeText();
+        if (key === 'DR' || key === 'Resources') {
+          this.holder(x);
+          const d = ctx.lookup(x);
+          if (key === 'DR' && d instanceof PDFDict) defaults.push(d);
+          continue;
+        }
+        stack.push(x);
+      }
+    }
+    for (const d of defaults) {
+      // Pruned like any resources dictionary that was drawn with.
+      this.resources.add(d);
+      for (const a of appearances) this.content(a, d);
+    }
+  }
+
+  /**
    * An object something drawn uses. A form (or a Type 3 font's glyphs, a tiling pattern) is
    * read as content with its own resources, or `res` when it has none (it borrows them); a
    * /Resources reached any other way is a holder only. Everything else it reaches is drawn.
    */
-  object(o: PDFObject | undefined, res: PDFDict | undefined): void {
+  object(o: PDFObject | undefined, outer: PDFDict | undefined): void {
     const ctx = this.doc.context;
-    const stack: PDFObject[] = o === undefined ? [] : [o];
+    // Each object with the resources it is drawn with: a form's own, inside it.
+    const stack: [PDFObject, PDFDict | undefined][] = o === undefined ? [] : [[o, outer]];
     while (stack.length > 0) {
       this.tick();
-      let v = stack.pop()!;
+      const top = stack.pop()!;
+      let v = top[0];
+      const res = top[1];
       if (v instanceof PDFRef) {
         const next = ctx.lookup(v);
         if (next instanceof PDFDict && pageNode(next)) continue;
@@ -571,22 +717,17 @@ class Drawing {
         v = next;
       }
       if (v instanceof PDFArray) {
-        stack.push(...v.asArray());
+        for (const x of v.asArray()) stack.push([x, res]);
         continue;
       }
       const dict = v instanceof PDFStream ? v.dict : v instanceof PDFDict ? v : undefined;
       if (!dict || pageNode(dict)) continue;
       const sub = dict.get(PDFName.of('Subtype'));
       const subtype = sub instanceof PDFName ? sub.decodeText() : undefined;
-      const pattern = ctx.lookup(dict.get(PDFName.of('PatternType')));
-      const drawsContent =
-        v instanceof PDFStream &&
-        (subtype === 'Form' ||
-          (subtype === undefined && dict.has(PDFName.of('BBox'))) ||
-          (pattern instanceof PDFNumber && pattern.asNumber() === 1));
+      const content = drawsContent(ctx, v);
       const own = ctx.lookup(dict.get(PDFName.of('Resources')));
       const inner = own instanceof PDFDict ? own : res;
-      if (drawsContent) {
+      if (content) {
         this.holder(dict.get(PDFName.of('Resources')));
         this.content(streamBytes(this.doc, v as PDFStream), inner);
       }
@@ -605,11 +746,13 @@ class Drawing {
         const key = k.decodeText();
         if (key === 'Resources') {
           // Read above for what draws content; elsewhere (an annotation's /DR...) kept whole.
-          if (!drawsContent && subtype !== 'Type3') stack.push(x);
+          if (!content && subtype !== 'Type3') stack.push([x, inner]);
           continue;
         }
         if (subtype === 'Type3' && key === 'CharProcs') continue;
-        stack.push(x);
+        // A colour space here (a shading's, a transparency group's) may name others.
+        if (key === 'ColorSpace' || key === 'CS') this.spaceNames(x, inner);
+        stack.push([x, inner]);
       }
     }
   }
@@ -663,7 +806,7 @@ function streamBytes(doc: PDFDocument, s: PDFStream): Uint8Array | null {
 function pruneResources(
   doc: PDFDocument,
   page: PDFPage,
-): { leftovers: string[]; old: string[]; holders: string[] } {
+): { leftovers: string[]; old: string[]; holders: string[]; shared: number[] } {
   const ctx = doc.context;
   // The page's resources, and every /Resources on its page tree nodes: one shadowed by the
   // page's own still stays in the file through the node, naming the old page's fonts and
@@ -679,25 +822,20 @@ function pruneResources(
   const all = [
     ...new Set(raws.map((r) => ctx.lookup(r)).filter((d): d is PDFDict => d instanceof PDFDict)),
   ];
-  if (all.length === 0) return { leftovers: [], old: [], holders: [] };
+  if (all.length === 0) return { leftovers: [], old: [], holders: [], shared: [] };
   const kinds = (r: PDFDict) =>
     r.entries().flatMap(([, v]) => {
       const d = ctx.lookup(v);
       return d instanceof PDFDict ? [d] : [];
     });
   const subs = [...new Set(all.flatMap(kinds))];
+  const changed = new Set<PDFDict>();
   // What the old page's entries reach (the dictionaries holding them excepted).
   const old = new Set<string>();
   for (const d of subs) reach(doc, d.values(), old);
 
   const drawn = new Drawing(doc);
-  // The rest of the file: the catalog's entries other than the page tree (bookmarks, names,
-  // optional content groups, the form's default resources...).
-  reach(
-    doc,
-    doc.catalog.entries().flatMap(([k, v]) => (k.decodeText() === 'Pages' ? [] : [v])),
-    drawn.refs,
-  );
+  drawn.rest();
   for (const other of doc.getPages()) if (other.node !== page.node) drawn.page(other);
 
   // Refuse when something of the old page would stay only because another page might draw it.
@@ -708,6 +846,7 @@ function pruneResources(
       if (names?.has(k.decodeText())) continue;
       if (v instanceof PDFRef && drawn.refs.has(String(v))) continue;
       d.delete(k);
+      changed.add(d);
     }
   }
   // Other resources dictionaries naming something of the old page that nothing draws (pdf-lib
@@ -723,6 +862,7 @@ function pruneResources(
         if (!(v instanceof PDFRef) || !old.has(String(v)) || drawn.refs.has(String(v))) continue;
         if (names?.has(k.decodeText())) continue;
         d.delete(k);
+        changed.add(d);
       }
     }
   }
@@ -743,7 +883,87 @@ function pruneResources(
     leftovers: [...old].filter((k) => !drawn.refs.has(k) && !holders.has(k)),
     old: [...old],
     holders: [...holders],
+    shared: sharing(doc, page, changed),
   };
+}
+
+/**
+ * The other pages (indices) that reach a dictionary in `changed`, by plain reachability from
+ * the page (its own entries, and the resources it inherits), not going into pages: what a
+ * reading of their content might have missed and the pruning deleted could change how they
+ * look, so the app compares them, drawn by pdf.js before and after.
+ */
+function sharing(doc: PDFDocument, pictured: PDFPage, changed: Set<PDFDict>): number[] {
+  if (changed.size === 0) return [];
+  const ctx = doc.context;
+  /** Within one object (not following references): whether it holds a changed dictionary, and the references it has. */
+  const scan = (o: PDFObject, page: boolean) => {
+    const refs: PDFRef[] = [];
+    let hit = false;
+    const stack: PDFObject[] = [o];
+    while (stack.length > 0) {
+      const v = stack.pop()!;
+      if (v instanceof PDFRef) refs.push(v);
+      else if (v instanceof PDFArray) stack.push(...v.asArray());
+      else if (v instanceof PDFDict || v instanceof PDFStream) {
+        const d = v instanceof PDFStream ? v.dict : v;
+        if (changed.has(d)) hit = true;
+        for (const [k, x] of d.entries()) {
+          // A page's link up the tree leads to every page; inheritance is followed below.
+          if (page && v === o && k.decodeText() === 'Parent') continue;
+          stack.push(x);
+        }
+      }
+    }
+    return { refs, hit };
+  };
+  // Who links to whom, reversed, then everything that reaches a changed dictionary.
+  const into = new Map<string, string[]>();
+  const reaches = new Set<string>();
+  const queue: string[] = [];
+  for (const [ref, obj] of ctx.enumerateIndirectObjects()) {
+    const key = String(ref);
+    const page = obj instanceof PDFDict && pageNode(obj);
+    const { refs, hit } = scan(obj, page);
+    if (hit) {
+      reaches.add(key);
+      queue.push(key);
+    }
+    for (const r of refs) {
+      const target = ctx.lookup(r);
+      if (target instanceof PDFDict && pageNode(target)) continue;
+      const k = String(r);
+      const list = into.get(k);
+      if (list) list.push(key);
+      else into.set(k, [key]);
+    }
+  }
+  while (queue.length > 0) {
+    const k = queue.pop()!;
+    const target = ctx.lookup(PDFRef.of(...(k.split(' ').map(Number) as [number, number])));
+    // A page reached is marked, but does not pass it on (to the tree, to annotations' /P).
+    if (target instanceof PDFDict && pageNode(target)) continue;
+    for (const from of into.get(k) ?? []) {
+      if (reaches.has(from)) continue;
+      reaches.add(from);
+      queue.push(from);
+    }
+  }
+  const out: number[] = [];
+  for (const [i, other] of doc.getPages().entries()) {
+    if (other.node === pictured.node) continue;
+    let hit = other.ref !== undefined && reaches.has(String(other.ref));
+    if (!hit && !other.node.has(PDFName.of('Resources'))) {
+      const raw = inheritedResources(doc, other);
+      if (raw instanceof PDFRef) hit = reaches.has(String(raw));
+      else if (raw !== undefined) {
+        const r = scan(raw, false);
+        hit = r.hit || r.refs.some((x) => reaches.has(String(x)));
+      }
+    }
+    if (hit) out.push(i);
+  }
+  return out;
 }
 
 /** A structure element or tree root (its /Type is optional, so its shape counts too). */
@@ -848,6 +1068,7 @@ export async function replaceWithPicture(
     leftovers: pruned.leftovers,
     oldReach: pruned.old,
     holders: pruned.holders,
+    shared: pruned.shared,
   };
 }
 
@@ -909,11 +1130,7 @@ export function verifyPicture(out: PDFDocument, page: PDFPage, r: PictureRemoval
   // and the rest of the file draw now. Anything the old page's resources reached that is still
   // here and drawn by nothing (the emptied holders excepted) is a leftover.
   const now = new Drawing(out);
-  reach(
-    out,
-    out.catalog.entries().flatMap(([k, v]) => (k.decodeText() === 'Pages' ? [] : [v])),
-    now.refs,
-  );
+  now.rest();
   for (const other of out.getPages()) if (other.node !== page.node) now.page(other);
   const holders = new Set(r.holders);
   for (const key of r.oldReach) {

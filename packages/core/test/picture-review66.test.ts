@@ -1,10 +1,11 @@
-// Review of PR #66 (picture way: holders exempt from the leftover check). Each test builds a file
-// where the old page draws something marked, turns page 1 into a picture, and checks that the
-// marked content is either gone from the output or the save is refused. Real-file tests read
-// LibreOffice / pdflatex samples from REVIEW66_SAMPLES (skipped when absent).
+// Review of PR #66, round 1 (picture way: what another page uses is what it draws). Each test
+// builds a file where the old page draws something marked, turns page 1 into a picture, and
+// checks that the marked content is gone from the output (or the save is refused) and that the
+// other pages are unchanged. The real files are in fixtures/real.
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
   PDFDict,
   PDFDocument,
@@ -22,9 +23,7 @@ import type { InspectTextResult, PageTextInfo } from '../src/ops/inspect-text.ts
 import { noopCtx, pageTexts, renderPage } from './helpers.ts';
 import { qpdf } from './qpdf.ts';
 
-const SAMPLES =
-  process.env.REVIEW66_SAMPLES ??
-  'C:/Users/asape/AppData/Local/Temp/claude/f3b8aac4cffb3cae/a687f4a1-fa08-4f6a-8344-9761f7527a1b/scratchpad/samples66';
+const SAMPLES = fileURLToPath(new URL('../fixtures/real/', import.meta.url));
 const enc = new TextEncoder();
 const buf = (b: Uint8Array) => b.slice().buffer as ArrayBuffer;
 const B = { x: 0.1, y: 0.08, width: 0.5, height: 0.06 };
@@ -449,63 +448,57 @@ describe('PR 66 review: real LibreOffice and pdflatex files', () => {
   const leaky = new Set<string>();
   for (const f of files) {
     const path = join(SAMPLES, f);
-    it.skipIf(!existsSync(path))(
-      `${f}: page 1 can be pictured; report what of page 1 survives`,
-      async () => {
-        const bytes = new Uint8Array(readFileSync(path));
-        const before = await streamHashes(bytes);
-        const out = await pictured(bytes); // no false refusal
-        expect(out.data.pictures).toEqual([0]);
-        const texts = await pageTexts(out.bytes);
-        expect(texts[0]!.trim()).toBe('');
-        const after = await streamHashes(out.bytes);
-        // XObjects (images, forms) of the input still present in the output, by raw bytes.
-        const survivors: string[] = [];
-        for (const [h, ref] of before.hashes) {
-          if (!after.hashes.has(h)) continue;
-          const [n, g] = ref.split(' ').map(Number);
-          const o = before.doc.context.lookup(PDFRef.of(n!, g!));
-          if (!(o instanceof PDFStream)) continue;
-          const st = o.dict.get(PDFName.of('Subtype'));
-          if (st instanceof PDFName && ['Image', 'Form'].includes(st.decodeText())) {
-            const t =
-              st.decodeText() === 'Form' ? await formText(out.bytes, after.hashes.get(h)!) : '';
-            survivors.push(
-              `${ref}->${after.hashes.get(h)} ${st.decodeText()} ${JSON.stringify(t.trim())}`,
-            );
-          }
-        }
-        console.info(
-          `[review66] ${f}: pages=${texts.length} p2=${JSON.stringify(texts[1]?.slice(0, 40))}\n  surviving XObjects: ${survivors.join('\n    ') || 'none'}`,
-        );
-        const secretInForms = survivors.some((s) => s.includes('SECRET'));
-        console.info(`[review66] ${f}: page-1 secret text in a surviving form: ${secretInForms}`);
-        expect(secretInForms).toBe(leaky.has(f));
-      },
-    );
-  }
-
-  const writer = join(SAMPLES, 'lo-writer-2pages-transp.pdf');
-  it.skipIf(!existsSync(writer))(
-    'FIXED false refusal: Writer page 2 content whose compressed data ends in 0x0D',
-    async () => {
-      // pdf-lib drops the stream's last byte (0x0D, the end of the zlib checksum) as a line end;
-      // the deflate data is complete without it, which is all pdf.js reads.
-      const bytes = new Uint8Array(readFileSync(writer));
-      const doc = await PDFDocument.load(bytes);
-      const s = doc.context.lookup(
-        doc.getPages()[1]!.node.get(PDFName.of('Contents')),
-      ) as PDFRawStream;
-      const len = doc.context.lookup(s.dict.get(PDFName.of('Length'))) as unknown as {
-        asNumber(): number;
-      };
-      expect(len.asNumber()).toBe(s.contents.length + 1);
-      const before = await pageTexts(bytes);
-      const out = await pictured(bytes);
+    it(`${f}: page 1 can be pictured; report what of page 1 survives`, async () => {
+      const bytes = new Uint8Array(readFileSync(path));
+      const before = await streamHashes(bytes);
+      const out = await pictured(bytes); // no false refusal
       expect(out.data.pictures).toEqual([0]);
       const texts = await pageTexts(out.bytes);
       expect(texts[0]!.trim()).toBe('');
-      expect(texts[1]).toBe(before[1]);
-    },
-  );
+      const after = await streamHashes(out.bytes);
+      // XObjects (images, forms) of the input still present in the output, by raw bytes.
+      const survivors: string[] = [];
+      for (const [h, ref] of before.hashes) {
+        if (!after.hashes.has(h)) continue;
+        const [n, g] = ref.split(' ').map(Number);
+        const o = before.doc.context.lookup(PDFRef.of(n!, g!));
+        if (!(o instanceof PDFStream)) continue;
+        const st = o.dict.get(PDFName.of('Subtype'));
+        if (st instanceof PDFName && ['Image', 'Form'].includes(st.decodeText())) {
+          const t =
+            st.decodeText() === 'Form' ? await formText(out.bytes, after.hashes.get(h)!) : '';
+          survivors.push(
+            `${ref}->${after.hashes.get(h)} ${st.decodeText()} ${JSON.stringify(t.trim())}`,
+          );
+        }
+      }
+      console.info(
+        `[review66] ${f}: pages=${texts.length} p2=${JSON.stringify(texts[1]?.slice(0, 40))}\n  surviving XObjects: ${survivors.join('\n    ') || 'none'}`,
+      );
+      const secretInForms = survivors.some((s) => s.includes('SECRET'));
+      console.info(`[review66] ${f}: page-1 secret text in a surviving form: ${secretInForms}`);
+      expect(secretInForms).toBe(leaky.has(f));
+    });
+  }
+
+  const writer = join(SAMPLES, 'lo-writer-2pages-transp.pdf');
+  it('FIXED false refusal: Writer page 2 content whose compressed data ends in 0x0D', async () => {
+    // pdf-lib drops the stream's last byte (0x0D, the end of the zlib checksum) as a line end;
+    // the deflate data is complete without it, which is all pdf.js reads.
+    const bytes = new Uint8Array(readFileSync(writer));
+    const doc = await PDFDocument.load(bytes);
+    const s = doc.context.lookup(
+      doc.getPages()[1]!.node.get(PDFName.of('Contents')),
+    ) as PDFRawStream;
+    const len = doc.context.lookup(s.dict.get(PDFName.of('Length'))) as unknown as {
+      asNumber(): number;
+    };
+    expect(len.asNumber()).toBe(s.contents.length + 1);
+    const before = await pageTexts(bytes);
+    const out = await pictured(bytes);
+    expect(out.data.pictures).toEqual([0]);
+    const texts = await pageTexts(out.bytes);
+    expect(texts[0]!.trim()).toBe('');
+    expect(texts[1]).toBe(before[1]);
+  });
 });

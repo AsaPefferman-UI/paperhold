@@ -9,12 +9,13 @@ All notable changes to this project are documented here. The format is based on
 ### Security
 
 - Edit PDF: **Redact area**, turning a page into a picture, left parts of the old page in the
-  file for LibreOffice Impress and Draw files with transparent objects and more than one page.
-  The page showed clean, but its transparent shapes, with their text, and its pictures were
-  still in the saved file, where another program could read them. LibreOffice lists every
-  page's parts in one place that all pages share, and Paperhold kept whatever another page's
-  list mentioned. It now keeps only what another page actually draws, and checks the saved file
-  again for anything of the old page before offering it.
+  file for LibreOffice Impress and Draw files with transparent objects or form fields and more
+  than one page. The page showed clean, but its transparent shapes, with their text, and its
+  pictures were still in the saved file, where another program could read them. LibreOffice
+  lists every page's parts in one place that all pages share, and Paperhold kept whatever
+  another page's list, or one of its form fields, mentioned. It now keeps only what another page
+  actually draws, checks the saved file again for anything of the old page, and checks that
+  every page sharing those parts still looks exactly as before, before offering the file.
 
 ### Fixed
 

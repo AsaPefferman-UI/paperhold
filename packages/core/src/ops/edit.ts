@@ -186,6 +186,12 @@ export interface EditResult {
   rewritten: { page: number; runs: number }[];
   /** Pages turned into pictures (0-based). */
   pictures: number[];
+  /**
+   * Other pages (0-based) that share a resources dictionary turning a page into a picture took
+   * entries out of. The app compares them, drawn by pdf.js, with the original, and refuses on
+   * any difference: what reading their content missed would show there, not leak.
+   */
+  shared: number[];
 }
 
 export interface EditArgs {
@@ -992,6 +998,9 @@ export async function edit(args: EditArgs, ctx: OpContext): Promise<OpOutput> {
       removed,
       rewritten,
       pictures: [...pictured.keys()],
+      shared: [...new Set([...pictured.values()].flatMap((r) => r.shared))]
+        .filter((p) => !pictured.has(p))
+        .sort((a, b) => a - b),
     };
     return {
       files: [{ name: `${baseName(args.file.name)}-edited.pdf`, mime: PDF_MIME, bytes }],

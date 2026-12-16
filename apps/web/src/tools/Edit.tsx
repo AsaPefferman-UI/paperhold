@@ -12,6 +12,7 @@ import {
   type TextRun,
 } from '@pdf-tools/core';
 import {
+  Fragment,
   useEffect,
   useMemo,
   useReducer,
@@ -20,6 +21,7 @@ import {
   type KeyboardEvent,
   type PointerEvent,
 } from 'react';
+import { Icon } from '../components/Icon.tsx';
 import { RunPanel } from '../components/RunPanel.tsx';
 import { SingleFile } from '../components/SingleFile.tsx';
 import { ToolPage } from '../components/ToolPage.tsx';
@@ -2512,6 +2514,75 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
             onCancel={cancel}
             onReset={keepEditing}
             resetLabel="Keep editing"
+            results={
+              <>
+                {copiesAfterSave.length > 0 && (
+                  <p className="stamp stamp-error" role="alert">
+                    <Icon name="alert" />
+                    <span>
+                      The same words can still be read elsewhere in the saved file:{' '}
+                      {copiesAfterSave.map((c, i) => (
+                        // The comma or full stop stays on the line with its page; the space after
+                        // it is where a line may break.
+                        <Fragment key={c.page}>
+                          <span className="edit-nowrap">
+                            <button
+                              type="button"
+                              className="edit-link"
+                              onClick={() => void showCopies(c.page - 1, c.phrases)}
+                            >
+                              page {c.page}
+                            </button>
+                            {i < copiesAfterSave.length - 1 ? ',' : '.'}
+                          </span>{' '}
+                        </Fragment>
+                      ))}
+                      They may be a hidden text layer (often added by OCR) or another copy. Choose a
+                      page to keep editing there with that text picked, or check those pages before
+                      you share the file.
+                    </span>
+                  </p>
+                )}
+                {saved?.check?.truncated && (
+                  <p className="notice" role="note">
+                    Only the first {SEARCH_PAGES} pages were searched for other copies of the
+                    removed words.
+                  </p>
+                )}
+                {coveredAfterSave > 0 && (
+                  <p className="notice" role="note">
+                    {coveredAfterSave === 1
+                      ? 'A form field, comment or link overlaps a cover box. It still shows on top of the cover in the saved PDF.'
+                      : `${coveredAfterSave} form fields, comments or links overlap cover boxes. They still show on top of the covers in the saved PDF.`}
+                  </p>
+                )}
+                {removedAfterSave > 0 && (
+                  <p className="notice" role="note">
+                    {removedAfterSave === 1
+                      ? 'One piece of text was'
+                      : `${removedAfterSave} pieces of text were`}{' '}
+                    removed. The saved file was read back twice, by Paperhold and by a second PDF
+                    reader, to check the selected text is gone from where it was.
+                  </p>
+                )}
+                {annotsRemovedAfterSave > 0 && (
+                  <p className="notice" role="note">
+                    Taken out of the file with the redaction boxes:{' '}
+                    {annotationWords(annotsAfterSave)}. The saved file was read back to check{' '}
+                    {annotsRemovedAfterSave === 1 ? 'it is' : 'they are'} gone.
+                  </p>
+                )}
+                {rewrittenAfterSave > 0 && (
+                  <p className="notice" role="note">
+                    {rewrittenAfterSave === 1
+                      ? 'One line was edited in its own font.'
+                      : `${rewrittenAfterSave} lines were edited in their own font.`}{' '}
+                    The saved file was read back by Paperhold, to check the new words are exactly as
+                    written, and by a second PDF reader, to check the old words are gone.
+                  </p>
+                )}
+              </>
+            }
             doneActions={
               <button
                 type="button"
@@ -2586,64 +2657,6 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
               </button>
             )}
           </div>
-          {removedAfterSave > 0 && (
-            <p className="notice" role="note">
-              {removedAfterSave === 1
-                ? 'One piece of text was'
-                : `${removedAfterSave} pieces of text were`}{' '}
-              removed. The saved file was read back twice, by Paperhold and by a second PDF reader,
-              to check the selected text is gone from where it was.
-            </p>
-          )}
-          {annotsRemovedAfterSave > 0 && (
-            <p className="notice" role="note">
-              Taken out of the file with the redaction boxes: {annotationWords(annotsAfterSave)}.
-              The saved file was read back to check{' '}
-              {annotsRemovedAfterSave === 1 ? 'it is' : 'they are'} gone.
-            </p>
-          )}
-          {rewrittenAfterSave > 0 && (
-            <p className="notice" role="note">
-              {rewrittenAfterSave === 1
-                ? 'One line was edited in its own font.'
-                : `${rewrittenAfterSave} lines were edited in their own font.`}{' '}
-              The saved file was read back by Paperhold, to check the new words are exactly as
-              written, and by a second PDF reader, to check the old words are gone.
-            </p>
-          )}
-          {copiesAfterSave.length > 0 && (
-            <p className="notice" role="alert">
-              The same words can still be read elsewhere in the saved file:{' '}
-              {copiesAfterSave.map((c, i) => (
-                <span key={c.page}>
-                  {i > 0 && ', '}
-                  <button
-                    type="button"
-                    className="edit-link"
-                    onClick={() => void showCopies(c.page - 1, c.phrases)}
-                  >
-                    page {c.page}
-                  </button>
-                </span>
-              ))}
-              . They may be a hidden text layer (often added by OCR) or another copy. Choose a page
-              to keep editing there with that text picked, or check those pages before you share the
-              file.
-            </p>
-          )}
-          {saved?.check?.truncated && (
-            <p className="notice" role="note">
-              Only the first {SEARCH_PAGES} pages were searched for other copies of the removed
-              words.
-            </p>
-          )}
-          {coveredAfterSave > 0 && (
-            <p className="notice" role="note">
-              {coveredAfterSave === 1
-                ? 'A form field, comment or link overlaps a cover box. It still shows on top of the cover in the saved PDF.'
-                : `${coveredAfterSave} form fields, comments or links overlap cover boxes. They still show on top of the covers in the saved PDF.`}
-            </p>
-          )}
         </section>
       )}
     </ToolPage>

@@ -1445,6 +1445,30 @@ test('edit: Repeat on pages copies text to each page in the same place', async (
   for (const n of [1, 2, 3]) expect(await pageText(bytes, n)).toContain(TYPED);
 });
 
+test('edit: a field chosen right after adding text from the keyboard keeps focus', async ({
+  page,
+}) => {
+  await page.goto('/edit');
+  await page.getByLabel(PICK).setInputFiles(fixture('simple.pdf'));
+  await expect(page.getByRole('img', { name: 'Page 1 of 3' })).toBeVisible();
+  // The text box is focused a frame after the text is added; choosing another field in that
+  // frame (as a fast user or a busy machine can) must keep that field's focus.
+  const focused = await page
+    .getByRole('button', { name: 'Text', exact: true })
+    .evaluate(async (el: HTMLElement) => {
+      el.click(); // detail 0, as from the keyboard
+      await Promise.resolve();
+      const repeat = document.querySelector<HTMLInputElement>('.edit-repeat input');
+      repeat?.focus();
+      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+      return document.activeElement === repeat && repeat !== null;
+    });
+  expect(focused).toBe(true);
+  await page.keyboard.type('2');
+  await expect(page.getByLabel('Repeat on pages')).toHaveValue('2');
+  await expect(page.locator('#edit-text')).toHaveValue('Your text');
+});
+
 test('edit: a moved item snaps to the middle of the page and shows a guide', async ({ page }) => {
   await page.goto('/edit');
   await page.getByLabel(PICK).setInputFiles(fixture('simple.pdf'));

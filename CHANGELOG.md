@@ -14,6 +14,8 @@ All notable changes to this project are documented here. The format is based on
   the tab needs about 400 MB less memory while saving.
 - Edit PDF: a box dragged over the page right after showing its existing text, before that text
   was read, said "No text was picked". It now picks the text in the box once it is read.
+- Edit PDF: a field chosen right after adding text from the keyboard no longer loses focus to
+  the text box, which then took what was typed.
 
 ## [1.6.0] - 2026-12-14
 

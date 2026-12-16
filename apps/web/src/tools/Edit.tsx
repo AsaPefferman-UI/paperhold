@@ -692,7 +692,11 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
     if (kind === 'text' && inPlace) {
       setInline(id);
     } else if (kind === 'text') {
+      // On the next frame, unless another field was chosen in that frame: it keeps focus.
+      const from = document.activeElement;
       requestAnimationFrame(() => {
+        const now = document.activeElement;
+        if (now && now !== from && now !== document.body) return;
         const box = document.getElementById('edit-text');
         if (box instanceof HTMLTextAreaElement) {
           box.focus();

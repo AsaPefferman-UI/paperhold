@@ -19,6 +19,14 @@ All notable changes to this project are documented here. The format is based on
 
 ### Fixed
 
+- Edit PDF: **Redact area** could not remove text from a one-page file watermarked with the
+  Watermark tool, such as a LibreOffice document. Saving stopped with "an old copy of the page
+  is still in the file", although nothing of the page was left: painting the box adds two tiny
+  streams that only save and restore the drawing state, the same as two the watermark added, and
+  the check took them for copies of the old page. Only the old streams that held something
+  removed count now, unless the same bytes are still drawn on purpose (on another page, or
+  untouched on the same one). A stream of up to 1 MB that holds one of them (8 bytes or longer)
+  inside it is now caught too.
 - Edit PDF: **Redact area** could not turn a page into a picture in many LibreOffice files
   (Impress slides, Writer pages with transparent objects, and files watermarked with the
   Watermark tool). Saving stopped with "something only the old page drew is still in the file"

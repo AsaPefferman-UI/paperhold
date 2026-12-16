@@ -290,10 +290,33 @@ every-page proof can't see it, because graphics on unedited pages aren't compare
   reach the download unchanged. A filter name pdf-lib doesn't know (such as `/Fl`) leaves it
   without the objects, which is already refused.
 
-Text and annotations are compared on every page. (After the second review only pages with
-removals were, to save time; the fourth review showed why that is not enough, below.) On a
-1,000-page file the proof costs about 1.4 s in Chromium and 6.4 s in WebKit, with progress
-shown. Graphics on pages without removals are not compared.
+The sixth review found two tokens pdf-lib reads differently from pdf.js and writes back in
+its own spelling: a name with a lowercase `#6a` escape (pdf-lib 1.17 decodes only uppercase,
+and writes `/G#236a`), and `[truefalse]` (pdf-lib matches keywords without a delimiter). On a
+page nobody edited, an ExtGState turned black, a form vanished and an image mask inverted;
+every gate passed. Reviews 5 and 6 both leaked through the same residual: graphics on
+unedited pages. So the class is closed in the proof, not token by token:
+
+1. `syntaxProblem` (in `readersDisagree`) reads each reached object's source as pdf.js's
+   lexer does and refuses those two shapes. It is the cheap first gate.
+2. The proof compares what every page without removals draws: `readDrawing` (core
+   `proof.ts`) turns pdf.js's operator list into one string per operation, with every font,
+   image, mask and pattern replaced by a SHA-256 digest of its content (ids name the document
+   and count in load order, so they can't be compared). Any reader mismatch that changes what
+   a page draws changes that list, without modelling tokens. Pages with removals keep the
+   render comparison. Images must arrive as bytes, so the proof opens both files with
+   `isOffscreenCanvasSupported: false`.
+
+A long decimal such as `0.30000000000000000000000001` is refused by (2): pdf-lib writes it
+back as `0.3`, and pdf.js's own number parsing is one rounding step away. Up to 15
+significant digits both read the same value.
+
+Text and annotations are compared on every page, and drawings on every page without
+removals. Cost of the proof (`perf:edit`, 2 runs): 500 pages 1.6–1.8 s in Chromium and
+5.7 s in WebKit; 1,000 pages 3.3–4.1 s and 10.5–10.8 s; the 200 MB file of 183 scanned pages
+2.2 s and 32.5 s. WebKit has no `ImageDecoder`, so pdf.js decodes every JPEG in JavaScript,
+twice per page. The renderer's peak on the 200 MB file in Chromium is 2,126–2,157 MB. Pages
+are read 8 at a time, which bounds decoded images in memory. Progress is shown.
 
 ## Alternatives rejected
 

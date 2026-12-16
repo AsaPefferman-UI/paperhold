@@ -10,7 +10,8 @@
 //
 // This module is pure: the caller gathers each page with `readPage` (pdf.js, in the browser or
 // in tests) and renders pages for `pixelDifference`. No file with a removal may be offered to
-// the user until `proofDifference` returned null for every page (see `EditResult.proof`). The proof checks that nothing else changed;
+// the user until `proofDifference` returned null for every page, and `drawingDifference` for
+// every page without removals (see `EditResult.proof`). The proof checks that nothing else changed;
 // that the removed text is gone is a separate check (the editor's `checkRemoved`).
 
 import type { FractionBox } from './ops/inspect-text.ts';
@@ -309,6 +310,222 @@ export function pixelDifference(
     }
   }
   return count;
+}
+
+/** A pdf.js object store (`page.objs`, `page.commonObjs`). */
+export interface PdfjsObjects {
+  get(id: string, callback: (data: unknown) => void, onError?: (e: unknown) => void): unknown;
+}
+
+/** The parts of a pdf.js page proxy `readDrawing` uses. */
+export interface PdfjsDrawingPage {
+  getOperatorList(): Promise<{ fnArray: number[]; argsArray: unknown[] }>;
+  objs: PdfjsObjects;
+  commonObjs: PdfjsObjects;
+}
+
+/**
+ * Ids pdf.js puts in operator arguments for objects it sends separately: fonts (`g_d0_f1`,
+ * system fonts `g_d0_s1`), images, image masks and shading patterns (`img_p0_1`, global
+ * `g_d0_img_p0_1`, Type 3 `g_d0_type3_img_p0_1`). They name the document and count in load
+ * order, so they are replaced by the object they name.
+ */
+const OBJECT_ID = /^g_d\d+_[fs]\d+$|^(g_d\d+_)?(type3_)?(img|mask|pattern)_p\d+_\d+$/;
+/** A font as pdf.js sends it (`FontFaceObject`): its fields are getters. */
+const FONT_FIELDS = [
+  'black',
+  'bold',
+  'italic',
+  'isInvalidPDFjsFont',
+  'isType3Font',
+  'missingFile',
+  'remeasure',
+  'vertical',
+  'bbox',
+  'fontMatrix',
+  'fallbackName',
+  'mimetype',
+  'data',
+  'cssFontInfo',
+  'systemFontInfo',
+  'charProcOperatorList',
+] as const;
+/** How long one object may take to arrive before the page is refused, in ms. */
+const OBJECT_WAIT_MS = 60_000;
+
+async function sha256(bytes: Uint8Array): Promise<string> {
+  const d = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes as BufferSource));
+  let hex = '';
+  for (const b of d) hex += b.toString(16).padStart(2, '0');
+  return hex;
+}
+
+/**
+ * What pdf.js draws on a page: one canonical string per operator of its operator list, with
+ * every object pdf.js sends separately (fonts, images, masks, patterns) replaced by a digest
+ * of its content. Two files whose pages draw the same have equal readings, whatever ids and
+ * load order pdf.js used; any reader mismatch that changes a drawing changes the reading
+ * (review 6: a name, a keyword or a parameter pdf-lib wrote back in another spelling).
+ * `fonts` caches font digests across the pages of one document.
+ * Image data must arrive as bytes: open the document with `isOffscreenCanvasSupported: false`.
+ */
+export async function readDrawing(
+  page: PdfjsDrawingPage,
+  fonts: Map<string, Promise<string>> = new Map(),
+): Promise<string[]> {
+  const list = await page.getOperatorList();
+  const local = new Map<string, Promise<string>>();
+  const fetch = (id: string): Promise<string> => {
+    const cache = id.startsWith('g_') ? fonts : local;
+    let got = cache.get(id);
+    if (!got) {
+      const store = id.startsWith('g_') ? page.commonObjs : page.objs;
+      got = new Promise<unknown>((resolve, reject) => {
+        const timer = setTimeout(
+          () => reject(new Error(`object ${id} never arrived`)),
+          OBJECT_WAIT_MS,
+        );
+        store.get(
+          id,
+          (data) => {
+            clearTimeout(timer);
+            resolve(data);
+          },
+          (e) => {
+            clearTimeout(timer);
+            reject(e instanceof Error ? e : new Error(String(e)));
+          },
+        );
+      }).then((data) => canonical([data], fetch).then(([text]) => text!));
+      cache.set(id, got);
+    }
+    return got;
+  };
+  const texts = await canonical(list.argsArray, fetch);
+  return texts.map((t, i) => `${list.fnArray[i]} ${t}`);
+}
+
+/** Buffers larger than this many bytes are compared by SHA-256, smaller ones in full. */
+const DIGEST_BYTES = 1024;
+
+/**
+ * Each of `values` as canonical JSON text: object ids replaced by `fetch`'s text for them,
+ * large buffers by their digest. One synchronous pass finds what must be fetched or digested,
+ * all of it is awaited together, then a second synchronous pass writes the text.
+ */
+async function canonical(
+  values: unknown[],
+  fetch: (id: string) => Promise<string>,
+): Promise<string[]> {
+  const ids = new Set<string>();
+  const bigs = new Set<ArrayBufferView>();
+  const isFont = (o: Record<string, unknown>) => 'loadedName' in o && 'fallbackName' in o;
+  const keysOf = (o: Record<string, unknown>) =>
+    isFont(o)
+      ? FONT_FIELDS.filter((k) => o[k] !== undefined)
+      : Object.keys(o)
+          .filter((k) => k !== 'loadedName' && typeof o[k] !== 'function')
+          .sort();
+  const buffers = new Map<ArrayBuffer, Uint8Array>();
+  const viewOf = (v: object): ArrayBufferView | null => {
+    if (ArrayBuffer.isView(v)) return v;
+    if (!(v instanceof ArrayBuffer)) return null;
+    let view = buffers.get(v);
+    if (!view) buffers.set(v, (view = new Uint8Array(v)));
+    return view;
+  };
+  // pdf.js's structured clone keeps a glyph used many times as one object: scan and write
+  // each object once.
+  const scanned = new Set<object>();
+  const written = new Map<object, string>();
+  const scan = (v: unknown, open: Set<object>): void => {
+    if (typeof v === 'string') {
+      if (OBJECT_ID.test(v)) ids.add(v);
+      return;
+    }
+    if (v === null || typeof v !== 'object' || open.has(v) || scanned.has(v)) return;
+    scanned.add(v);
+    const view = viewOf(v);
+    if (view) {
+      if (view.byteLength > DIGEST_BYTES) bigs.add(view);
+      return;
+    }
+    if (typeof ImageBitmap !== 'undefined' && v instanceof ImageBitmap) {
+      throw new Error('an image arrived as a bitmap, so its pixels cannot be compared');
+    }
+    open.add(v);
+    if (Array.isArray(v)) for (const x of v) scan(x, open);
+    else if (v instanceof Map) {
+      for (const [k, x] of v) {
+        scan(k, open);
+        scan(x, open);
+      }
+    } else {
+      const o = v as Record<string, unknown>;
+      for (const k of keysOf(o)) scan(o[k], open);
+    }
+    open.delete(v);
+  };
+  for (const v of values) scan(v, new Set());
+  const named = new Map<string, string>();
+  const digests = new Map<ArrayBufferView, string>();
+  await Promise.all([
+    ...[...ids].map(async (id) => named.set(id, await fetch(id))),
+    ...[...bigs].map(async (b) =>
+      digests.set(b, await sha256(new Uint8Array(b.buffer, b.byteOffset, b.byteLength))),
+    ),
+  ]);
+  const write = (v: unknown, open: Set<object>): string => {
+    if (v === null || v === undefined) return 'null';
+    if (typeof v === 'number') return Number.isFinite(v) ? String(v) : JSON.stringify(String(v));
+    if (typeof v === 'boolean') return String(v);
+    if (typeof v === 'string') {
+      // Other names pdf.js gives things carry the document's id too (system fonts: g_d0_sf1).
+      return OBJECT_ID.test(v)
+        ? `{"object":${named.get(v)!}}`
+        : JSON.stringify(v.replace(/g_d\d+_/g, 'g_'));
+    }
+    if (typeof v !== 'object') return 'null'; // functions
+    const view = viewOf(v);
+    if (view) {
+      const type = JSON.stringify(v.constructor.name);
+      if (view.byteLength > DIGEST_BYTES) {
+        return `{${type}:"${view.byteLength}:${digests.get(view)!}"}`;
+      }
+      const items = Array.from(view as unknown as ArrayLike<number>);
+      return `{${type}:[${items.join(',')}]}`;
+    }
+    const known = written.get(v);
+    if (known !== undefined) return known;
+    if (open.has(v)) return '"[cycle]"';
+    open.add(v);
+    let out: string;
+    if (Array.isArray(v)) out = `[${v.map((x) => write(x, open)).join(',')}]`;
+    else if (v instanceof Map) {
+      out = `{"Map":[${[...v].map(([k, x]) => `[${write(k, open)},${write(x, open)}]`).join(',')}]}`;
+    } else {
+      const o = v as Record<string, unknown>;
+      out = `{${keysOf(o)
+        .map((k) => `${JSON.stringify(k)}:${write(o[k], open)}`)
+        .join(',')}}`;
+    }
+    open.delete(v);
+    written.set(v, out);
+    return out;
+  };
+  return values.map((v) => write(v, new Set()));
+}
+
+/** Why two readings of a page's drawing (`readDrawing`) differ, or null when they are equal. */
+export function drawingDifference(before: string[], after: string[]): string | null {
+  const n = Math.min(before.length, after.length);
+  for (let i = 0; i < n; i++) {
+    if (before[i] !== after[i]) return `drawing operation ${i + 1} differs`;
+  }
+  if (before.length !== after.length) {
+    return `it draws ${after.length} operations instead of ${before.length}`;
+  }
+  return null;
 }
 
 /** The message every refusal by the proof shows. */

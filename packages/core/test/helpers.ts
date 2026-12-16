@@ -184,9 +184,10 @@ export async function drawings(bytes: Uint8Array, pages: number[]): Promise<Map<
   const fonts = new Map<string, Promise<string>>();
   const out = new Map<number, string[]>();
   try {
+    const oc = await doc.getOptionalContentConfig({ intent: 'display' });
     for (const i of pages) {
       const page = await doc.getPage(i + 1);
-      out.set(i, await readDrawing(page as never, fonts));
+      out.set(i, await readDrawing(page as never, oc, fonts));
     }
   } finally {
     await task.destroy();

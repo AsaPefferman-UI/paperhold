@@ -30,16 +30,19 @@ All notable changes to this project are documented here. The format is based on
     with decoding settings Edit PDF's PDF library doesn't apply but the preview does (a
     predictor, or the short keys `/F` and `/DP`), so the two could read different objects;
   - a reference names an object the file doesn't have;
-  - a name or word is written in a way the preview reads differently from Edit PDF's PDF
-    library (a name like `/G#6a` with a lowercase or broken `#` code, or `true`, `false` or
-    `null` run into other letters).
+  - any part of the file that Edit PDF's PDF library would write back in a form the preview
+    reads differently: Edit PDF reads each part as the preview does, before and after its own
+    library writes it, and the two must match (for example a name like `/G#6a` with a lowercase
+    `#` code, `true`, `false` or `null` run into other letters, or `8 0 R0`, which only Edit
+    PDF's library reads as a link).
 
   Edit PDF also checks that the preview's page list is its own: the same number of pages, each
   the same page. Before it offers the download, the editor reads the original and a copy of the
   result with the preview's own reader. Every page must keep its size and turn, and its text
   and links, apart from the text Edit PDF removed. If anything else differs, nothing is saved.
   Every page you didn't edit must also draw exactly the same things: the preview's list of
-  drawing operations, with fonts and pictures compared by their content. These checks take time on large files: in Safari, a 1,000-page file takes about 18 s to save
+  drawing operations, with fonts and pictures compared by their content, each layer (optional
+  content) shown or hidden as before, and the same visible area of the page. These checks take time on large files: in Safari, a 1,000-page file takes about 18 s to save
   with text removed, and a 200 MB file of scanned pages about 36 s, with progress shown. The editor then
   checks the removed words are gone from all the text of every page of the saved file, apart
   from text you added. Saving the file again in another PDF app usually fixes a refused file, including

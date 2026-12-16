@@ -9,8 +9,8 @@
 // then renders page 2 of the input and of the output with pdf.js.
 //
 // The four BLOCKERs are now refused twice over: the first gate reads each reached object's
-// source as pdf.js does (`syntaxProblem`: a `#` escape not two uppercase hex digits, a keyword
-// run into other characters), and the proof compares what every unedited page draws
+// source, and pdf-lib's rewrite of it, as pdf.js does, and refuses when the two readings
+// differ (`syntaxProblem`, since review 7), and the proof compares what every unedited page draws
 // (`readDrawing`), which refuses pdf-lib's rewrite of each without knowing the token.
 import { describe, expect, it } from 'vitest';
 import { PDFDocument } from 'pdf-lib';
@@ -135,8 +135,8 @@ describe('review 6: names with lowercase #xx escapes', () => {
   const file = build('/ExtGState << /G#6a << /ca 0 >> >>', boxThrough('/Gj'));
 
   it('the original shows no box in pdf.js; the first gate refuses it', async () => {
-    expect(await gate(file)).toBe(
-      'object 5: the name /G#6a has a # escape pdf.js and pdf-lib read differently',
+    expect(await gate(file)).toMatch(
+      /^object 5: pdf\.js would read pdf-lib's rewrite of it differently \(.*"Gj".* vs .*"G#6a"/,
     );
     const { width, data } = await renderPage(file, 2, 0.5);
     const i = (196 * width + 150) * 4;
@@ -156,7 +156,7 @@ describe('review 6: names with lowercase #xx escapes', () => {
     // pdf.js: "#2" is not an escape (the next char is '#'), so the name is "G#2#41".
     // pdf-lib: decodes "#41" only, "G#2A", saved as "/G#232A", which pdf.js reads as "G#2A".
     const other = build('/ExtGState << /G#2#41 << /ca 0 >> >>', boxThrough('/G#2#41'));
-    expect(await gate(other)).toMatch(/the name \/G#2#41 has a # escape/);
+    expect(await gate(other)).toMatch(/^object 5: pdf\.js would read .*"G#2#41".* vs .*"G#2A"/);
     expect(await removeOnPage1(other)).toEqual({ refused: 'invalid_input' });
     expect(await proofOfRewrite(other)).toMatch(/^page 2: /);
   });
@@ -167,7 +167,7 @@ describe('review 6: names with lowercase #xx escapes', () => {
       '/Type /XObject /Subtype /Form /BBox [0 0 300 200]',
     );
     const other = build('/XObject << /Fm#6a 8 0 R >>', 'q 1 0 0 1 150 300 cm /Fmj Do Q', [form]);
-    expect(await gate(other)).toMatch(/the name \/Fm#6a has a # escape/);
+    expect(await gate(other)).toMatch(/^object 5: pdf\.js would read .*"Fmj".* vs .*"Fm#6a"/);
     expect(await removeOnPage1(other)).toEqual({ refused: 'invalid_input' });
     // The form vanishes from page 2 in the rewrite.
     expect(await proofOfRewrite(other)).toMatch(/^page 2: /);
@@ -185,8 +185,8 @@ describe('review 6: keywords run together in an array', () => {
 
   it('was BLOCKER: /Decode [truefalse] on an image mask is refused', async () => {
     const file = build('/XObject << /Im1 8 0 R >>', content, [mask('[truefalse]')]);
-    expect(await gate(file)).toBe(
-      'object 8: the word "truefalse" runs a keyword into other characters',
+    expect(await gate(file)).toMatch(
+      /^object 8: pdf\.js would read .*\{"cmd":"truefalse"\}.* vs .*true,false/,
     );
     expect(await removeOnPage1(file)).toEqual({ refused: 'invalid_input' });
     // The rewrite inverts the mask: its pixels, compared by digest, differ.
@@ -266,10 +266,15 @@ describe('review 6: syntaxProblem reads an object as pdf.js does', () => {
     expect(at('<< /Length 9 >>\nstream\n/G#6a true\nendstream')).toBeNull();
   });
   it('refuses lowercase and malformed escapes, and keywords run into other characters', () => {
-    expect(at('<< /G#6a 1 >>')).toMatch(/\/G#6a/);
-    expect(at('<< /G#4 1 >>')).toMatch(/\/G#4/);
-    expect(at('<< /G# 1 >>')).toMatch(/\/G#/);
+    expect(at('<< /G#6a 1 >>')).toMatch(/"Gj".* vs .*"G#6a"/);
+    expect(at('<< /G#2#41 1 >>')).toMatch(/"G#2#41".* vs .*"G#2A"/);
     expect(at('[nulltrue]')).toMatch(/"nulltrue"/);
-    expect(at('<< /A falsex >>')).toMatch(/"falsex"/);
+    expect(at('<< /A falsex >>')).not.toBeNull();
+  });
+  it('passes malformed escapes both readers keep as written', () => {
+    // pdf.js keeps "#4" and a bare "#"; pdf-lib keeps them too and writes "#234", "#23", which
+    // pdf.js reads back as "#4" and "#": the same name.
+    expect(at('<< /G#4 1 >>')).toBeNull();
+    expect(at('<< /G# 1 >>')).toBeNull();
   });
 });

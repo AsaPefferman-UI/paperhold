@@ -315,6 +315,39 @@ A long decimal such as `0.30000000000000000000000001` is refused by (2): pdf-lib
 back as `0.3`, and pdf.js's own number parsing is one rounding step away. Up to 15
 significant digits both read the same value.
 
+The seventh review found the gap in both: `[8 0 R0]` is `[8 0 R, 0]` to pdf-lib (it takes
+`R` without a delimiter) and `8`, `0` and an unknown word `R0` to pdf.js, and pdf-lib writes
+`[8 0 R 0]`. In a catalog's `/OCProperties /D /OFF`, that switched off an optional content
+group only in the download: a box on a page nobody edited vanished. The page's operator list
+was the same, because pdf.js decides optional content visibility when it renders, from the
+catalog, not in the list. Both halves are closed:
+
+1. **Lexical.** `syntaxProblem` no longer lists shapes. It reads each reached object's
+   source with a mirror of pdf.js 6.5's lexer and parser (`content/pdfjs-syntax.ts`, kept
+   line by line close to `pdf.worker.mjs` so a review can diff it), parses the same source
+   with pdf-lib, serializes what pdf-lib read as `save` would, reads that with the mirror too,
+   and refuses unless the two readings are the same (numbers within 1e-12 relative, since the
+   two readers round decimals differently; a stream's dictionary without /Length, which
+   `lengthProblem` checks). A token pdf-lib reads in a way that changes what pdf.js reads
+   after the rewrite is refused whatever its shape. That covers every object pdf-lib
+   re-serializes; streams' data, which pdf-lib copies, are covered by `lengthProblem`,
+   `decodeMismatch` and the proof. A bare `stream` inside a dictionary, and a nested
+   dictionary that pdf.js's parser ends early before `stream`, are read as pdf.js reads them.
+2. **What a render reads besides the operator list.** From pdf.js 6.5's render path
+   (`PDFPageProxy.render`, `CanvasGraphics`), and how each is covered:
+
+   | Input | Covered by |
+   | --- | --- |
+   | Operator list (`AnnotationMode.ENABLE`): content, annotation appearances, Hidden and NoView flags (applied in the worker), form appearances pdf.js generates for `/NeedAppearances` from `/V`, `/DA`, `/DR` | `readDrawing` |
+   | Fonts, images, masks, patterns, Type 3 glyphs, sent outside the list | `readDrawing`, by digest |
+   | Optional content config: `/OCProperties /D` (`/BaseState`, `/ON`, `/OFF`), each group's `/Usage /View /ViewState`, membership dictionaries (`/P`, `/VE`), for page content and annotations with `/OC` | `readDrawing`: each `OC` marker reads `oc:shown` or `oc:hidden` from `getOptionalContentConfig({ intent: 'display' })`, the object the canvas asks |
+   | Viewport: crop box, `/UserUnit`, `/Rotate` | `readDrawing`'s first entry; size and turn also in `proofDifference` |
+   | Page uses blend modes (`transparency`: pdf.js draws on a transparent canvas, then composites on white) | Not compared: read from the page's resources, not public. It changes pixels only when a blend mode is drawn, which is in the list; the resources are reached objects, so `syntaxProblem` checks pdf.js reads them as written |
+   | Annotation fields the HTML layer uses (form values, links) | `proofDifference` compares annotations on every page; the preview doesn't use the HTML form layer |
+   | Render options (scale, background, page colours) | The app's, the same for both files |
+
+   Pages with removals are rendered, so all of these reach the pixel comparison there.
+
 Text and annotations are compared on every page, and drawings on every page without
 removals. Cost of the proof (`perf:edit`, 2 runs): 500 pages 1.6–1.8 s in Chromium and
 5.7 s in WebKit; 1,000 pages 3.3–4.1 s and 10.5–10.8 s; the 200 MB file of 183 scanned pages

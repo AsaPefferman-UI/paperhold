@@ -3,7 +3,8 @@
 // removals, boxes unpainted, nothing added), and every page must be the same apart from the
 // runs core reports it removed (`proofDifference` in core). Pages with removals are also
 // rendered and compared outside the removed runs. Every other page must draw the same: its
-// pdf.js operator list, with fonts and images compared by digest (`readDrawing`, review 6).
+// pdf.js operator list, with fonts and images compared by digest (`readDrawing`, review 6),
+// each optional content marker shown or hidden as the render would, and its crop box (review 7).
 // Any difference refuses: core and pdf.js read the file as different documents, so what was
 // removed may not be what the user saw.
 // The proof checks that nothing ELSE changed. That the removed text is gone, on every page
@@ -63,6 +64,10 @@ export async function proveRemoval(
   const a = await openDocument(original, false, true);
   const b = await openDocument(proof, false, true);
   const fonts = [new Map<string, Promise<string>>(), new Map<string, Promise<string>>()];
+  // What the canvas asks for every OC marker; the same object the preview renders with.
+  const oc = await Promise.all(
+    [a.doc, b.doc].map((d) => d.getOptionalContentConfig({ intent: 'display' })),
+  );
   const stop = () => {
     if (options.signal?.aborted) throw new PdfToolsError('cancelled');
   };
@@ -96,7 +101,10 @@ export async function proveRemoval(
         const [before, after] = await Promise.all([readPage(pa), readPage(pb)]);
         // Edited pages are rendered below instead.
         if (edited.has(i)) return { before, after, drawn: null };
-        const drawn = await Promise.all([readDrawing(pa, fonts[0]), readDrawing(pb, fonts[1])]);
+        const drawn = await Promise.all([
+          readDrawing(pa, oc[0]!, fonts[0]),
+          readDrawing(pb, oc[1]!, fonts[1]),
+        ]);
         return { before, after, drawn };
       } catch (err) {
         if (err instanceof PdfToolsError) throw err;

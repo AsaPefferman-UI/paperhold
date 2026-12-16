@@ -4,7 +4,8 @@
 // for the two readers. pdf-lib's full rewrite writes its own reading of every object, and the
 // download then shows pdf.js something it didn't show before. This was a BREAK: removing a line
 // on page 1 passed every gate, and the download showed a black box on page 2 that pdf.js hadn't
-// drawn. The every-page proof compares text and annotations, not graphics on unedited pages.
+// drawn. The every-page proof then compared text and annotations, not graphics on unedited
+// pages; since review 6 it also compares what every unedited page draws (readDrawing).
 // Now the first gate refuses any object stream pdf.js may decode differently (decodeMismatch),
 // and core's own stream decoder refuses the same streams.
 import { deflateSync } from 'node:zlib';
@@ -186,9 +187,9 @@ describe('review 5: an object stream with a predictor reads differently in pdf-l
     expect((await boxCentre(rewrite))[0]).toBeLessThan(50);
   });
 
-  it("the every-page proof doesn't see it: the change is a picture on an unedited page", async () => {
+  it("since review 6 the proof also compares page 2's drawing, and refuses pdf-lib's rewrite", async () => {
     const rewrite = await (await PDFDocument.load(file, { updateMetadata: false })).save();
-    expect(await proofOf(file, rewrite)).toBeNull();
+    expect(await proofOf(file, rewrite)).toBe('page 2: drawing operation 2 differs');
     expect((await boxCentre(rewrite))[0]).toBeLessThan(50);
   });
 

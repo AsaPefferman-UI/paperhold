@@ -2,8 +2,10 @@
 // offered, pdf.js reads the original (the bytes the preview showed) and the proof copy (the same
 // removals, boxes unpainted, nothing added), and every page must be the same apart from the
 // runs core reports it removed (`proofDifference` in core). Pages with removals are also
-// rendered and compared outside the removed runs. Any difference refuses: core and pdf.js read
-// the file as different documents, so what was removed may not be what the user saw.
+// rendered and compared outside the removed runs. Every other page must draw the same: its
+// pdf.js operator list, with fonts and images compared by digest (`readDrawing`, review 6).
+// Any difference refuses: core and pdf.js read the file as different documents, so what was
+// removed may not be what the user saw.
 // The proof checks that nothing ELSE changed. That the removed text is gone, on every page
 // pdf.js shows, is checked by `checkRemoved` (existingText.ts); that pdf.js and core list the
 // same pages, by core (`checkPages`, with the page list Edit.tsx sends for every removal).
@@ -12,7 +14,9 @@ import {
   PdfToolsError,
   coveredAnnotations,
   READ_TWO_WAYS,
+  drawingDifference,
   pixelDifference,
+  readDrawing,
   proofDifference,
   readPage,
   type FractionBox,
@@ -31,14 +35,16 @@ export interface ProofPlan {
 }
 
 /**
- * Whether every page's text and annotations are compared, or only those of the pages with
- * removals (every page's size and turn are always compared, which checks the page order).
- * On: a page the user didn't edit can show other text in the saved file than in the original
- * (review 3b: a stream pdf-lib and pdf.js end in different places). On a 1,000-page file this
- * costs about 1.4 s in Chromium and 6.4 s in WebKit, with progress shown (PR #61). Graphics on
- * unedited pages are still not compared.
+ * Whether every page is compared (text and annotations on every page, and what every page
+ * without removals draws), or only the pages with removals (every page's size and turn are
+ * always compared, which checks the page order). On: a page the user didn't edit can show
+ * other text (review 3b) or other graphics (reviews 5 and 6) in the saved file than in the
+ * original. Off is for measuring only.
  */
 export const PROOF_ALL_PAGES = true;
+
+/** Pages read at once: drawings decode every image, so this bounds memory. */
+const READ_AHEAD = 8;
 
 const refuse = (why: string): never => {
   // The reason is for whoever debugs a refusal; the user sees the plain message.
@@ -54,8 +60,9 @@ export async function proveRemoval(
   options: { signal?: AbortSignal; onProgress?: (f: number) => void; allPages?: boolean } = {},
 ): Promise<void> {
   const started = performance.now();
-  const a = await openDocument(original);
-  const b = await openDocument(proof);
+  const a = await openDocument(original, false, true);
+  const b = await openDocument(proof, false, true);
+  const fonts = [new Map<string, Promise<string>>(), new Map<string, Promise<string>>()];
   const stop = () => {
     if (options.signal?.aborted) throw new PdfToolsError('cancelled');
   };
@@ -65,7 +72,8 @@ export async function proveRemoval(
     const all = Array.from({ length: a.doc.numPages }, (_, i) => i);
     const pages = (options.allPages ?? PROOF_ALL_PAGES) ? all : [...edited].sort((x, y) => x - y);
     if (pages.length < all.length) {
-      // The order: every page's size and turn, as shown.
+      // Only when some pages aren't read below (PROOF_ALL_PAGES off): `proofDifference`
+      // compares the size and turn of every page it reads, which checks the page order.
       const shape = async (i: number) => {
         stop();
         return Promise.all(
@@ -85,18 +93,28 @@ export async function proveRemoval(
       stop();
       const [pa, pb] = await Promise.all([a.doc.getPage(i + 1), b.doc.getPage(i + 1)]);
       try {
-        return await Promise.all([readPage(pa), readPage(pb)]);
+        const [before, after] = await Promise.all([readPage(pa), readPage(pb)]);
+        // Edited pages are rendered below instead.
+        if (edited.has(i)) return { before, after, drawn: null };
+        const drawn = await Promise.all([readDrawing(pa, fonts[0]), readDrawing(pb, fonts[1])]);
+        return { before, after, drawn };
+      } catch (err) {
+        if (err instanceof PdfToolsError) throw err;
+        // pdf.js couldn't give a page's drawing: nothing proves the saved page is the same.
+        return refuse(`page ${i + 1}: ${err instanceof Error ? err.message : String(err)}`);
       } finally {
         pa.cleanup();
         pb.cleanup();
       }
     };
     const masks = new Map<number, FractionBox[]>();
-    for await (const [i, [before, after]] of readAhead(pages, read, 32)) {
+    for await (const [i, { before, after, drawn }] of readAhead(pages, read, READ_AHEAD)) {
       const covers = plan.covers.get(i) ?? [];
       const removed = plan.removed.get(i) ?? [];
       const why = proofDifference(before, after, removed, plan.pictures.has(i), covers);
       if (why) refuse(`page ${i + 1}: ${why}`);
+      const other = drawn && drawingDifference(drawn[0], drawn[1]);
+      if (other) refuse(`page ${i + 1}: ${other}`);
       if (edited.has(i) && !plan.pictures.has(i)) {
         // Rendered below; an annotation the box removed may change pixels where it was.
         const gone = coveredAnnotations(before, covers).flatMap((x) =>

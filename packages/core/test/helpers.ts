@@ -125,8 +125,10 @@ export async function proofReadings(
 /**
  * The editor's proof (`proveRemoval`, apps/web/src/lib/proof.ts) without rendering: the page
  * count, every page's size and turn, then text and annotations on every page, with the runs
- * core reported removed (boxes from inspectText) allowed to be gone. `edited` is kept for
- * callers written when only edited pages were compared. Null when it passes.
+ * core reported removed (boxes from inspectText) allowed to be gone, then what every page
+ * without removals or a picture draws (`readDrawing`). The editor also renders pages with
+ * removals; this model doesn't. `edited` is kept for callers written when only edited pages
+ * were compared. Null when it passes.
  */
 export async function proofOf(
   original: Uint8Array,
@@ -154,5 +156,40 @@ export async function proofOf(
     );
     if (why) return `page ${i + 1}: ${why}`;
   }
+  // As the editor: pages with removals, pictures or covered annotations are rendered instead.
+  const unedited = a
+    .map((_, i) => i)
+    .filter((i) => !removed.has(i) && !pictures.has(i) && !covers.has(i));
+  if (unedited.length > 0) {
+    const [x, y] = await Promise.all([drawings(original, unedited), drawings(saved, unedited)]);
+    const { drawingDifference } = await import('../src/proof.ts');
+    for (const i of unedited) {
+      const why = drawingDifference(x.get(i)!, y.get(i)!);
+      if (why) return `page ${i + 1}: ${why}`;
+    }
+  }
   return null;
+}
+
+/** `readDrawing` of the given pages (0-based) of a file, with pdf.js. */
+export async function drawings(bytes: Uint8Array, pages: number[]): Promise<Map<number, string[]>> {
+  const { readDrawing } = await import('../src/proof.ts');
+  const task = getDocument({
+    data: bytes.slice(),
+    standardFontDataUrl: fileURLToPath(new URL('standard_fonts/', pdfjsRoot)).replaceAll('\\', '/'),
+    isOffscreenCanvasSupported: false,
+    verbosity: 0,
+  });
+  const doc = await task.promise;
+  const fonts = new Map<string, Promise<string>>();
+  const out = new Map<number, string[]>();
+  try {
+    for (const i of pages) {
+      const page = await doc.getPage(i + 1);
+      out.set(i, await readDrawing(page as never, fonts));
+    }
+  } finally {
+    await task.destroy();
+  }
+  return out;
 }

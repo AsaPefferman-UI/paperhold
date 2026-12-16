@@ -29,15 +29,20 @@ All notable changes to this project are documented here. The format is based on
   - a compressed group of objects (an object stream) or the cross-reference table is stored
     with decoding settings Edit PDF's PDF library doesn't apply but the preview does (a
     predictor, or the short keys `/F` and `/DP`), so the two could read different objects;
-  - a reference names an object the file doesn't have.
+  - a reference names an object the file doesn't have;
+  - a name or word is written in a way the preview reads differently from Edit PDF's PDF
+    library (a name like `/G#6a` with a lowercase or broken `#` code, or `true`, `false` or
+    `null` run into other letters).
 
   Edit PDF also checks that the preview's page list is its own: the same number of pages, each
   the same page. Before it offers the download, the editor reads the original and a copy of the
   result with the preview's own reader. Every page must keep its size and turn, and its text
   and links, apart from the text Edit PDF removed. If anything else differs, nothing is saved.
-  The editor then checks the removed words are gone from all the text of every page of the
-  saved file, apart from text you added. Pictures and drawings on pages you didn't edit are not
-  compared. Saving the file again in another PDF app usually fixes a refused file, including
+  Every page you didn't edit must also draw exactly the same things: the preview's list of
+  drawing operations, with fonts and pictures compared by their content. These checks take time on large files: in Safari, a 1,000-page file takes about 18 s to save
+  with text removed, and a 200 MB file of scanned pages about 36 s, with progress shown. The editor then
+  checks the removed words are gone from all the text of every page of the saved file, apart
+  from text you added. Saving the file again in another PDF app usually fixes a refused file, including
   one with a wrong page count, a page listed twice, a wrong stream length or an unusual object
   stream. Adding text, images and shapes to such files works as
   before.
@@ -45,7 +50,7 @@ All notable changes to this project are documented here. The format is based on
 ### Fixed
 
 - Edit PDF is faster on long and large files. In Safari (WebKit), saving a 500-page file with
-  text removed took about 30 s and now takes about 7 s, including the new checks under
+  text removed took about 30 s and now takes about 10 s, including the new checks under
   Security (about 3 s without them), and Find across the document is faster
   for the same reason. On a 200 MB file, showing a page's existing text takes about half as long, and
   the tab needs about 400 MB less memory while saving.

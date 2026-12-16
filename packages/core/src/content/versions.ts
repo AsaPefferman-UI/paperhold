@@ -399,7 +399,7 @@ function tableObject(
   num: number,
   ctx: PDFContext,
   packs: Map<number, Pack>,
-): { gen: number; obj: PDFObject } | { problem: string } | null {
+): { gen: number; obj: PDFObject; src: [Uint8Array, number] } | { problem: string } | null {
   const e = table.entries.get(num);
   if (!e || e.type === 0) return null;
   if (e.type === 1) return plainAt(bytes, e.offset, num, e.third, ctx);
@@ -433,10 +433,123 @@ function tableObject(
   if (!pack || pack.pairs[2 * e.third] !== num) return null;
   const at = pack.first + pack.pairs[2 * e.third + 1]!;
   try {
-    return { gen: 0, obj: PDFObjectParser.forBytes(pack.data.subarray(at), ctx).parseObject() };
+    return {
+      gen: 0,
+      obj: PDFObjectParser.forBytes(pack.data.subarray(at), ctx).parseObject(),
+      src: [pack.data, at],
+    };
   } catch {
     return null;
   }
+}
+
+const WHITE = new Set([0, 9, 10, 12, 13, 32]);
+const DELIM = new Set([...'()<>[]{}/%'].map((c) => c.charCodeAt(0)));
+const HEX_UPPER = /^[0-9A-F]{2}$/;
+
+/**
+ * Why one object's source, starting at `start`, may read differently in pdf.js and pdf-lib, or
+ * null. pdf-lib re-serializes every object it doesn't copy (dictionaries, arrays, names,
+ * keywords) in its own spelling, so a token the two read differently changes the download for
+ * pdf.js (review 6). Two such shapes are known:
+ * - a name with `#` not followed by two uppercase hex digits: pdf.js also decodes lowercase
+ *   `#6a` and splits a malformed `#2#41` differently, while pdf-lib 1.17 decodes only
+ *   `#[0-9A-F]{2}` and writes the rest back as `#23`;
+ * - `true`, `false` or `null` run into other characters (`[truefalse]`): pdf-lib matches the
+ *   keyword without a delimiter, pdf.js reads one unknown word.
+ * The scan reads like pdf.js's lexer: comments, literal and hex strings are skipped, and it
+ * stops once the top-level object is complete, or at `stream` (the data is copied as stored).
+ */
+export function syntaxProblem(bytes: Uint8Array, start: number): string | null {
+  let i = start;
+  let depth = 0;
+  let seen = false; // a complete top-level value was read
+  const end = bytes.length;
+  while (i < end) {
+    const c = bytes[i]!;
+    if (WHITE.has(c)) {
+      i++;
+      continue;
+    }
+    if (seen && depth === 0) {
+      // After the object: "endobj", or "stream" for a stream; nothing else is read here.
+      return null;
+    }
+    if (c === 0x25) {
+      while (i < end && bytes[i] !== 10 && bytes[i] !== 13) i++;
+      continue;
+    }
+    if (c === 0x28) {
+      let level = 0;
+      for (; i < end; i++) {
+        const k = bytes[i]!;
+        if (k === 0x5c) i++;
+        else if (k === 0x28) level++;
+        else if (k === 0x29 && --level === 0) break;
+      }
+      i++;
+      if (depth === 0) seen = true;
+      continue;
+    }
+    if (c === 0x3c && bytes[i + 1] === 0x3c) {
+      depth++;
+      i += 2;
+      continue;
+    }
+    if (c === 0x3e && bytes[i + 1] === 0x3e) {
+      depth--;
+      i += 2;
+      if (depth === 0) seen = true;
+      continue;
+    }
+    if (c === 0x3c) {
+      while (i < end && bytes[i] !== 0x3e) i++;
+      i++;
+      if (depth === 0) seen = true;
+      continue;
+    }
+    if (c === 0x5b) {
+      depth++;
+      i++;
+      continue;
+    }
+    if (c === 0x5d) {
+      depth--;
+      i++;
+      if (depth === 0) seen = true;
+      continue;
+    }
+    if (c === 0x2f) {
+      let j = i + 1;
+      while (j < end && !WHITE.has(bytes[j]!) && !DELIM.has(bytes[j]!)) j++;
+      const name = latin1(bytes, i + 1, j);
+      for (let k = name.indexOf('#'); k >= 0; k = name.indexOf('#', k + 1)) {
+        if (!HEX_UPPER.test(name.slice(k + 1, k + 3))) {
+          return `the name /${name} has a # escape pdf.js and pdf-lib read differently`;
+        }
+      }
+      i = j;
+      if (depth === 0) seen = true;
+      continue;
+    }
+    if (DELIM.has(c)) {
+      i++; // a stray delimiter ({, }, ) or >): pdf.js and pdf-lib both skip or fail on it
+      continue;
+    }
+    let j = i;
+    while (j < end && !WHITE.has(bytes[j]!) && !DELIM.has(bytes[j]!)) j++;
+    const word = latin1(bytes, i, j);
+    if (word === 'stream' || word === 'endobj') return null;
+    if (/^(true|false|null)./.test(word)) {
+      return `the word "${word.slice(0, 20)}" runs a keyword into other characters`;
+    }
+    i = j;
+    // A number may be the first of "n g R"; the object is complete at depth 0 anyway once
+    // something else follows, which the next pass sees.
+    if (depth === 0 && !/^[+-]?[\d.]/.test(word)) seen = true;
+    else if (depth === 0 && word === 'R') seen = true;
+  }
+  return null;
 }
 
 /** The object written "num gen obj" at `offset` (whitespace before it allowed), or null. */
@@ -446,7 +559,7 @@ function plainAt(
   num: number,
   gen: number,
   ctx: PDFContext,
-): { gen: number; obj: PDFObject } | null {
+): { gen: number; obj: PDFObject; src: [Uint8Array, number] } | null {
   const head = /^\s*(\d+)\s+(\d+)\s+obj\b/.exec(latin1(bytes, offset, offset + 64));
   if (!head || Number(head[1]) !== num || Number(head[2]) !== gen) return null;
   try {
@@ -454,7 +567,7 @@ function plainAt(
       bytes.subarray(offset + head[0].length),
       ctx,
     ).parseObject();
-    return { gen, obj };
+    return { gen, obj, src: [bytes, offset + head[0].length] };
   } catch {
     return null;
   }
@@ -493,23 +606,6 @@ function sameObject(a: PDFObject, b: PDFObject): boolean {
   return a.toString() === b.toString();
 }
 
-/**
- * Why pdf-lib's reading of the file (every "N G obj" in byte order, the last one kept, plus
- * every object stream) and the cross-reference table pdf.js follows could give different objects,
- * or null when they agree on everything the document reaches. Compares, for each object number
- * the document reaches from /Root: that pdf-lib has exactly one definition (no other generation,
- * reached or not), that the table lists it in use, at an offset holding that same object with
- * that generation or at that index of an object stream, and that the two are the same object.
- * Also that both take /Root from the same place. Run on what pdf-lib parsed, before anything
- * changes it. An object pdf-lib could not parse, or one that would not read back the same once
- * saved, is a disagreement.
- *
- * What this can't compare is refused rather than guessed: a table it can't read, a newest
- * trailer without /Root, bytes before `%PDF-` (pdf.js counts offsets from the header), and an
- * "obj" keyword `definitions` doesn't count (`strayHeader`). This does not model how pdf.js
- * reads a damaged file. It is a first gate; the editor's proof (`proofDifference`, proof.ts)
- * compares what pdf.js shows of the original and of the saved file.
- */
 /**
  * Why pdf.js and pdf-lib could end a stream in different places, or null. pdf.js takes the
  * data length from /Length (direct or indirect) and stops there; pdf-lib 1.17 ignores an
@@ -577,6 +673,29 @@ export function pageTreeProblem(ctx: PDFContext, root: PDFRef): string | null {
   return typeof n === 'string' ? n : null;
 }
 
+/**
+ * Why pdf-lib's reading of the file (every "N G obj" in byte order, the last one kept, plus
+ * every object stream) and the cross-reference table pdf.js follows could give different objects,
+ * or null when they agree on everything the document reaches. Compares, for each object number
+ * the document reaches from /Root: that pdf-lib has exactly one definition (no other generation,
+ * reached or not), that the table lists it in use, at an offset holding that same object with
+ * that generation or at that index of an object stream, and that the two are the same object.
+ * Also that both take /Root from the same place. Run on what pdf-lib parsed, before anything
+ * changes it. An object pdf-lib could not parse, or one that would not read back the same once
+ * saved, is a disagreement.
+ *
+ * The objects themselves are parsed by pdf-lib on both sides, so the comparison can't see a
+ * token pdf.js reads differently. The known ways are refused separately: a stream length
+ * pdf-lib ignores (`lengthProblem`), an object stream pdf.js decodes differently
+ * (`decodeMismatch`), a page tree the two walk differently (`pageTreeProblem`), and object
+ * source pdf.js's lexer reads differently (`syntaxProblem`).
+ *
+ * What this can't compare is refused rather than guessed: a table it can't read, a newest
+ * trailer without /Root, bytes before `%PDF-` (pdf.js counts offsets from the header), and an
+ * "obj" keyword `definitions` doesn't count (`strayHeader`). This does not model how pdf.js
+ * reads a damaged file. It is a first gate; the editor's proof (proof.ts) compares what pdf.js
+ * shows and draws of the original and of the saved file.
+ */
 export function readersDisagree(bytes: Uint8Array, ctx: PDFContext): string | null {
   const mine = new Map<number, [PDFRef, PDFObject]>();
   for (const [ref, obj] of ctx.enumerateIndirectObjects()) {
@@ -631,6 +750,8 @@ export function readersDisagree(bytes: Uint8Array, ctx: PDFContext): string | nu
       return `object ${num} has another generation in the cross-reference table`;
     }
     if (!sameObject(kept[1], theirs.obj)) return `object ${num} differs from the one listed`;
+    const syntax = syntaxProblem(theirs.src[0], theirs.src[1]);
+    if (syntax) return `object ${num}: ${syntax}`;
     // What is saved must read back as the same object, or the output's readers may disagree.
     if (!roundTrips(kept[1], ctx)) return `object ${num} would not read back the same once saved`;
     visit(kept[1]);

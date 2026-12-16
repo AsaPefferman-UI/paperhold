@@ -208,7 +208,8 @@ export interface EditResult {
    * - read the original and a proof copy with pdf.js, and compare the page count and each
    *   page's size and turn, then the content of every page (`readPage`,
    *   `proofDifference`), with `removedRuns` as the text that may be gone and `pictures` as
-   *   the pages that may have no text;
+   *   the pages that may have no text, and what every page without removals draws
+   *   (`readDrawing`, `drawingDifference`);
    * - search all the saved file's text on every page for the removed words (the editor's
    *   `checkRemoved`).
    * Offering the file without these defeats the 1.6.1 fix.

@@ -205,7 +205,8 @@ picture core checks): `packages/core/src/content/redact.ts`, ADR 0009.
 or offering the result.** Core edits what pdf-lib reads; a damaged file can be another document
 to pdf.js. A removing edit returns `EditResult.proof` (the runs removed, by id); the caller
 reads the original and the result with pdf.js (`readPage`), compares each page with
-`proofDifference` (`packages/core/src/proof.ts`), and refuses on any difference. The editor
+`proofDifference` (`packages/core/src/proof.ts`), compares what each page without removals
+draws with `readDrawing` and `drawingDifference`, and refuses on any difference. The editor
 does this in `apps/web/src/lib/proof.ts` (`proveRemoval`), which also renders the edited pages.
 The editor also sends pdf.js's page list (`EditArgs.pages`: count and every page's object) with
 every removing edit, and core refuses unless it is its own (`checkPages`). The proof checks that

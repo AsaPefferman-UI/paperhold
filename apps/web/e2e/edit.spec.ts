@@ -1040,8 +1040,8 @@ test('edit: a box dragged over existing text picks it; Shift-click adds more', a
   await expect(page.locator('.edit-run[data-selected]')).toHaveCount(0);
 });
 
-test('edit: a box dragged before the page’s text is read picks it once it is', async ({ page }) => {
-  // Hold back reading the existing text (as a busy machine can) until the box is drawn.
+/** Hold back reading the existing text (as a busy machine can) until `releaseText`. */
+async function holdText(page: Page) {
   await page.addInitScript(() => {
     const held: (() => void)[] = [];
     const w = window as unknown as { releaseText: () => void };
@@ -1053,16 +1053,63 @@ test('edit: a box dragged before the page’s text is read picks it once it is',
       else send();
     };
   });
-  await openRaw(page, 'line.pdf', await rawPdf([LINE_PIECES]));
-  await expect(page.getByText('Reading the text on this page…')).toBeVisible();
+}
+const releaseText = (page: Page) =>
+  page.evaluate(() => (window as unknown as { releaseText: () => void }).releaseText());
+/** A drag over line.pdf's first line, as in the test above. */
+async function boxFirstLine(page: Page) {
   const b = await stageBox(page);
   await page.mouse.move(b.x + b.width * 0.1, b.y + b.height * 0.09);
   await page.mouse.down();
   await page.mouse.move(b.x + b.width * 0.4, b.y + b.height * 0.13, { steps: 5 });
   await page.mouse.up();
   await expect(page.getByText(/Still reading the text on this page/)).toBeAttached();
-  await page.evaluate(() => (window as unknown as { releaseText: () => void }).releaseText());
+}
+/** The text is shown, and stays unpicked once any picking from a waiting box would have run. */
+async function nothingPickedOnceRead(page: Page) {
+  await expect(textList(page).getByRole('button', { name: 'Account' })).toBeVisible();
+  await page.evaluate(
+    () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))),
+  );
+  await expect(page.locator('.edit-run[data-selected]')).toHaveCount(0);
+  await expect(page.locator('#edit-properties h3')).not.toHaveText(/pieces of existing text/);
+}
+
+test('edit: a box dragged before the page’s text is read picks it once it is', async ({ page }) => {
+  await holdText(page);
+  await openRaw(page, 'line.pdf', await rawPdf([LINE_PIECES]));
+  await expect(page.getByText('Reading the text on this page…')).toBeVisible();
+  await boxFirstLine(page);
+  await releaseText(page);
   await expect(page.locator('#edit-properties h3')).toHaveText('3 pieces of existing text');
+});
+
+test('edit: a box waiting for the page’s text is dropped when existing text is hidden', async ({
+  page,
+}) => {
+  await holdText(page);
+  await openRaw(page, 'line.pdf', await rawPdf([LINE_PIECES]));
+  await boxFirstLine(page);
+  await existingText(page).click();
+  await existingText(page).click();
+  await releaseText(page);
+  await nothingPickedOnceRead(page);
+});
+
+test('edit: a box waiting for the page’s text is dropped when another file is opened', async ({
+  page,
+}) => {
+  await holdText(page);
+  const bytes = await rawPdf([LINE_PIECES]);
+  await openRaw(page, 'line.pdf', bytes);
+  await boxFirstLine(page);
+  await page.getByRole('button', { name: 'Remove line.pdf' }).click();
+  await page
+    .getByLabel(PICK)
+    .setInputFiles({ name: 'other.pdf', mimeType: 'application/pdf', buffer: bytes });
+  await expect(page.getByRole('img', { name: 'Page 1 of 1' })).toBeVisible();
+  await releaseText(page);
+  await nothingPickedOnceRead(page);
 });
 
 test('edit: several pieces replaced with one text box, joined in reading order', async ({

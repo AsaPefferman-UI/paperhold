@@ -204,7 +204,7 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
     add: boolean;
   } | null>(null);
   /** A box dragged over the page before its text was read: picked once the text arrives. */
-  const boxedEarly = useRef<{ page: number; area: Box; add: boolean } | null>(null);
+  const boxedEarly = useRef<{ area: Box; add: boolean } | null>(null);
   /** The text item being typed on the page. */
   const [inline, setInline] = useState<number | null>(null);
   /** The page number as typed, until it is a page that exists. */
@@ -556,24 +556,41 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
           : `${next.length} pieces of text are picked.`,
     );
   };
-  // A box dragged before the page's text was read picks once it is (on the same page, while
-  // existing text is still shown).
+  // A box dragged before the page's text was read picks once it is. Leaving the page, hiding
+  // existing text or opening another file drops it; so does a failure to read the text.
   useEffect(() => {
     const early = boxedEarly.current;
-    if (!early || !pageText || !seen) return;
+    if (!early) return;
+    if (text.error) {
+      boxedEarly.current = null;
+      say('The text on this page could not be read, so nothing in the box was picked.');
+      return;
+    }
+    if (!pageText || !seen) return;
     boxedEarly.current = null;
-    if (early.page === page && textMode) pickInBox(early.area, early.add);
+    pickInBox(early.area, early.add);
   });
   /**
-   * Focus an item on the next frame. `ifLost`: only if focus has nowhere else to be by then (the
-   * field it was in went away), so a field chosen in that frame keeps it and what is typed there.
+   * Run `focus` on the next frame, so a field chosen in that frame keeps focus and what is typed
+   * there. `ifLost`: only if focus has nowhere else to be by then (the field it was in went away).
+   * `ifStill`: only if focus has not moved since this call (or has nowhere to be).
    */
-  const focusItem = (id: number, ifLost = false) =>
+  const focusNext = (focus: () => void, when?: 'ifLost' | 'ifStill') => {
+    const from = document.activeElement;
     requestAnimationFrame(() => {
       const active = document.activeElement;
-      if (ifLost && active && active !== document.body) return;
-      stage.current?.querySelector<HTMLElement>(`[data-item="${id}"]`)?.focus();
+      const somewhere = active !== null && active !== document.body;
+      if (when === 'ifLost' && somewhere) return;
+      if (when === 'ifStill' && somewhere && active !== from) return;
+      focus();
     });
+  };
+  /** Focus an item on the next frame (see focusNext). */
+  const focusItem = (id: number, when?: 'ifLost' | 'ifStill') =>
+    focusNext(
+      () => stage.current?.querySelector<HTMLElement>(`[data-item="${id}"]`)?.focus(),
+      when,
+    );
 
   const changed = () => {
     if (state.status !== 'idle') reset();
@@ -692,19 +709,15 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
     if (kind === 'text' && inPlace) {
       setInline(id);
     } else if (kind === 'text') {
-      // On the next frame, unless another field was chosen in that frame: it keeps focus.
-      const from = document.activeElement;
-      requestAnimationFrame(() => {
-        const now = document.activeElement;
-        if (now && now !== from && now !== document.body) return;
+      focusNext(() => {
         const box = document.getElementById('edit-text');
         if (box instanceof HTMLTextAreaElement) {
           box.focus();
           box.select();
         }
-      });
+      }, 'ifStill');
     } else {
-      focusItem(id);
+      focusItem(id, 'ifStill');
     }
   };
 
@@ -1245,6 +1258,7 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
     const next = clamp(n, 0, Math.max(0, pageCount - 1));
     if (!typing) setPageDraft(null);
     if (next === page) return;
+    boxedEarly.current = null;
     setPage(next);
     setSelected(null);
     setSelectedRuns([]);
@@ -1340,7 +1354,7 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
       }
       if (!text.error && (!pageText || !seen)) {
         // The page's text is still being read: pick in this box once it is.
-        boxedEarly.current = { page, area, add: bx.add };
+        boxedEarly.current = { area, add: bx.add };
         say('Still reading the text on this page. The text in the box is picked when it is read.');
         return;
       }
@@ -1562,6 +1576,7 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
 
   /** Start editing a (new) file from scratch. */
   const open = (f: PickedFile | null) => {
+    boxedEarly.current = null;
     setFile(f);
     setPage(0);
     setSelected(null);
@@ -1592,6 +1607,7 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
   const showCopies = async (index: number, phrases: string[][]) => {
     keepEditing();
     refocus.current = false;
+    boxedEarly.current = null;
     setTextMode(true);
     goTo(index);
     const info = (await text.load([index])).get(index);
@@ -1757,6 +1773,7 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
                   aria-pressed={textMode}
                   onClick={() => {
                     disarm();
+                    boxedEarly.current = null;
                     setMode('edit');
                     setTextMode(!textMode);
                     setSelectedRuns([]);
@@ -2071,7 +2088,7 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
                         onChange={(value) => update(inlineItem.id, { text: value }, false)}
                         onDone={(restore) => {
                           setInline(null);
-                          if (restore) focusItem(inlineItem.id, true);
+                          if (restore) focusItem(inlineItem.id, 'ifLost');
                         }}
                       />
                     )}

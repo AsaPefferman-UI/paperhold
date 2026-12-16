@@ -1789,3 +1789,147 @@ test('edit: a link the page names with a wrong generation goes with the text und
   test.info().annotations.push({ type: 'outcome', description: outcome });
   process.stdout.write(`OUTCOME ${test.info().project.name}: ${outcome}\n`);
 });
+
+/**
+ * A hand-written PDF with an uncompressed cross-reference stream, so the table can say what a
+ * linear parse does not (from the review of the reference fix). `inStream` puts an object in an
+ * object stream; `after` writes it after that stream; `hides` points the table at a header
+ * inside the object's own stream data.
+ */
+function rawXrefPdf(
+  objs: {
+    num: number;
+    gen: number;
+    body: string;
+    inStream?: boolean;
+    after?: boolean;
+    hides?: [number, number];
+  }[],
+): Buffer {
+  const stream = (data: string, dict = '') =>
+    `<< ${dict} /Length ${data.length} >>\nstream\n${data}\nendstream`;
+  let out = '%PDF-1.7\n%\xe2\xe3\xcf\xd3\n';
+  const entries = new Map<number, [number, number, number]>();
+  const hidden: [number, number, number][] = [];
+  for (const o of objs.filter((o) => !o.inStream && !o.after)) {
+    entries.set(o.num, [1, out.length, o.gen]);
+    const head = `${o.num} ${o.gen} obj\n`;
+    if (o.hides) {
+      const at = o.body.indexOf(`${o.hides[0]} ${o.hides[1]} obj`);
+      hidden.push([o.hides[0], out.length + head.length + at, o.hides[1]]);
+    }
+    out += `${head}${o.body}\nendobj\n`;
+  }
+  for (const [n, off, g] of hidden) entries.set(n, [1, off, g]);
+  const packed = objs.filter((o) => o.inStream);
+  let next = Math.max(...objs.map((o) => o.num)) + 1;
+  if (packed.length > 0) {
+    const stmNum = next++;
+    let head = '';
+    let data = '';
+    packed.forEach((o, i) => {
+      head += `${o.num} ${data.length} `;
+      data += `${o.body}\n`;
+      entries.set(o.num, [2, stmNum, i]);
+    });
+    entries.set(stmNum, [1, out.length, 0]);
+    out += `${stmNum} 0 obj\n${stream(`${head}\n${data}`, `/Type /ObjStm /N ${packed.length} /First ${head.length + 1}`)}\nendobj\n`;
+  }
+  for (const o of objs.filter((o) => o.after)) {
+    if (!entries.has(o.num)) entries.set(o.num, [1, out.length, o.gen]);
+    out += `${o.num} ${o.gen} obj\n${o.body}\nendobj\n`;
+  }
+  const xrefNum = next++;
+  entries.set(xrefNum, [1, out.length, 0]);
+  const rows: number[] = [];
+  for (let n = 0; n < next; n++) {
+    const e = entries.get(n) ?? (n === 0 ? [0, 0, 65535] : [0, 0, 0]);
+    rows.push(e[0], (e[1] >>> 24) & 255, (e[1] >>> 16) & 255, (e[1] >>> 8) & 255, e[1] & 255);
+    rows.push((e[2] >>> 8) & 255, e[2] & 255);
+  }
+  const xrefAt = out.length;
+  out += `${xrefNum} 0 obj\n${stream(String.fromCharCode(...rows), `/Type /XRef /Size ${next} /W [1 4 2] /Root 1 0 R`)}\nendobj\n`;
+  out += `startxref\n${xrefAt}\n%%EOF\n`;
+  return Buffer.from(out, 'latin1');
+}
+
+const FONT_DICT =
+  '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>';
+const LINE = (y: number, s: string) => `BT /F1 14 Tf 72 ${y} Td (${s}) Tj ET`;
+const RAW_PAGE = (contents: string) =>
+  `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 7 0 R >> >> /Contents ${contents} >>`;
+const rawStream = (data: string) => `<< /Length ${data.length} >>\nstream\n${data}\nendstream`;
+/** Secret low on the page (what pdf-lib reads) and high (what pdf.js shows). */
+const LOW = rawStream(`${LINE(100, 'SECRET 4711')}\n${LINE(500, 'Keep this line')}`);
+const HIGH = rawStream(`${LINE(700, 'SECRET 4711')}\n${LINE(500, 'Keep this line')}`);
+const TWO_READINGS: Record<string, Parameters<typeof rawXrefPdf>[0]> = {
+  // Break 1: "3 2 obj" in the body, and object 3 packed in an object stream (the table's).
+  'a stale twin in an object stream': [
+    { num: 1, gen: 0, body: '<< /Type /Catalog /Pages 2 0 R >>' },
+    { num: 2, gen: 0, body: '<< /Type /Pages /Kids [3 2 R] /Count 1 >>' },
+    { num: 3, gen: 2, body: RAW_PAGE('4 0 R') },
+    { num: 4, gen: 0, body: LOW },
+    { num: 5, gen: 0, body: HIGH },
+    { num: 7, gen: 0, body: FONT_DICT },
+    { num: 3, gen: 0, inStream: true, body: RAW_PAGE('5 0 R') },
+  ],
+  // Break 2: object 3 packed (the table's) and plain "3 0 obj" written after the stream.
+  'one object both packed and plain': [
+    { num: 1, gen: 0, body: '<< /Type /Catalog /Pages 2 0 R >>' },
+    { num: 2, gen: 0, body: '<< /Type /Pages /Kids [3 0 R] /Count 1 >>' },
+    { num: 4, gen: 0, body: LOW },
+    { num: 5, gen: 0, body: HIGH },
+    { num: 7, gen: 0, body: FONT_DICT },
+    { num: 3, gen: 0, inStream: true, body: RAW_PAGE('5 0 R') },
+    { num: 3, gen: 0, after: true, body: RAW_PAGE('4 0 R') },
+  ],
+  // Break 3: the table points at a "3 0 obj" inside another stream's data.
+  'a table entry inside stream data': [
+    { num: 1, gen: 0, body: '<< /Type /Catalog /Pages 2 0 R >>' },
+    { num: 2, gen: 0, body: '<< /Type /Pages /Kids [3 0 R] /Count 1 >>' },
+    { num: 3, gen: 0, body: RAW_PAGE('4 0 R') },
+    { num: 4, gen: 0, body: LOW },
+    { num: 5, gen: 0, body: HIGH },
+    { num: 7, gen: 0, body: FONT_DICT },
+    { num: 9, gen: 0, body: rawStream(`3 0 obj\n${RAW_PAGE('5 0 R')}\nendobj`), hides: [3, 0] },
+  ],
+};
+
+for (const [name, objs] of Object.entries(TWO_READINGS)) {
+  test(`edit: a file core and the viewer read two ways (${name}) is refused, or saved without the secret`, async ({
+    page,
+  }) => {
+    const bytes = rawXrefPdf(objs);
+    expect(await pageText(bytes, 1)).toContain('SECRET 4711');
+    await page.goto('/edit');
+    await page
+      .getByLabel(PICK)
+      .setInputFiles({ name: 'v.pdf', mimeType: 'application/pdf', buffer: bytes });
+    await expect(page.getByRole('img', { name: 'Page 1 of 1' })).toBeVisible();
+    // The box goes over the secret the viewer shows (baseline 700).
+    await drawRedaction(page, { x: 0.1, y: 0.085 }, { x: 0.32, y: 0.13 });
+    const settings = (await page.locator('#edit-properties').innerText()).replace(/\s+/g, ' ');
+    const save = page.getByRole('button', { name: 'Save edited PDF' });
+    let outcome: string;
+    let leaked = false;
+    if (!(await save.isEnabled())) {
+      outcome = `Save disabled. Settings: ${settings}`;
+    } else {
+      await save.click();
+      const done = page.getByText(DONE);
+      const alert = page.getByRole('alert').filter({ hasText: /\S/ });
+      await expect(done.or(alert).first()).toBeVisible({ timeout: 30_000 });
+      if (await done.isVisible()) {
+        const out = await download(page, /Download v-edited\.pdf/);
+        const shown = await pageText(out, 1);
+        leaked = shown.includes('SECRET') || out.includes('SECRET 4711');
+        outcome = `Saved. pdf.js page 1 text: "${shown}"; bytes hold the secret: ${out.includes('SECRET 4711')}`;
+      } else {
+        outcome = `Refused: ${(await alert.first().innerText()).replace(/\s+/g, ' ')}`;
+      }
+    }
+    test.info().annotations.push({ type: 'outcome', description: outcome });
+    process.stdout.write(`OUTCOME ${test.info().project.name} [${name}]: ${outcome}\n`);
+    expect(leaked, outcome).toBe(false);
+  });
+}

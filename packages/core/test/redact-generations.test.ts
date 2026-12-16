@@ -5,6 +5,7 @@
 import { PDFArray, PDFDict, PDFDocument, PDFName, PDFRef, PDFString, StandardFonts } from 'pdf-lib';
 import { describe, expect, it } from 'vitest';
 import { canonicalizeRefs, wrongGeneration } from '../src/content/refs.ts';
+import { readersDisagree } from '../src/content/versions.ts';
 import { allAnnotationRects } from '../src/content/redact.ts';
 import { runOp } from '../src/dispatch.ts';
 import type { EditItem } from '../src/ops/edit.ts';
@@ -185,13 +186,16 @@ describe('one number naming two objects is refused', () => {
         expect(canonicalizeRefs(doc.context).clash).toBe(true);
         await expect(redact(bytes)).rejects.toMatchObject({
           code: 'invalid_input',
-          message: expect.stringContaining('one object number for different parts'),
+          message: expect.stringContaining('can be read in more than one way'),
         });
       },
     );
   }
 
-  it('a stale object no reference reaches is not a clash', async () => {
+  it('a stale twin no reference reaches: no clash for the rewrite, but the op still refuses', async () => {
+    // The review of the first version of this fix: pdf.js may read the twin (an object in an
+    // object stream is read without its generation), so any number defined twice is refused,
+    // reached or not, by the comparison with the cross-reference table.
     const doc = await PDFDocument.create();
     const ctx = doc.context;
     doc.addPage([612, 792]);
@@ -199,6 +203,9 @@ describe('one number naming two objects is refused', () => {
     ctx.assign(PDFRef.of(a.objectNumber, 1), ctx.obj({ New: true } as never));
     doc.catalog.set(PDFName.of('X'), PDFRef.of(a.objectNumber, 1));
     expect(canonicalizeRefs(doc.context)).toEqual({ rewritten: 0, clash: false });
+    const bytes = await doc.save({ useObjectStreams: false });
+    const loaded = await PDFDocument.load(bytes, { updateMetadata: false });
+    expect(readersDisagree(bytes, loaded.context)).toMatch(/defined more than once/);
   });
 });
 
@@ -228,5 +235,192 @@ describe('checks that do not rely on the rewrite', () => {
     expect(doc.catalog.get(PDFName.of('X'))).toBe(wrong(x));
     expect(canonicalizeRefs(ctx)).toEqual({ rewritten: 1, clash: false });
     expect(doc.catalog.get(PDFName.of('X'))).toBe(x);
+  });
+});
+
+describe("readersDisagree: pdf-lib's objects against the cross-reference table", () => {
+  const latin1 = (b: Uint8Array) => new TextDecoder('latin1').decode(b);
+  const load = (b: Uint8Array) => PDFDocument.load(b, { updateMetadata: false });
+
+  /** A pdf-lib file, then an incremental update appended by hand (a classic xref section). */
+  async function updated(
+    change: (ids: { root: PDFRef; font: PDFRef; orphan: PDFRef }) => {
+      objects: [PDFRef, string][];
+      free?: PDFRef[];
+      root?: string;
+    },
+  ): Promise<Uint8Array> {
+    const doc = await PDFDocument.create();
+    const ctx = doc.context;
+    const font = await doc.embedFont(StandardFonts.Helvetica);
+    const page = doc.addPage([612, 792]);
+    page.node.set(PDFName.of('Contents'), ctx.register(ctx.stream(enc.encode(KEEP))));
+    page.node.set(PDFName.of('Resources'), ctx.obj({ Font: { F1: font.ref } }) as PDFDict);
+    const orphan = ctx.register(ctx.obj({ Orphan: true } as never));
+    const root = ctx.trailerInfo.Root as PDFRef;
+    const base = await doc.save({ useObjectStreams: false });
+    const prev = Number(/startxref\s+(\d+)\s+%%EOF\s*$/.exec(latin1(base))![1]);
+    const size = ctx.largestObjectNumber + 1;
+    const plan = change({ root, font: font.ref, orphan });
+    let tail = '\n';
+    const rows: string[] = [];
+    for (const [ref, body] of plan.objects) {
+      const at = base.length + tail.length;
+      tail += `${ref.objectNumber} ${ref.generationNumber} obj\n${body}\nendobj\n`;
+      rows.push(
+        `${ref.objectNumber} 1\n${String(at).padStart(10, '0')} ${String(ref.generationNumber).padStart(5, '0')} n \n`,
+      );
+    }
+    for (const ref of plan.free ?? []) {
+      rows.push(
+        `${ref.objectNumber} 1\n0000000000 ${String(ref.generationNumber + 1).padStart(5, '0')} f \n`,
+      );
+    }
+    const xrefAt = base.length + tail.length;
+    tail += `xref\n${rows.join('')}trailer\n<< /Size ${size} /Root ${plan.root ?? `${root.objectNumber} 0 R`} /Prev ${prev} >>\nstartxref\n${xrefAt}\n%%EOF\n`;
+    const out = new Uint8Array(base.length + tail.length);
+    out.set(base);
+    out.set(
+      Uint8Array.from(tail, (c) => c.charCodeAt(0)),
+      base.length,
+    );
+    return out;
+  }
+
+  it('agrees on files pdf-lib writes, with and without object streams', async () => {
+    for (const objectStreams of [false, true]) {
+      const bytes = await build('annots', objectStreams);
+      const doc = await load(bytes);
+      // (This file has a wrong generation in /Annots: a reference, not an object, so the
+      // readers agree on every object; the rewrite handles the reference.)
+      expect(readersDisagree(bytes, doc.context)).toBe(null);
+      const plain = await PDFDocument.create();
+      plain.addPage([612, 792]);
+      const saved = await plain.save({ useObjectStreams: objectStreams });
+      expect(readersDisagree(saved, (await load(saved)).context)).toBe(null);
+    }
+  });
+
+  it('agrees on an honest incremental update: a new catalog, and an unreached object freed', async () => {
+    const bytes = await updated(({ root, orphan }) => ({
+      objects: [[root, `<< /Type /Catalog /Pages ${root.objectNumber + 1} 0 R /Extra 1 >>`]],
+      free: [orphan],
+    }));
+    const doc = await load(bytes);
+    // (Pages is the object after the catalog in what pdf-lib writes.)
+    expect(doc.catalog.get(PDFName.of('Extra'))).toBeDefined();
+    expect(readersDisagree(bytes, doc.context)).toBe(null);
+  });
+
+  it('refuses an object the table marks free that the document still uses', async () => {
+    const bytes = await updated(({ font }) => ({ objects: [], free: [font] }));
+    expect(readersDisagree(bytes, (await load(bytes)).context)).toMatch(/not where/);
+  });
+
+  it('refuses a table whose newest section names another /Root', async () => {
+    const bytes = await updated(({ orphan }) => ({
+      objects: [],
+      root: `${orphan.objectNumber} 0 R`,
+    }));
+    expect(readersDisagree(bytes, (await load(bytes)).context)).toMatch(/\/Root/);
+  });
+
+  it('refuses an update whose table points at the old copy of an object', async () => {
+    const bytes = await updated(({ root }) => ({
+      objects: [[root, `<< /Type /Catalog /Pages ${root.objectNumber + 1} 0 R /Extra 1 >>`]],
+    }));
+    // Point the update's entry back at the original catalog: pdf-lib keeps the new one.
+    const text = latin1(bytes);
+    const original = text.indexOf(
+      `${(await load(bytes)).context.trailerInfo.Root!.toString().split(' ')[0]} 0 obj`,
+    );
+    const entry = /xref\n(\d+) 1\n(\d{10})/.exec(text.slice(text.lastIndexOf('\nxref\n') + 1))!;
+    const doctored = text.replace(
+      `${entry[1]} 1\n${entry[2]}`,
+      `${entry[1]} 1\n${String(original).padStart(10, '0')}`,
+    );
+    const b = Uint8Array.from(doctored, (c) => c.charCodeAt(0));
+    expect(readersDisagree(b, (await load(b)).context)).toMatch(/differs/);
+  });
+
+  it('an unreadable table is not a disagreement unless some number is written twice', async () => {
+    const doc = await PDFDocument.create();
+    doc.addPage([612, 792]);
+    const good = latin1(await doc.save({ useObjectStreams: false }));
+    const broken = good.replace(/startxref\s+\d+/, 'startxref\n999999999');
+    const b = Uint8Array.from(broken, (c) => c.charCodeAt(0));
+    expect(readersDisagree(b, (await load(b)).context)).toBe(null);
+    const twice = broken.replace('%%EOF', '%%EOF\n1 0 obj\n<< /Twin true >>\nendobj\n');
+    const t = Uint8Array.from(twice, (c) => c.charCodeAt(0));
+    expect(readersDisagree(t, (await load(t)).context)).toMatch(/written twice/);
+  });
+});
+
+describe('what fuzzing found in the comparison', () => {
+  /** Objects as strings (body after "N 0 obj"), with a correct classic xref. */
+  function plainPdf(objects: string[]): Uint8Array {
+    let out = '%PDF-1.7\n';
+    const offsets: number[] = [];
+    objects.forEach((body, i) => {
+      offsets.push(out.length);
+      out += `${i + 1} 0 obj\n${body}\nendobj\n`;
+    });
+    const xref = out.length;
+    out += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
+    for (const o of offsets) out += `${String(o).padStart(10, '0')} 00000 n \n`;
+    out += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
+    return Uint8Array.from(out, (c) => c.charCodeAt(0));
+  }
+  const PAGE_OBJS = [
+    '<< /Type /Catalog /Pages 2 0 R >>',
+    '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>',
+    `<< /Length ${SECRET.length} >>\nstream\n${SECRET}\nendstream`,
+    '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+  ];
+
+  it('an object pdf-lib could not parse, that the page uses, is a disagreement', async () => {
+    const objs = [...PAGE_OBJS];
+    objs[4] = '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica ] >>';
+    const bytes = plainPdf(objs);
+    const doc = await PDFDocument.load(bytes, { updateMetadata: false });
+    expect(readersDisagree(bytes, doc.context)).toMatch(/can't be read|differs|read back/);
+    await expect(redact(bytes)).rejects.toMatchObject({ code: 'invalid_input' });
+  });
+
+  it('the check does not change the file it reads (a stream with an indirect /Length)', async () => {
+    const objs = [...PAGE_OBJS];
+    objs[3] = `<< /Length 6 0 R >>\nstream\n${SECRET}\nendstream`;
+    objs.push(`${SECRET.length}`);
+    const bytes = plainPdf(objs);
+    const doc = await PDFDocument.load(bytes, { updateMetadata: false });
+    // (A stream's own toString would set its /Length: compare the dictionary only.)
+    const stream = doc.context.lookup(PDFRef.of(4)) as unknown as { dict: PDFDict };
+    const before = String(stream.dict);
+    expect(before).toContain('6 0 R');
+    expect(readersDisagree(bytes, doc.context)).toBe(null);
+    expect(String(stream.dict)).toBe(before);
+  });
+
+  it('a reference to a number no object has stays nothing in the saved file', async () => {
+    const doc = await PDFDocument.create();
+    const ctx = doc.context;
+    const font = await doc.embedFont(StandardFonts.Helvetica);
+    const page = doc.addPage([612, 792]);
+    page.node.set(
+      PDFName.of('Contents'),
+      ctx.register(ctx.stream(enc.encode(`${SECRET}\n${KEEP}`))),
+    );
+    page.node.set(PDFName.of('Resources'), ctx.obj({ Font: { F1: font.ref } }) as PDFDict);
+    const next = ctx.largestObjectNumber + 1;
+    // Numbers the saved file's new objects (content, object streams) would otherwise take.
+    doc.catalog.set(
+      PDFName.of('X'),
+      ctx.obj([PDFRef.of(next), PDFRef.of(next + 1), PDFRef.of(next + 2), PDFRef.of(next + 3)]),
+    );
+    const out = await PDFDocument.load(await redact(await doc.save({ useObjectStreams: false })), {
+      updateMetadata: false,
+    });
+    for (let n = next; n < next + 4; n++) expect(out.context.lookup(PDFRef.of(n))).toBeUndefined();
   });
 });

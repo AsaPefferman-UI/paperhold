@@ -86,9 +86,9 @@ export function allAnnotationRects(page: PDFPage): Rect[] | 'unreadable' {
       const entry = annots.get(i);
       const annot = ctx.lookup(entry);
       if (annot === undefined) {
-        // A reference with the wrong generation is an annotation to pdf.js (it reads by object
-        // number); the op reads such files with their references rewritten (content/refs.ts),
-        // so one left here means the file can't be read the way a viewer reads it.
+        // A reference with the wrong generation can be an annotation to pdf.js (see
+        // content/refs.ts); the op reads such files with their references rewritten, so one
+        // left here means the file can't be read the way a viewer may read it.
         if (entry instanceof PDFRef && wrongGeneration(ctx, entry)) return 'unreadable';
         continue; // a reference to no object at all is nothing to any reader
       }

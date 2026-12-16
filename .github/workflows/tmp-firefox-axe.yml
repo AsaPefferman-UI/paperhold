@@ -1,0 +1,33 @@
+# TEMPORARY: proves the Firefox axe fix on Linux. Removed before review.
+name: tmp-firefox-axe
+on:
+  push:
+    branches: [firefox-axe]
+permissions:
+  contents: read
+jobs:
+  repeat:
+    name: Firefox axe x${{ matrix.repeat }} (${{ matrix.mode }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - mode: fixed
+            repeat: 10
+          - mode: control-no-workaround
+            repeat: 2
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - run: pnpm exec playwright install --with-deps firefox
+      - if: matrix.mode == 'control-no-workaround'
+        run: sed -i 's/^    await hideElementReflection(this.#page);$//' apps/web/e2e/axe.ts && ! grep -q 'await hideElementReflection' apps/web/e2e/axe.ts
+      - run: pnpm exec playwright test apps/web/e2e/a11y.spec.ts apps/web/e2e/edit.spec.ts --project=firefox -g "axe|kept edits come back" --repeat-each=${{ matrix.repeat }} --reporter=line

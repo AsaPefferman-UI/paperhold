@@ -226,3 +226,207 @@ describe('picture way: resources shared with the page tree and transparency grou
     );
   });
 });
+
+// pdf-lib drops a stream's last byte 0x0D before "endstream" as a line end, so /Length is one
+// more than what it read. Only plain Flate data complete without that byte is read (pdf.js
+// stops at the deflate data's final block); anything else stays unreadable.
+describe('content one byte shorter than its /Length', () => {
+  const raw = (data: Uint8Array, filter: string) => {
+    const head = `%PDF-1.7\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R >>\nendobj\n4 0 obj\n<< ${filter}/Length 5 0 R >>\nstream\n`;
+    // An indirect /Length (as LibreOffice writes): pdf-lib reads to "endstream" and drops the
+    // "\r\n" before it, though /Length counts the 0x0D as data.
+    const tail = `\r\nendstream\nendobj\n5 0 obj\n${data.length + 1}\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n`;
+    const out = new Uint8Array(head.length + data.length + tail.length);
+    out.set(enc.encode(head), 0);
+    out.set(data, head.length);
+    out.set(enc.encode(tail), head.length + data.length);
+    return out;
+  };
+  const read = async (bytes: Uint8Array) => {
+    const { readContent } = await import('../src/content/page.ts');
+    const doc = await PDFDocument.load(bytes);
+    const c = readContent(doc.getPages()[0]!);
+    return c.content === null ? c.refuse : new TextDecoder().decode(c.content);
+  };
+  const ops = 'BT /F1 12 Tf 72 700 Td (Hello) Tj ET';
+
+  it('complete Flate data is read', async () => {
+    const { zlibSync } = await import('fflate');
+    expect(await read(raw(zlibSync(enc.encode(ops)), '/Filter /FlateDecode '))).toBe(ops);
+  });
+
+  it('Flate data cut inside the deflate data, and unfiltered content, are still refused', async () => {
+    const { zlibSync } = await import('fflate');
+    const z = zlibSync(enc.encode(ops));
+    expect(await read(raw(z.subarray(0, z.length - 6), '/Filter /FlateDecode '))).toBe('malformed');
+    expect(await read(raw(enc.encode(ops), ''))).toBe('malformed');
+  });
+});
+
+// "Drawn by another page" is read from what it draws, through forms, Type 3 glyphs, tiling
+// patterns and soft masks, each with its own resources (review of #66). Page 1 draws Im1 and
+// SECRET 4711; page 2 shares one resources dictionary R with it.
+describe('picture way: what another page draws, read from its content', () => {
+  const B = { x: 0.1, y: 0.08, width: 0.5, height: 0.06 };
+  const img = (doc: PDFDocument, marker: string) =>
+    doc.context.register(
+      doc.context.stream(enc.encode(marker.repeat(4)), {
+        Type: 'XObject',
+        Subtype: 'Image',
+        Width: 4,
+        Height: 4,
+        ColorSpace: 'DeviceRGB',
+        BitsPerComponent: 8,
+      }),
+    );
+  /** `extra(doc, R, im1)` adds what page 2 draws with to R; page 2 runs `ops`. */
+  async function shared(
+    ops: string,
+    extra: (doc: PDFDocument, R: PDFDict, im1: ReturnType<typeof img>) => void,
+  ) {
+    const doc = await PDFDocument.create();
+    const ctx = doc.context;
+    const font = (await doc.embedFont(StandardFonts.Helvetica)).ref;
+    const im1 = img(doc, 'IMGSECRET!!!');
+    const R = ctx.obj({ Font: { F1: font }, XObject: { Im1: im1 } }) as PDFDict;
+    extra(doc, R, im1);
+    const Rref = ctx.register(R);
+    const p1 = doc.addPage([612, 792]);
+    p1.node.set(
+      PDFName.of('Contents'),
+      ctx.register(
+        ctx.stream(
+          enc.encode('q 150 40 0 0 72 685 cm /Im1 Do Q BT /F1 14 Tf 72 600 Td (SECRET 4711) Tj ET'),
+        ),
+      ),
+    );
+    p1.node.set(PDFName.of('Resources'), Rref);
+    const p2 = doc.addPage([612, 792]);
+    p2.node.set(
+      PDFName.of('Contents'),
+      ctx.register(ctx.stream(enc.encode(`${ops} BT /F1 12 Tf 72 700 Td (Page two) Tj ET`))),
+    );
+    p2.node.set(PDFName.of('Resources'), Rref);
+    return doc.save({ useObjectStreams: false });
+  }
+  const pictured = async (bytes: Uint8Array) => {
+    const [info] = await inspect(bytes);
+    return edit(
+      bytes,
+      [{ kind: 'redactPage', page: 0, hash: info!.hash, image: 0, boxes: [B] }],
+      [await picture(bytes, [B])],
+    );
+  };
+  const keeps = async (bytes: Uint8Array) => {
+    const out = await pictured(bytes);
+    expect(out.data.pictures).toEqual([0]);
+    expect(await rawText(out.bytes)).toContain('IMGSECRET'); // page 2 draws it
+    expect((await pageTexts(out.bytes))[1]).toContain('Page two');
+    expect(await rawText(out.bytes)).not.toContain('SECRET 4711');
+  };
+  const form = (doc: PDFDocument, ops: string, extra: Record<string, unknown> = {}) =>
+    doc.context.register(
+      doc.context.stream(enc.encode(ops), {
+        Type: 'XObject',
+        Subtype: 'Form',
+        BBox: [0, 0, 612, 792],
+        ...extra,
+      } as never),
+    );
+
+  it('an image page 2 draws through a tiling pattern stays', async () => {
+    await keeps(
+      await shared('/Pattern cs /P1 scn 0 0 100 100 re f', (doc, R, im1) => {
+        R.set(
+          PDFName.of('Pattern'),
+          doc.context.obj({
+            P1: doc.context.register(
+              doc.context.stream(enc.encode('q 10 0 0 10 0 0 cm /Im Do Q'), {
+                PatternType: 1,
+                PaintType: 1,
+                TilingType: 1,
+                BBox: [0, 0, 10, 10],
+                XStep: 10,
+                YStep: 10,
+                Resources: { XObject: { Im: im1 } },
+              } as never),
+            ),
+          }),
+        );
+      }),
+    );
+  });
+
+  it('an image page 2 draws in a soft mask group stays', async () => {
+    await keeps(
+      await shared('/GS2 gs 0 0 100 100 re f', (doc, R) => {
+        R.set(
+          PDFName.of('ExtGState'),
+          doc.context.obj({
+            GS2: {
+              SMask: {
+                S: 'Luminosity',
+                G: form(doc, 'q 10 0 0 10 0 0 cm /Im1 Do Q', {
+                  Group: { S: 'Transparency', CS: 'DeviceRGB' },
+                }),
+              },
+            },
+          }),
+        );
+      }),
+    );
+  });
+
+  it('an image page 2 draws in a Type 3 glyph without resources (borrowing page 2’s) stays', async () => {
+    await keeps(
+      await shared('BT /T3 20 Tf 72 300 Td (a) Tj ET', (doc, R) => {
+        (doc.context.lookup(R.get(PDFName.of('Font'))) as PDFDict).set(
+          PDFName.of('T3'),
+          doc.context.obj({
+            Type: 'Font',
+            Subtype: 'Type3',
+            FontBBox: [0, 0, 1000, 1000],
+            FontMatrix: [0.001, 0, 0, 0.001, 0, 0],
+            CharProcs: {
+              a: doc.context.register(
+                doc.context.stream(enc.encode('1000 0 d0 q 1000 0 0 1000 0 0 cm /Im1 Do Q')),
+              ),
+            },
+            Encoding: { Type: 'Encoding', Differences: [97, 'a'] },
+            FirstChar: 97,
+            LastChar: 97,
+            Widths: [1000],
+          }),
+        );
+      }),
+    );
+  });
+
+  it('a form with its own /Im1 does not keep page 1’s Im1', async () => {
+    const bytes = await shared('/Fm Do', (doc, R) => {
+      (doc.context.lookup(R.get(PDFName.of('XObject'))) as PDFDict).set(
+        PDFName.of('Fm'),
+        form(doc, 'q 10 0 0 10 0 0 cm /Im1 Do Q', {
+          Resources: { XObject: { Im1: img(doc, 'OTHERIMG!!!!') } },
+        }),
+      );
+    });
+    const out = await pictured(bytes);
+    const raw = await rawText(out.bytes);
+    expect(raw).not.toContain('IMGSECRET');
+    expect(raw).toContain('OTHERIMG');
+  });
+
+  it('page 2 content that can’t be read, sharing page 1’s image: refused', async () => {
+    // A filter core doesn't decode: what page 2 draws can't be told, and it may draw Im1.
+    const doc = await PDFDocument.load(await shared('', () => undefined));
+    const c = doc.context.lookup(doc.getPages()[1]!.node.get(PDFName.of('Contents'))) as PDFDict;
+    (c instanceof PDFDict ? c : (c as unknown as { dict: PDFDict }).dict).set(
+      PDFName.of('Filter'),
+      PDFName.of('LZWDecode'),
+    );
+    await expect(pictured(await doc.save({ useObjectStreams: false }))).rejects.toThrow(
+      /shares images, fonts or other parts with a page that can’t be read/,
+    );
+  });
+});

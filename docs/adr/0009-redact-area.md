@@ -198,6 +198,44 @@ pdf.js shows is checked (another viewer reading a damaged file differently could
 else), other pages, bookmarks, attachments and metadata are not touched, and this is not
 certified redaction.
 
+### Picture way and shared resources (2026-12-16, 1.6.1)
+
+Found by the review of the LibreOffice false-refusal fix: in 1.6.0 the picture way kept the old
+page's parts whenever another page could *reach* them. LibreOffice Impress and Draw give the page
+tree, every page and every transparency group one resources dictionary R, which names every
+page's images and groups; page 2's own group has R as its /Resources, so page 1's group (with its
+text) and images counted as used and stayed in the file, though pdf.js showed page 1 clean. The
+same happened when page 2 named an image only as a marked-content tag (`/Im1 BMC`), or when page
+2's annotation appearance used R. The leftover check missed it: it was built from the same
+"used" set.
+
+- "Used by another page" now means drawn by it, read from content (`Drawing` in redact.ts): its
+  content and annotation appearances, each resource an operator names (`Do`, `Tf`, `gs`, `sh`,
+  `scn`/`SCN`, `cs`/`CS`, inline images' colour spaces, `BDC`/`DP` properties), and what forms,
+  Type 3 glyphs, tiling patterns and soft-mask groups draw in turn, each with its own resources
+  (or the drawing content's, when it has none). A /Resources reached any other way is a holder
+  only, not a use of what it names.
+- Every entry no other page draws goes from the old page's resources and from every /Resources
+  on its page tree nodes (one shadowed by the page's own stays in the file through the node).
+  An entry naming one of the old page's objects that nothing draws also goes from the other
+  pages' resources (pdf-lib, and so the Watermark tool, copies inherited resources into a page,
+  so page 2 named page 1's font).
+- Content that can't be read still refuses when it might draw something of the old page.
+- After saving, the check is made again from the saved file: what its other pages and the rest
+  of the file draw now. Anything the old page's resources reached that is still in the file and
+  drawn by nothing (the emptied holders excepted) refuses the save; tested by breaking the
+  pruning on purpose.
+- Also: a content stream one byte shorter than its /Length was unreadable (pdf-lib drops a last
+  byte 0x0D before `endstream` as a line end; LibreOffice writes such streams), so a page sharing
+  resources with it was refused. Plain Flate data complete without that byte (its deflate data
+  ends in a final block before it, and pdf.js never reads the checksum) is now read; anything
+  else stays unreadable.
+
+Sweep: the picture way on page 1 of 50 real files (LibreOffice Writer, Impress, Draw and Calc,
+pdfLaTeX, XeLaTeX, LuaLaTeX, Chromium, Word-style, Paperhold's own outputs, 20 of them
+watermarked): none refused, page 1 reads empty, every other page's text is unchanged, and no
+surviving form draws page 1's text. 1.6.0 refused 10 of them and leaked page 1's text in 2.
+
 ## Alternatives rejected
 
 - **Black box plus text removal, always.** Leaves pictures, outlines, form XObjects and fields

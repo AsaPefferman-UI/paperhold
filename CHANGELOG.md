@@ -6,14 +6,24 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Security
+
+- Edit PDF: **Redact area**, turning a page into a picture, left parts of the old page in the
+  file for LibreOffice Impress and Draw files with transparent objects and more than one page.
+  The page showed clean, but its transparent shapes, with their text, and its pictures were
+  still in the saved file, where another program could read them. LibreOffice lists every
+  page's parts in one place that all pages share, and Paperhold kept whatever another page's
+  list mentioned. It now keeps only what another page actually draws, and checks the saved file
+  again for anything of the old page before offering it.
+
 ### Fixed
 
 - Edit PDF: **Redact area** could not turn a page into a picture in many LibreOffice files
-  (Impress slides, and Writer pages with transparent objects). Saving stopped with "something
-  only the old page drew is still in the file", although nothing was left: LibreOffice shares
-  one list of the page's parts with the whole document, and the check counted that list, which
-  had been emptied, as old content. The check now looks past the emptied list, and anything
-  else of the old page that stays in the file still stops the save.
+  (Impress slides, Writer pages with transparent objects, and files watermarked with the
+  Watermark tool). Saving stopped with "something only the old page drew is still in the file"
+  or "shares images, fonts or other parts with a page that can't be read", although nothing of
+  the page would have been left. Anything of the old page that stays in the file still stops
+  the save.
 - Edit PDF is faster on long and large files. In Safari (WebKit), saving a 500-page file with
   text removed took about 30 s and now takes about 3 s, and Find across the document is faster
   for the same reason. On a 200 MB file, showing a page's existing text takes about half as long, and

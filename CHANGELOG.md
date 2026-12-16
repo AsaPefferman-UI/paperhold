@@ -138,12 +138,15 @@ All notable changes to this project are documented here. The format is based on
   it holds (the link's address and the description a tagged file gives it, the comment's text),
   and reads the saved file back to check it is gone. The box's settings say what will go before
   you save. Some things can stay in the file. A web address or action that the link shares
-  with a bookmark, the page's open or close action, another link, or the document's JavaScript
-  stays, because those still use it. A named destination stays in the document's list of names.
+  with a bookmark, the page's open or close action, the action the document runs when it
+  opens, another link, or the document's JavaScript stays, because those still use it. A named destination stays in the document's list of names.
   The check afterwards looks only for whole copies of what was removed (the same text or the
   same stream) and skips what the file still holds elsewhere. Form fields, comments with pop-up notes
   or replies (most sticky notes and highlights made in Acrobat have one), attachments and other
-  annotations under a box still need the page turned into a picture. A **Cover** box still only
+  annotations under a box still need the page turned into a picture, and so does a link
+  LibreOffice underlines (the underline is a drawing on the page). A note or drawn comment is
+  taken where the preview shows it, which for a note without its own drawing is a fixed-size
+  icon at the corner of its area. A **Cover** box still only
   hides: links and fields under it keep working, and the warning now points to Redact area.
 
 ## [1.6.0] - 2026-12-14

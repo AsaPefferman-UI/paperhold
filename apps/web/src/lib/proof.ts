@@ -14,9 +14,9 @@
 import {
   PROOF,
   PdfToolsError,
-  coveredAnnotations,
   READ_TWO_WAYS,
   drawingDifference,
+  renderChecks,
   inOrder,
   pixelDifference,
   readDrawing,
@@ -131,7 +131,7 @@ export async function proveRemoval(
         turn[1]!.done();
       }
     };
-    const masks = new Map<number, FractionBox[]>();
+    const masks = new Map<number, ReturnType<typeof renderChecks>>();
     for await (const [i, { before, after, drawn }] of readAhead(pages, read, READ_AHEAD)) {
       const covers = plan.covers.get(i) ?? [];
       const removed = plan.removed.get(i) ?? [];
@@ -139,19 +139,18 @@ export async function proveRemoval(
       if (why) refuse(`page ${i + 1}: ${why}`);
       const other = drawn && drawingDifference(drawn[0], drawn[1]);
       if (other) refuse(`page ${i + 1}: ${other}`);
-      if (edited.has(i) && !plan.pictures.has(i)) {
-        // Rendered below; an annotation the box removed may change pixels where it was.
-        const gone = coveredAnnotations(before, covers).flatMap((x) =>
-          [x.box, x.parentBox].filter((b): b is FractionBox => !!b && typeof b === 'object'),
-        );
-        masks.set(i, [...removed, ...gone]);
-      }
+      // Rendered below (`renderChecks`): with annotations, masking what was taken off; and
+      // without them, so a large removed annotation's mask hides nothing of the page.
+      if (edited.has(i) && !plan.pictures.has(i))
+        masks.set(i, renderChecks(before, after, removed));
       options.onProgress?.(++done / (pages.length + edited.size));
     }
-    for (const [i, boxes] of masks) {
-      stop();
-      const changed = await renderedDifference(a.doc, b.doc, i, boxes);
-      if (changed > PROOF.pixels) refuse(`page ${i + 1}: ${changed} pixels differ`);
+    for (const [i, checks] of masks) {
+      for (const check of checks) {
+        stop();
+        const changed = await renderedDifference(a.doc, b.doc, i, check.masks, check.annotations);
+        if (changed > PROOF.pixels) refuse(`page ${i + 1}: ${changed} pixels differ`);
+      }
       options.onProgress?.(++done / (pages.length + edited.size));
     }
   } finally {
@@ -168,6 +167,7 @@ async function renderedDifference(
   b: PDFDocumentProxy,
   index: number,
   boxes: FractionBox[],
+  annotations = true,
 ): Promise<number> {
   const first = await a.getPage(index + 1);
   const base = first.getViewport({ scale: 1 });
@@ -191,7 +191,7 @@ async function renderedDifference(
         canvas,
         viewport,
         background: '#ffffff',
-        annotationMode: AnnotationMode.ENABLE,
+        annotationMode: annotations ? AnnotationMode.ENABLE : AnnotationMode.DISABLE,
       }).promise;
       return {
         data: g.getImageData(0, 0, canvas.width, canvas.height).data,

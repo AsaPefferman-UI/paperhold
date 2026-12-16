@@ -100,7 +100,7 @@ export interface PageAnnotation {
   /** Its reference, or null when it is written inside /Annots. */
   ref: PDFRef | null;
   dict: PDFDict;
-  /** User space, in order. */
+  /** Where viewers show it, user space, in order (`shownRect`: not always its /Rect). */
   rect: Rect;
   subtype: string;
   kind: AnnotationKind;
@@ -138,11 +138,14 @@ export function pageAnnotations(page: PDFPage): PageAnnotation[] | 'unreadable' 
       const [x1, y1, x2, y2] = n as Rect;
       const sub = ctx.lookup(annot.get(PDFName.of('Subtype')));
       const subtype = sub instanceof PDFName ? sub.decodeText() : '';
+      const own: Rect = [Math.min(x1, x2), Math.min(y1, y2), Math.max(x1, x2), Math.max(y1, y2)];
+      const shown = shownRect(ctx, annot, subtype, own);
+      if (shown === 'unreadable') return 'unreadable';
       out.push({
         index: i,
         ref: entry instanceof PDFRef ? entry : null,
         dict: annot,
-        rect: [Math.min(x1, x2), Math.min(y1, y2), Math.max(x1, x2), Math.max(y1, y2)],
+        rect: shown,
         subtype,
         kind:
           subtype === 'Link'
@@ -159,6 +162,84 @@ export function pageAnnotations(page: PDFPage): PageAnnotation[] | 'unreadable' 
     return 'unreadable';
   }
 }
+
+/** Whether pdf.js finds an appearance stream for the annotation (`Annotation.setAppearance`). */
+function hasAppearance(ctx: PDFDocument['context'], annot: PDFDict): boolean {
+  const ap = ctx.lookup(annot.get(PDFName.of('AP')));
+  if (!(ap instanceof PDFDict)) return false;
+  const n = ctx.lookup(ap.get(PDFName.of('N')));
+  if (n instanceof PDFStream) return true;
+  if (!(n instanceof PDFDict)) return false;
+  const as = ctx.lookup(annot.get(PDFName.of('AS')));
+  return as instanceof PDFName && ctx.lookup(n.get(as)) instanceof PDFStream;
+}
+
+/** pdf.js's size of a Text note's icon when the note has no appearance stream. */
+const NOTE_ICON = 22;
+
+/**
+ * Where pdf.js (and other viewers) show an annotation, user space, from its normalised /Rect
+ * (review 5 of amendment 1):
+ * - a Text note with no appearance stream is a 22 pt icon hanging from the /Rect's top-left
+ *   corner, whatever the /Rect's size (pdf.js `TextAnnotation`, as Acrobat);
+ * - a Line, Polygon, PolyLine or Ink comment with no appearance stream is drawn from its own
+ *   points (/L, /Vertices, /InkList), where pdf.js moves its box when they miss the /Rect: the
+ *   /Rect joined with the points' box, padded by three border widths (pdf.js pads two);
+ * - anything else draws in its /Rect.
+ */
+function shownRect(
+  ctx: PDFDocument['context'],
+  annot: PDFDict,
+  subtype: string,
+  own: Rect,
+): Rect | 'unreadable' {
+  if (subtype !== 'Text' && !DRAWN_FROM_POINTS.has(subtype)) return own;
+  if (hasAppearance(ctx, annot)) return own;
+  if (subtype === 'Text') return [own[0], own[3] - NOTE_ICON, own[0] + NOTE_ICON, own[3]];
+  const nums = (v: PDFObject | undefined): number[] | null => {
+    const a = ctx.lookup(v);
+    if (!(a instanceof PDFArray)) return null;
+    const out = a.asArray().map((x) => {
+      const n = ctx.lookup(x);
+      return n instanceof PDFNumber ? n.asNumber() : NaN;
+    });
+    return out.every(Number.isFinite) ? out : null;
+  };
+  let points: number[] = [];
+  if (subtype === 'Line') points = nums(annot.get(PDFName.of('L'))) ?? [];
+  else if (subtype === 'Polygon' || subtype === 'PolyLine') {
+    points = nums(annot.get(PDFName.of('Vertices'))) ?? [];
+  } else {
+    const list = ctx.lookup(annot.get(PDFName.of('InkList')));
+    if (list instanceof PDFArray) {
+      for (const stroke of list.asArray()) {
+        const p = nums(stroke);
+        if (p === null) return 'unreadable';
+        points.push(...p);
+      }
+    }
+  }
+  if (points.length < 2) return own;
+  const bs = ctx.lookup(annot.get(PDFName.of('BS')));
+  const border = nums(annot.get(PDFName.of('Border')));
+  const w = bs instanceof PDFDict ? ctx.lookup(bs.get(PDFName.of('W'))) : undefined;
+  const width = Math.max(
+    1,
+    Math.abs(w instanceof PDFNumber ? w.asNumber() : (border?.[2] ?? 1)) || 1,
+  );
+  const pad = 3 * width;
+  const box: Rect = [...own];
+  for (let k = 0; k + 1 < points.length; k += 2) {
+    box[0] = Math.min(box[0], points[k]! - pad);
+    box[1] = Math.min(box[1], points[k + 1]! - pad);
+    box[2] = Math.max(box[2], points[k]! + pad);
+    box[3] = Math.max(box[3], points[k + 1]! + pad);
+  }
+  return box;
+}
+
+/** Comments pdf.js draws from their own points when they have no appearance stream. */
+const DRAWN_FROM_POINTS = new Set(['Line', 'Polygon', 'PolyLine', 'Ink']);
 
 /** Every annotation's rect, user space (see `pageAnnotations`). */
 export function allAnnotationRects(page: PDFPage): Rect[] | 'unreadable' {
@@ -497,7 +578,8 @@ export function removeAnnotations(
   if (!(list instanceof PDFArray)) throw new PdfToolsError('internal', 'Annotations moved.');
   const drop = new Set(plan.annots.map((a) => a.index));
   for (let i = list.size() - 1; i >= 0; i--) if (drop.has(i)) list.remove(i);
-  if (list.size() === 0) page.node.delete(PDFName.of('Annots'));
+  // An emptied /Annots stays, empty: deleting it would let the page inherit an ancestor's
+  // (pdf.js reads /Annots as inheritable; the first gate refuses files that have one, B1).
 
   const dead = new Set(plan.annots.flatMap((a) => (a.ref ? [String(a.ref)] : [])));
   const isObjr = (d: PDFDict) => {

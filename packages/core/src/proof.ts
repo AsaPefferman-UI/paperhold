@@ -26,6 +26,11 @@ export const PROOF = {
   channel: 48,
   /** More differing pixels than this, outside the removed runs, refuses. */
   pixels: 4,
+  /**
+   * Points added around a redaction box when deciding which annotations it may take: core's
+   * `REDACT_PAD` (content/redact.ts; a test keeps the two equal).
+   */
+  annotationPadPt: 1,
 } as const;
 
 /** One pdf.js text item. Positions in points (user space) and in visual page fractions. */
@@ -323,15 +328,51 @@ export function proofDifference(
 
 /**
  * The annotations of a page that redaction boxes (`covers`, visual fractions) may remove: those
- * whose box meets one (padded by `PROOF.maskPadPt`), and pop-ups whose parent's box does.
+ * whose box meets one (padded by `PROOF.annotationPadPt`, as core pads), and pop-ups whose
+ * parent's box does.
  */
 export function coveredAnnotations(page: PageReading, covers: FractionBox[]): SeenAnnotation[] {
-  const px = PROOF.maskPadPt / page.width;
-  const py = PROOF.maskPadPt / page.height;
+  const px = PROOF.annotationPadPt / page.width;
+  const py = PROOF.annotationPadPt / page.height;
   const padded = covers.map((c) => pad(c, px, py));
   const hit = (b: unknown) =>
     b !== null && typeof b === 'object' && padded.some((c) => meets(b as FractionBox, c));
   return page.annotations.filter((a) => hit(a.box) || hit(a.parentBox));
+}
+
+/**
+ * The annotations pdf.js reads on a page before and not after (each counted as often as it
+ * appears): what the edit took off. `proofDifference` has checked they are all covered.
+ */
+export function goneAnnotations(before: PageReading, after: PageReading): SeenAnnotation[] {
+  const left = after.annotations.map((x) => JSON.stringify(x));
+  const out: SeenAnnotation[] = [];
+  for (const a of before.annotations) {
+    const k = left.indexOf(JSON.stringify(a));
+    if (k >= 0) left.splice(k, 1);
+    else out.push(a);
+  }
+  return out;
+}
+
+/**
+ * The render checks for a page with removals or covered annotations (not a pictured page), as
+ * the editor runs them and core tests model them (review 5 of amendment 1): one render with
+ * annotations, masking the removed runs and the boxes of the annotations taken off (where they
+ * drew); and, when any was taken off, one without annotations masking only the removed runs, so
+ * a large annotation's mask can't hide a change to the page itself.
+ */
+export function renderChecks(
+  before: PageReading,
+  after: PageReading,
+  removed: FractionBox[],
+): { annotations: boolean; masks: FractionBox[] }[] {
+  const gone = goneAnnotations(before, after).flatMap((x) =>
+    [x.box, x.parentBox].filter((b): b is FractionBox => !!b && typeof b === 'object'),
+  );
+  const checks = [{ annotations: true, masks: [...removed, ...gone] }];
+  if (gone.length > 0) checks.push({ annotations: false, masks: removed });
+  return checks;
 }
 
 /**

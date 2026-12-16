@@ -756,16 +756,24 @@ above).
 
 **Limits, said in the docs.**
 
-- Annotations are matched by `/Rect`, as pdf.js draws them. Some viewers draw a note icon with
-  NoZoom or NoRotate a little outside it.
+- Annotations are matched where pdf.js shows them, which is their `/Rect` except in two cases
+  (`shownRect`, fifth review). A Text note with no appearance stream is a 22 pt icon hanging
+  from the `/Rect`'s top-left corner, whatever the `/Rect`'s size (Acrobat draws it the same
+  way), so it is matched by that icon. A Line, Polygon, PolyLine or Ink comment with no
+  appearance stream is drawn from its own points, where pdf.js moves its box when they miss the
+  `/Rect`, so it is matched by the `/Rect` joined with its points' box, padded by three border
+  widths. Some viewers draw a note icon with NoRotate turned on a rotated page, a little outside
+  it.
+- A link LibreOffice writes with an underline draws that underline in the page content, as a
+  path, not in the link. A box over the link meets a drawing, so it needs the picture way.
 - A removed annotation goes whole, also the part outside the box (as for text runs).
 - Most sticky notes and highlights made in Acrobat carry a `/Popup`, so they take the picture
   way. The text-only way mostly helps with links and with comments made by tools that don't add
   pop-ups. The editor's notes say so.
 - Something kept that shares an object with a removed annotation keeps that object, because the
   kept one still uses it. For example, an appearance stream another annotation also draws, or an
-  action object that another link also runs, that the page's `/AA` runs, or that the document's
-  `/Names /JavaScript` tree lists. Or a comment appearance whose sub-resources (a nested form,
+  action object that another link also runs, that the page's `/AA` runs, that the document's
+  `/OpenAction` runs, or that the document's `/Names /JavaScript` tree lists. Or a comment appearance whose sub-resources (a nested form,
   an image, a font) are also in the page's `/Resources`, or another page's. That value is no
   longer under the box, but it is still in the file. The value check leaves such values out on
   purpose.
@@ -868,7 +876,27 @@ ones that held, the documented shared-object limits and the value check's blind 
 narrowing turned an expected removal into a refusal, the test says so. The amendment's own
 attacks and refusals are in `redact-annotations.test.ts`, including doctored files the value
 check must catch. The reference cases are in `redact-generations.test.ts`. The fuzzer redacts
-over random annotations of an annotated file (`auto: 'annots'`). A fifth review is required.
+over random annotations of an annotated file (`auto: 'annots'`).
+
+**Fifth review.** One blocker, also on main: pdf.js reads `/Annots` as inheritable, so a link
+or comment on a `/Pages` node was on the page to pdf.js and not to core. The first gate now
+refuses such files (#68, before this amendment), and an emptied `/Annots` stays as an empty
+array, so taking off a page's last annotation can never let it inherit any. Where an
+annotation is shown is now pdf.js's (`shownRect`, in the limits above): a Text note with no
+appearance stream was matched by its `/Rect`, so a note whose icon sat over the box stayed with
+its text, and one whose large `/Rect` touched the box was taken off and the proof refused; an
+Ink comment drawn across the box from its points, its `/Rect` elsewhere, stayed. The proof's
+pixel step had two holes. It masked every annotation a box met, padded 1.5 pt where core pads
+1 pt, so a kept annotation near a box was masked; and a removed annotation's mask could cover
+the whole page (a full-page Square comment), so a change anywhere on it went unseen. Now the
+proof pads as core does (`PROOF.annotationPadPt`, kept equal to `REDACT_PAD` by a test), masks
+only the annotations pdf.js no longer reads (`goneAnnotations`), and when any are gone renders
+the page a second time without annotations, masking only the removed runs (`renderChecks`).
+The core test helper's proof model now renders every page with removals or covered annotations
+the same way; it had rendered only pages with removed runs. The attacks are in
+`redact-annotations-review5.test.ts` and `redact-annotations-review5b.test.ts` (the reviewer's,
+with real MiKTeX hyperref and LibreOffice files when `R57_DIR` is set). A sixth review is
+required.
 
 ## Alternatives rejected
 

@@ -32,6 +32,7 @@ export {
   PROOF,
   READ_TWO_WAYS,
   coveredAnnotations,
+  renderChecks,
   pixelDifference,
   proofDifference,
   readDrawing,

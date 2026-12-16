@@ -449,24 +449,37 @@ export function removedWords(
 }
 
 /**
- * How many removed phrases can still be read on a page, in text drawn there before the edit
- * too (so not new text such as a replacement). A phrase counts when all its words are there,
- * however pdf.js splits them (a hidden OCR layer often has one item per word).
+ * How many removed phrases can still be read on a page of the saved file. All of its text
+ * counts, not only text drawn there before the edit (review 3b: a page can show text in the
+ * saved file that pdf.js never showed in the original), except text the user added on that
+ * page (`added`, such as a replacement). A phrase counts when all its words are there, however
+ * pdf.js splits them (a hidden OCR layer often has one item per word).
  */
 export function remainingCopies(
   before: SeenText[],
   after: SeenText[],
   phrases: string[][],
+  added: string[] = [],
 ): number {
-  return copiesOf(before, after, phrases).length;
+  return copiesOf(before, after, phrases, added).length;
 }
 
 /** The removed phrases that can still be read on a page (see remainingCopies). */
-export function copiesOf(before: SeenText[], after: SeenText[], phrases: string[][]): string[][] {
+export function copiesOf(
+  before: SeenText[],
+  after: SeenText[],
+  phrases: string[][],
+  added: string[] = [],
+): string[][] {
   if (phrases.length === 0) return [];
   const old = new Set(before.map((it) => it.key));
+  const typed = added.map(normalize).filter((t) => t !== '');
+  const isAdded = (it: SeenText) => {
+    const s = normalize(it.str);
+    return s !== '' && typed.some((t) => t.includes(s));
+  };
   const words = new Set(
-    after.filter((it) => old.has(it.key)).flatMap((it) => significantWords(it.str)),
+    after.filter((it) => old.has(it.key) || !isAdded(it)).flatMap((it) => significantWords(it.str)),
   );
   return phrases.filter((p) => p.every((w) => words.has(w)));
 }
@@ -522,7 +535,12 @@ export async function checkRemoved(
   saved: Uint8Array,
   /** Per page index: the runs removed, and every run on that page. */
   removed: Map<number, { removed: TextRun[]; all: TextRun[] }>,
-  options: { signal?: AbortSignal; onProgress?: (f: number) => void } = {},
+  options: {
+    signal?: AbortSignal;
+    onProgress?: (f: number) => void;
+    /** Per page index: text the user added there, which may repeat removed words. */
+    added?: Map<number, string[]>;
+  } = {},
 ): Promise<RemovalCheck> {
   const { openDocument } = await import('./thumbnails.ts');
   const a = await openDocument(original);
@@ -564,7 +582,7 @@ export async function checkRemoved(
     for await (const [index, [before, after]] of readAhead(range(pages), both)) {
       // Pages not edited were read for this search only.
       if (!removed.has(index)) read.delete(index);
-      const found = copiesOf(before, after, [...phrases.values()]);
+      const found = copiesOf(before, after, [...phrases.values()], options.added?.get(index));
       if (found.length > 0) {
         remaining.push({ page: index + 1, count: found.length, phrases: found });
       }

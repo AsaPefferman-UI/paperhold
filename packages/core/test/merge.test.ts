@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { fixtureBuffer } from '../fixtures/corpus.ts';
-import { runOp } from '../src/dispatch.ts';
+import { runOp } from './run-op.ts';
 import { expectValidPdf, noopCtx, pageTexts } from './helpers.ts';
 
 const file = (name: string) => ({ name, bytes: fixtureBuffer(name) });

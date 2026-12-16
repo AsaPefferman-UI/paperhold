@@ -7,7 +7,7 @@ import { definitions, versionsDisagree } from '../src/content/versions.ts';
 import { PDFStream } from 'pdf-lib';
 import type { EditResult } from '../src/ops/edit.ts';
 import { loadPdf } from '../src/pdf.ts';
-import { runOp } from '../src/dispatch.ts';
+import { runOp } from './run-op.ts';
 import type { InspectTextResult } from '../src/ops/inspect-text.ts';
 import { noopCtx } from './helpers.ts';
 

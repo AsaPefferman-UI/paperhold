@@ -484,6 +484,25 @@ function sameObject(a: PDFObject, b: PDFObject): boolean {
  * compares what pdf.js shows of the original and of the saved file.
  */
 /**
+ * Why pdf.js and pdf-lib could end a stream in different places, or null. pdf.js takes the
+ * data length from /Length (direct or indirect) and stops there; pdf-lib 1.17 ignores an
+ * indirect /Length and scans for "endstream", counting a "stream" keyword inside the data as
+ * nesting. They agree only when /Length resolves to a non-negative integer equal to the data
+ * pdf-lib kept.
+ */
+export function lengthProblem(ctx: PDFContext, stream: PDFRawStream): string | null {
+  const raw = stream.dict.get(PDFName.of('Length'));
+  const length = raw instanceof PDFRef ? ctx.lookup(raw) : raw;
+  if (!(length instanceof PDFNumber)) return '/Length is not a number';
+  const n = length.asNumber();
+  if (!Number.isInteger(n) || n < 0) return `/Length ${n} is not a whole number of bytes`;
+  if (n !== stream.contents.length) {
+    return `/Length says ${n} bytes but ${stream.contents.length} were read`;
+  }
+  return null;
+}
+
+/**
  * Why pdf.js and pdf-lib could list different pages, or null. pdf.js trusts each /Pages node's
  * /Count to skip subtrees and treats any kid without /Kids as a page; pdf-lib walks every kid
  * and keeps only /Type /Page leaves. They agree only on a strict tree: every kid an indirect
@@ -574,6 +593,10 @@ export function readersDisagree(bytes: Uint8Array, ctx: PDFContext): string | nu
     }
     // pdf-lib keeps an object it can't parse as raw bytes; pdf.js may read something there.
     if (kept[1] instanceof PDFInvalidObject) return `object ${num} can't be read`;
+    if (kept[1] instanceof PDFRawStream) {
+      const why = lengthProblem(ctx, kept[1]);
+      if (why) return `stream ${num}: ${why}`;
+    }
     const theirs = tableObject(bytes, table, num, ctx, packs);
     if (!theirs) return `object ${num} is not where the cross-reference table says`;
     if (theirs.gen !== kept[0].generationNumber) {

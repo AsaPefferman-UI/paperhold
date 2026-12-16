@@ -1372,9 +1372,16 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
       let source = original;
       if (removals.length > 0) {
         const copy = original.slice(0);
+        const edits = removals.map(withoutId);
+        const pages = await pageList(edits, signal);
         const out = await pool().run(
           'edit',
-          { file: { name: 'page.pdf', bytes: copy }, images: [], edits: removals.map(withoutId) },
+          {
+            file: { name: 'page.pdf', bytes: copy },
+            images: [],
+            edits,
+            ...(pages ? { pages } : {}),
+          },
           { transfer: [copy], ...(signal ? { signal } : {}) },
         );
         source = out.files[0]!.bytes.slice().buffer;
@@ -1401,6 +1408,39 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
     };
   };
 
+  /**
+   * pdf.js's page list (count and every page's object), which core requires with any removing
+   * edit and compares with its own: otherwise an edit could land on another page, or removed
+   * text stay on a page only one of them shows.
+   */
+  const pageList = async (edits: EditItem[], signal?: AbortSignal): Promise<EditArgs['pages']> => {
+    const removing = edits.some(
+      (e) =>
+        e.kind === 'redact' ||
+        e.kind === 'redactPage' ||
+        e.kind === 'removeText' ||
+        e.kind === 'rewriteText',
+    );
+    if (!removing) return undefined;
+    const { openDocument } = await import('../lib/thumbnails.ts');
+    const { readAhead } = await import('../lib/existingText.ts');
+    const d = await openDocument(await bytes!);
+    try {
+      const refs: [number, number, number][] = [];
+      const all = Array.from({ length: d.doc.numPages }, (_, i) => i);
+      const ref = async (p: number) => {
+        if (signal?.aborted) throw new PdfToolsError('cancelled');
+        const r = (await d.doc.getPage(p + 1)).ref;
+        if (!r) throw new PdfToolsError('internal');
+        return r;
+      };
+      for await (const [p, r] of readAhead(all, ref, 32)) refs.push([p, r.num, r.gen]);
+      return { count: d.doc.numPages, refs };
+    } finally {
+      await d.destroy();
+    }
+  };
+
   const go = () =>
     runLocal(async (signal, onProgress) => {
       const { args, transfer } = await prepare(signal);
@@ -1418,38 +1458,15 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
         // A redaction's text goes too, and is looked for elsewhere in the file.
         if (it.kind === 'redact') mark(it.page, underOf(it)?.runs ?? []);
       }
-      // Saving is most of the work when nothing is removed; otherwise reading the result back is.
-      const share = removed.size > 0 ? 0.4 : 1;
+      // Saving is most of the work when nothing is removed; otherwise reading the result back is:
+      // the proof (every page of two files) gets the first half of the rest, checkRemoved the
+      // second.
+      const share = removed.size > 0 || picturePages.size > 0 ? 0.3 : 1;
+      const proofEnd = share + (1 - share) / 2;
       // pdf.js and core must agree which page is which, or an edit would land on another page,
       // or removed text would stay on a page only one of them shows: for any removal, core
       // compares pdf.js's whole page list (count and every page's object) with its own.
-      const removing = args.edits.some(
-        (e) =>
-          e.kind === 'redact' ||
-          e.kind === 'redactPage' ||
-          e.kind === 'removeText' ||
-          e.kind === 'rewriteText',
-      );
-      let pages: EditArgs['pages'];
-      if (removing) {
-        const { openDocument } = await import('../lib/thumbnails.ts');
-        const { readAhead } = await import('../lib/existingText.ts');
-        const d = await openDocument(await bytes!);
-        try {
-          const refs: [number, number, number][] = [];
-          const all = Array.from({ length: d.doc.numPages }, (_, i) => i);
-          const ref = async (p: number) => {
-            if (signal.aborted) throw new PdfToolsError('cancelled');
-            const r = (await d.doc.getPage(p + 1)).ref;
-            if (!r) throw new PdfToolsError('internal');
-            return r;
-          };
-          for await (const [p, r] of readAhead(all, ref, 32)) refs.push([p, r.num, r.gen]);
-          pages = { count: d.doc.numPages, refs };
-        } finally {
-          await d.destroy();
-        }
-      }
+      const pages = await pageList(args.edits, signal);
       const out = await pool().run('edit', pages ? { ...args, pages } : args, {
         transfer,
         signal,
@@ -1512,7 +1529,7 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
             pictures: new Set(picturePages),
             covers: textBoxes,
           },
-          { signal },
+          { signal, onProgress: (f) => onProgress(share + f * (proofEnd - share)) },
         );
         await checkUnderBoxes(proofBytes, onlyRemovals);
       }
@@ -1548,9 +1565,15 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
         }
       }
       if (removed.size === 0) return out;
+      // Text the user added (new boxes and rewritten lines) may repeat removed words.
+      const added = new Map<number, string[]>();
+      for (const it of items) {
+        if (it.kind === 'text') added.set(it.page, [...(added.get(it.page) ?? []), it.text]);
+      }
       const check = await checkRemoved(await bytes!, out.files[0]!.bytes, removed, {
+        added,
         signal,
-        onProgress: (f) => onProgress(share + f * (1 - share)),
+        onProgress: (f) => onProgress(proofEnd + f * (1 - proofEnd)),
       });
       const data: SavedResult = { ...(out.data as EditResult), check };
       return { ...out, data };
@@ -1576,7 +1599,8 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
     async (signal) => {
       if (savedFile) return savedFile.blob.arrayBuffer();
       const { args, transfer } = await prepare();
-      const out = await pool().run('edit', args, { transfer, signal });
+      const pages = await pageList(args.edits, signal);
+      const out = await pool().run('edit', pages ? { ...args, pages } : args, { transfer, signal });
       return out.files[0]!.bytes.slice().buffer;
     },
     page,

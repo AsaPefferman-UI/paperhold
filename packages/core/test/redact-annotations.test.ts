@@ -24,7 +24,7 @@ import {
   type Rect,
 } from '../src/content/redact.ts';
 import { sweepUnreachable } from '../src/content/remove.ts';
-import { runOp } from '../src/dispatch.ts';
+import { runOp } from './run-op.ts';
 import type { EditItem, EditResult } from '../src/ops/edit.ts';
 import type { InspectTextResult, PageTextInfo } from '../src/ops/inspect-text.ts';
 import { noopCtx, pageTexts } from './helpers.ts';

@@ -15,7 +15,7 @@ import {
   StandardFonts,
 } from 'pdf-lib';
 import { describe, expect, it } from 'vitest';
-import { runOp } from '../src/dispatch.ts';
+import { runOp } from './run-op.ts';
 import {
   annotationsUnder,
   padRect,

@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { fixtureBuffer, readFixture, SCANNED_TEXT } from '../fixtures/corpus.ts';
-import { runOp } from '../src/dispatch.ts';
+import { runOp } from './run-op.ts';
 import { createOcrEngine, parseTsv, type OcrEngine, type TessFactory } from '../src/ocr.ts';
 import { expectValidPdf, noopCtx, pageTexts, renderPage } from './helpers.ts';
 

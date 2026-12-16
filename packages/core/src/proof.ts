@@ -10,8 +10,7 @@
 //
 // This module is pure: the caller gathers each page with `readPage` (pdf.js, in the browser or
 // in tests) and renders pages for `pixelDifference`. No file with a removal may be offered to
-// the user until `proofDifference` returned null for every page with removals and every page
-// kept its size and turn (see `EditResult.proof`). The proof checks that nothing else changed;
+// the user until `proofDifference` returned null for every page (see `EditResult.proof`). The proof checks that nothing else changed;
 // that the removed text is gone is a separate check (the editor's `checkRemoved`).
 
 import type { FractionBox } from './ops/inspect-text.ts';

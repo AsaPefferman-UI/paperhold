@@ -3,7 +3,7 @@
 // under the box while core's checks passed with it still in the file. Each now refuses, or
 // removes it. The editor also checks with pdf.js's own pixels (see Edit.tsx go()).
 import { describe, expect, it } from 'vitest';
-import { runOp } from '../src/dispatch.ts';
+import { runOp } from './run-op.ts';
 import type { EditArgs, EditItem, EditResult } from '../src/ops/edit.ts';
 import type { InspectTextResult, PageTextInfo } from '../src/ops/inspect-text.ts';
 import { noopCtx, pageTexts, renderPage } from './helpers.ts';
@@ -94,7 +94,8 @@ describe('review 3: parser differentials', () => {
     const [info] = await inspect(bytes);
     await expect(
       edit(bytes, [{ kind: 'redact', page: 0, hash: info!.hash, ...b }]),
-    ).rejects.toThrow(/can’t be removed/);
+      // 1.6.1: the first gate refuses the mismatched /Length before the content check does.
+    ).rejects.toThrow(/can’t be removed|read in more than one way/);
   });
 });
 

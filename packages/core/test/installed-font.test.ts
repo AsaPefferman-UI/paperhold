@@ -6,7 +6,7 @@ import { createRequire } from 'node:module';
 import { PDFDict, PDFDocument, PDFName, PDFRawStream, StandardFonts } from 'pdf-lib';
 import { describe, expect, it } from 'vitest';
 import { embedRefusal, faceOffsets, readFace } from '../src/content/sfnt.ts';
-import { runOp } from '../src/dispatch.ts';
+import { runOp } from './run-op.ts';
 import type { EditItem, EditResult } from '../src/ops/edit.ts';
 import type { InspectTextResult, PageTextInfo } from '../src/ops/inspect-text.ts';
 import type { PreparedFontInfo } from '../src/ops/prepare-font.ts';

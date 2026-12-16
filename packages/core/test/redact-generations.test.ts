@@ -7,7 +7,7 @@ import { describe, expect, it } from 'vitest';
 import { checkRefs, wrongGeneration } from '../src/content/refs.ts';
 import { readersDisagree, strayHeader } from '../src/content/versions.ts';
 import { allAnnotationRects } from '../src/content/redact.ts';
-import { runOp } from '../src/dispatch.ts';
+import { runOp } from './run-op.ts';
 import type { EditItem } from '../src/ops/edit.ts';
 import type { InspectTextResult } from '../src/ops/inspect-text.ts';
 import { noopCtx } from './helpers.ts';

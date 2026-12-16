@@ -124,9 +124,9 @@ export async function proofReadings(
 
 /**
  * The editor's proof (`proveRemoval`, apps/web/src/lib/proof.ts) without rendering: the page
- * count and every page's size and turn, then text and annotations on the edited pages only
- * (`removed`'s pages, `pictures`, `edited`), with the runs core reported removed (boxes from
- * inspectText) allowed to be gone. Null when it passes.
+ * count, every page's size and turn, then text and annotations on every page, with the runs
+ * core reported removed (boxes from inspectText) allowed to be gone. `edited` is kept for
+ * callers written when only edited pages were compared. Null when it passes.
  */
 export async function proofOf(
   original: Uint8Array,
@@ -143,7 +143,8 @@ export async function proofOf(
   for (let i = 0; i < a.length; i++) {
     if (shape(a[i]!) !== shape(b[i]!)) return `page ${i + 1} has another size or turn`;
   }
-  for (const i of new Set([...removed.keys(), ...pictures, ...edited, ...covers.keys()])) {
+  void edited;
+  for (let i = 0; i < a.length; i++) {
     const why = proofDifference(
       a[i]!,
       b[i]!,

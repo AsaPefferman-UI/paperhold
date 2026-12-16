@@ -33,6 +33,7 @@ import { PDFJS_STANDARD_FONT_NAMES } from './pdfjs-standard-fonts.ts';
 import { Tokenizer, type Token } from './tokenizer.ts';
 import {
   pdfjsEndstreamAt,
+  pdfLibStreamData,
   pdfjsHeader,
   pdfjsObjStmHeader,
   pdfjsObject,
@@ -559,6 +560,14 @@ export function syntaxProblem(
   const same = pdfjs[0] === bytes && pdfjs[1] === start;
   // A stream is only read from where pdf-lib reads it (an object stream holds no streams).
   if (theirs.streamAt !== undefined && !same) return 'a stream inside an object stream';
+  // pdf-lib starts the data after `stream` and an optional line end; pdf.js after the next line
+  // end, wherever it is. Elsewhere, the two decode different bytes (review 14 F).
+  if (
+    theirs.streamAt !== undefined &&
+    pdfLibStreamData(bytes, theirs.streamAt) !== pdfjsStreamData(bytes, theirs.streamAt)
+  ) {
+    return 'its data starts at another byte for pdf.js (no line end right after `stream`)';
+  }
   const end = theirs.streamAt ?? bytes.length;
   let obj: PDFObject;
   try {
@@ -1070,7 +1079,7 @@ export function orderProblem(ctx: PDFContext, root: PDFRef): string | null {
       if (n === undefined) continue;
       const normal = n.replaceAll(/[,_]/g, '-').replaceAll(/\s/g, '');
       if (PDFJS_STANDARD_FONT_NAMES.has(normal)) continue;
-      names.add(normal.replace(/^[A-Z]{6}\+/, ''));
+      for (const k of systemNames(n)) names.add(k);
     }
     for (const name of names) {
       const group = bySystemName.get(name) ?? new Set<string>();
@@ -1261,8 +1270,27 @@ export function readersDisagree(bytes: Uint8Array, ctx: PDFContext): string | nu
 function fontName(ctx: PDFContext, o: PDFObject | undefined): string | undefined {
   const v = o instanceof PDFRef ? ctx.lookup(o) : o;
   if (v instanceof PDFName) return v.decodeText();
-  if (v instanceof PDFString || v instanceof PDFHexString) return v.decodeText();
+  // pdf.js keeps a string's bytes one per character (no PDFDocEncoding or UTF-16), and makes a
+  // name of them (review 14 D: `(Foo\240)` is "Foo" once U+00A0 is stripped as whitespace).
+  if (v instanceof PDFString || v instanceof PDFHexString) {
+    let out = '';
+    for (const b of v.asBytes()) out += String.fromCharCode(b);
+    return out;
+  }
   return undefined;
+}
+
+/**
+ * The keys under which pdf.js may cache a font named `name` in systemFontCache:
+ * getFontSubstitution strips a subset prefix (for TrueType and Type1 only) and then
+ * normalizes (`,` and `_` to `-`, whitespace, U+00A0 included, removed). Both the stripped
+ * and unstripped forms, and the older strip-after-normalizing form, are returned, so two
+ * fonts pdf.js may cache alike always share one.
+ */
+function systemNames(name: string): string[] {
+  const norm = (n: string) => n.replaceAll(/[,_]/g, '-').replaceAll(/\s/g, '');
+  const strip = (n: string) => n.replace(/^[A-Z]{6}\+/, '');
+  return [...new Set([norm(name), norm(strip(name)), strip(norm(name))])];
 }
 
 /** The standard 14 fonts' names. */
@@ -1348,12 +1376,7 @@ export function pictureProblem(ctx: PDFContext, root: PDFRef, pictured: PDFDict[
     ]) {
       const n = fontName(ctx, o);
       if (n === undefined) continue;
-      names.add(
-        n
-          .replaceAll(/[,_]/g, '-')
-          .replaceAll(/\s/g, '')
-          .replace(/^[A-Z]{6}\+/, ''),
-      );
+      for (const k of systemNames(n)) names.add(k);
     }
     return { dict, descriptor, names: [...names], noFile };
   };

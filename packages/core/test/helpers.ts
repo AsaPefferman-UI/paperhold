@@ -153,9 +153,11 @@ export async function proofReadings(
  * The editor's proof (`proveRemoval`, apps/web/src/lib/proof.ts) without rendering: the page
  * count, every page's size and turn, then text and annotations on every page, with the runs
  * core reported removed (boxes from inspectText) allowed to be gone, then what every page
- * without removals or a picture draws (`readDrawing`). The editor also renders pages with
- * removals; this model doesn't. `edited` is kept for callers written when only edited pages
- * were compared. Null when it passes.
+ * without removals or a picture draws (`readDrawing`), then, as the editor does, renders
+ * every page with removals (not a picture) in both files and refuses more than `PROOF.pixels`
+ * pixels differing outside the removed runs (`renderedDifference`, web `lib/proof.ts`).
+ * `edited` is kept for callers written when only edited pages were compared. Null when it
+ * passes.
  */
 export async function proofOf(
   original: Uint8Array,
@@ -187,7 +189,85 @@ export async function proofOf(
       if (why) return `page ${i + 1}: ${why}`;
     }
   }
+  const { PROOF } = await import('../src/proof.ts');
+  for (const [i, boxes] of removed) {
+    if (pictures.has(i)) continue;
+    const changed = await renderedDifference(original, saved, i, boxes);
+    if (changed > PROOF.pixels) return `page ${i + 1}: ${changed} pixels differ`;
+  }
   return null;
+}
+
+/**
+ * The editor's pixel step (web `lib/proof.ts` renderedDifference): page `index` (0-based) of
+ * both files rendered on white with annotations, at the editor's scale (2, or less within
+ * its canvas limits), and the pixels differing outside `boxes` padded by `PROOF.maskPadPt`.
+ */
+export async function renderedDifference(
+  a: Uint8Array,
+  b: Uint8Array,
+  index: number,
+  boxes: import('../src/ops/inspect-text.ts').FractionBox[],
+): Promise<number> {
+  const { PROOF, pixelDifference } = await import('../src/proof.ts');
+  const { createCanvas } = await import('@napi-rs/canvas');
+  const MAX_CANVAS_PIXELS = 16_000_000; // web lib/thumbnails.ts
+  const MAX_CANVAS_SIDE = 16_000;
+  let base: { width: number; height: number } | undefined;
+  const draw = async (bytes: Uint8Array) => {
+    const task = getDocument({
+      data: bytes.slice(),
+      standardFontDataUrl: fileURLToPath(new URL('standard_fonts/', pdfjsRoot)).replaceAll(
+        '\\',
+        '/',
+      ),
+      isOffscreenCanvasSupported: false,
+      verbosity: 0,
+    });
+    const doc = await task.promise;
+    try {
+      const page = await doc.getPage(index + 1);
+      base ??= page.getViewport({ scale: 1 });
+      const scale = Math.min(
+        2,
+        Math.sqrt(MAX_CANVAS_PIXELS / (base.width * base.height)),
+        MAX_CANVAS_SIDE / Math.max(base.width, base.height),
+      );
+      const viewport = page.getViewport({ scale });
+      const canvas = createCanvas(Math.ceil(viewport.width), Math.ceil(viewport.height));
+      const g = canvas.getContext('2d');
+      g.fillStyle = '#ffffff';
+      g.fillRect(0, 0, canvas.width, canvas.height);
+      await page.render({
+        canvas: canvas as unknown as HTMLCanvasElement,
+        canvasContext: g as unknown as CanvasRenderingContext2D,
+        viewport,
+        background: '#ffffff',
+      }).promise;
+      return {
+        data: g.getImageData(0, 0, canvas.width, canvas.height).data,
+        w: canvas.width,
+        h: canvas.height,
+      };
+    } finally {
+      await task.destroy();
+    }
+  };
+  const x = await draw(a);
+  const y = await draw(b);
+  if (x.w !== y.w || x.h !== y.h) return x.w * x.h;
+  const padX = (PROOF.maskPadPt / base!.width) * x.w;
+  const padY = (PROOF.maskPadPt / base!.height) * x.h;
+  const masks = boxes.map(
+    (r) =>
+      [
+        r.x * x.w - padX,
+        r.y * x.h - padY,
+        (r.x + r.width) * x.w + padX,
+        (r.y + r.height) * x.h + padY,
+      ] as [number, number, number, number],
+  );
+  return pixelDifference(x.data as Uint8ClampedArray, y.data as Uint8ClampedArray, x.w, x.h, masks);
 }
 
 /** `readDrawing` of the given pages (0-based) of a file, with pdf.js. */

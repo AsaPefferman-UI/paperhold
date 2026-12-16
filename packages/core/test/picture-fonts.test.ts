@@ -304,6 +304,23 @@ describe('review 13: string names, and widgets’ /DR fonts', () => {
     expect(await check(bytes, [0])).toMatch(/shares the name Foo/);
   });
 
+  it('a string name is read byte for byte, as pdf.js does (review 14 D)', async () => {
+    // 0xA0 is the euro sign in PDFDocEncoding, but pdf.js keeps the byte as U+00A0, which its
+    // name normalizing strips as whitespace: `(Foo\240)` is Foo.
+    const bytes = pages(
+      [{ res: '/Font << /F 20 0 R >>' }, { res: '/Font << /F 21 0 R >>' }],
+      [
+        [20, '<< /Type /Font /Subtype /TrueType /BaseFont (Foo\\240) /FontDescriptor 30 0 R >>'],
+        [21, font('Foo', 32)],
+        [30, desc('Bar', 31)],
+        [31, TT],
+        [32, desc('Foo', 33)],
+        [33, TT],
+      ],
+    );
+    expect(await check(bytes, [0])).toMatch(/shares the name Foo/);
+  });
+
   /** Page 1 has a widget; the font map is the form's /DR or its parent field's. */
   const withWidget = (where: 'form' | 'parent' | 'none', annot = 'Widget') =>
     pages(

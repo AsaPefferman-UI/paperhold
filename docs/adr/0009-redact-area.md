@@ -477,6 +477,23 @@ its /DA with a font from its field's /DR (inherited through /Parent) or the form
 the page's walk never reached. Both rules now read a string name as a name, and a page with a
 widget counts the form's /DR and its fields' /DR fonts as its own.
 
+The fourteenth review found two more:
+
+- **Where a stream's data starts.** pdf-lib 1.17 starts it after `stream` and SP CR LF, CR LF,
+  CR or LF if there, else right after the keyword; pdf.js (`Lexer.skipToNextLine`) after the
+  next line end, wherever it is. After `stream(`, each read a different zlib stream, and with
+  /Length equal to pdf-lib's length the gate passed: removing a line made the saved page draw
+  what only core had read. This was older than 1.6.1's other checks. `syntaxProblem` now
+  refuses any stream the two start at different bytes (`pdfLibStreamData`,
+  `content/pdfjs-syntax.ts`).
+- **String font names.** pdf.js keeps a string's bytes one per character, so `(Foo\240)` is
+  "Foo" once its name normalizing strips U+00A0; core had decoded it as PDFDocEncoding
+  ("Foo€"). Both rules now read string names byte for byte, and compare every key pdf.js may
+  cache a name under (subset prefix stripped or not).
+
+The test helper's proof model now renders pages with removals as the editor's proof does, so a
+core test can't pass where the app would refuse.
+
 **The cost is plain: picturing is refused on many ordinary files.** In the reviewer's sweep of
 106 real files, 18 are refused: Chromium and Google Docs 7, TeX 4, Paperhold's merged outputs
 6, Word 2016 1, Microsoft Print to PDF 1. These producers share one font descriptor across

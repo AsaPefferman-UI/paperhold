@@ -26,6 +26,9 @@ All notable changes to this project are documented here. The format is based on
     match the pages under it, a page without its type, or the same page listed twice);
   - a stream's stated length is missing, or differs from the data Edit PDF read (the two can
     then end the stream in different places);
+  - a stream's data doesn't start on the line after the word `stream` (a space before the line
+    end, or no line end): the preview starts the data on the next line, Edit PDF's PDF library
+    right after the word, so the two could read different content;
   - a compressed group of objects (an object stream) or the cross-reference table is stored
     with decoding settings Edit PDF's PDF library doesn't apply but the preview does (a
     predictor, or the short keys `/F` and `/DP`), so the two could read different objects;

@@ -123,20 +123,27 @@ export async function proofReadings(
 }
 
 /**
- * The editor's proof, without rendering: page count, then every page compared, with the runs
- * core reported removed (boxes from inspectText) allowed to be gone. Null when it passes.
+ * The editor's proof (`proveRemoval`, apps/web/src/lib/proof.ts) without rendering: the page
+ * count and every page's size and turn, then text and annotations on the edited pages only
+ * (`removed`'s pages, `pictures`, `edited`), with the runs core reported removed (boxes from
+ * inspectText) allowed to be gone. Null when it passes.
  */
 export async function proofOf(
   original: Uint8Array,
   saved: Uint8Array,
   removed: Map<number, import('../src/ops/inspect-text.ts').FractionBox[]> = new Map(),
   pictures: Set<number> = new Set(),
+  edited: Set<number> = new Set(),
   covers: Map<number, import('../src/ops/inspect-text.ts').FractionBox[]> = new Map(),
 ): Promise<string | null> {
   const { proofDifference } = await import('../src/proof.ts');
   const [a, b] = await Promise.all([proofReadings(original), proofReadings(saved)]);
   if (a.length !== b.length) return 'the page count differs';
+  const shape = (p: (typeof a)[number]) => `${p.width}x${p.height}@${p.rotate}`;
   for (let i = 0; i < a.length; i++) {
+    if (shape(a[i]!) !== shape(b[i]!)) return `page ${i + 1} has another size or turn`;
+  }
+  for (const i of new Set([...removed.keys(), ...pictures, ...edited, ...covers.keys()])) {
     const why = proofDifference(
       a[i]!,
       b[i]!,

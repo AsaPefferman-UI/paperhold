@@ -201,10 +201,16 @@ export interface EditResult {
   pictures: number[];
   /**
    * The removal proof this file needs before anyone may see it (`proofDifference`, proof.ts),
-   * or null when nothing was removed and no box was drawn. Core can't run pdf.js; the caller must read the original
-   * and this file with pdf.js and compare every page (`readPage`, `proofDifference`), with
-   * `removedRuns` as the text that may be gone and `pictures` as the pages that may have no
-   * text. Offering the file without a passing proof defeats the 1.6.1 fix.
+   * or null when nothing was removed and no box was drawn. Core can't run pdf.js, so the caller
+   * must do three things:
+   * - pass `pages` (pdf.js's count and every page's object), so core can refuse a page list
+   *   that differs from its own;
+   * - read the original and a proof copy with pdf.js, and compare the page count and each
+   *   page's size and turn, then the content of each page with removals (`readPage`,
+   *   `proofDifference`), with `removedRuns` as the text that may be gone and `pictures` as
+   *   the pages that may have no text;
+   * - search every page for copies of the removed words (the editor's `checkRemoved`).
+   * Offering the file without these defeats the 1.6.1 fix.
    */
   proof: { removedRuns: { page: number; ids: number[] }[] } | null;
 }
@@ -225,8 +231,9 @@ export interface EditArgs {
   unpainted?: boolean;
   /**
    * The pages as the editor's reader (pdf.js) found them: how many, and the object number and
-   * generation of the ones edited. Readers can walk a damaged page tree differently; then a
-   * box drawn on one page would be applied to another, so the edit is refused.
+   * generation of each it names (the editor names every page for any removing edit). Readers
+   * can walk a damaged page tree differently; then an edit on one page would land on another,
+   * or text would stay on a page only one reader shows, so the edit is refused.
    */
   pages?: { count: number; refs: [index: number, num: number, gen: number][] };
 }
@@ -537,6 +544,25 @@ function textLabel(text: string, page: number): string {
 }
 
 /**
+ * Refuses unless the editor's page list (pdf.js's) is core's: the same count, and each page it
+ * names the same object. The editor names every page for a removing edit, so a page only one
+ * reader sees, or pages in another order, refuse.
+ */
+export function checkPages(doc: PDFDocument, seen: NonNullable<EditArgs['pages']>): void {
+  const all = doc.getPages();
+  const same =
+    Array.isArray(seen.refs) &&
+    seen.count === all.length &&
+    seen.refs.every(
+      ([index, num, gen]) =>
+        all[index]?.ref.objectNumber === num && all[index]?.ref.generationNumber === gen,
+    );
+  if (!same) {
+    throw bad('This file’s pages can be read in more than one way, so it can’t be edited safely.');
+  }
+}
+
+/**
  * The edit op. When it removes anything (`redact`, `redactPage`, `removeText`, `rewriteText`),
  * its result is not proven until the caller has compared pdf.js's reading of the original with
  * its reading of the result (`EditResult.proof`): core reads what pdf-lib reads, and a damaged
@@ -577,22 +603,7 @@ export async function edit(args: EditArgs, ctx: OpContext): Promise<OpOutput> {
     if (removing && (refsUnsafe(refs) || readers !== null)) {
       throw bad(READ_TWO_WAYS);
     }
-    if (args.pages !== undefined) {
-      const seen = args.pages;
-      const all = doc.getPages();
-      const same =
-        Array.isArray(seen.refs) &&
-        seen.count === all.length &&
-        seen.refs.every(
-          ([index, num, gen]) =>
-            all[index]?.ref.objectNumber === num && all[index]?.ref.generationNumber === gen,
-        );
-      if (!same) {
-        throw bad(
-          'This file’s pages can be read in more than one way, so it can’t be edited safely.',
-        );
-      }
-    }
+    if (args.pages !== undefined) checkPages(doc, args.pages);
     const pages = doc.getPages();
     const image = imageStore(doc, images as ArrayBuffer[]);
     const font = fontStore(doc);

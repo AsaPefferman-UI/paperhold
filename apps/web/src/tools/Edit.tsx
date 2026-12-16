@@ -1420,20 +1420,31 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
       }
       // Saving is most of the work when nothing is removed; otherwise reading the result back is.
       const share = removed.size > 0 ? 0.4 : 1;
-      const redacted = [...new Set(items.flatMap((it) => (it.kind === 'redact' ? [it.page] : [])))];
-      // pdf.js and core must agree which page is which, or a box would land on another page.
+      // pdf.js and core must agree which page is which, or an edit would land on another page,
+      // or removed text would stay on a page only one of them shows: for any removal, core
+      // compares pdf.js's whole page list (count and every page's object) with its own.
+      const removing = args.edits.some(
+        (e) =>
+          e.kind === 'redact' ||
+          e.kind === 'redactPage' ||
+          e.kind === 'removeText' ||
+          e.kind === 'rewriteText',
+      );
       let pages: EditArgs['pages'];
-      if (redacted.length > 0) {
+      if (removing) {
         const { openDocument } = await import('../lib/thumbnails.ts');
+        const { readAhead } = await import('../lib/existingText.ts');
         const d = await openDocument(await bytes!);
         try {
-          const refs = await Promise.all(
-            redacted.map(async (p) => {
-              const r = (await d.doc.getPage(p + 1)).ref;
-              if (!r) throw new PdfToolsError('internal');
-              return [p, r.num, r.gen] as [number, number, number];
-            }),
-          );
+          const refs: [number, number, number][] = [];
+          const all = Array.from({ length: d.doc.numPages }, (_, i) => i);
+          const ref = async (p: number) => {
+            if (signal.aborted) throw new PdfToolsError('cancelled');
+            const r = (await d.doc.getPage(p + 1)).ref;
+            if (!r) throw new PdfToolsError('internal');
+            return r;
+          };
+          for await (const [p, r] of readAhead(all, ref, 32)) refs.push([p, r.num, r.gen]);
           pages = { count: d.doc.numPages, refs };
         } finally {
           await d.destroy();

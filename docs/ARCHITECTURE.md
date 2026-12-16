@@ -207,5 +207,8 @@ to pdf.js. A removing edit returns `EditResult.proof` (the runs removed, by id);
 reads the original and the result with pdf.js (`readPage`), compares each page with
 `proofDifference` (`packages/core/src/proof.ts`), and refuses on any difference. The editor
 does this in `apps/web/src/lib/proof.ts` (`proveRemoval`), which also renders the edited pages.
-ADR 0009, "After release".
+The editor also sends pdf.js's page list (`EditArgs.pages`: count and every page's object) with
+every removing edit, and core refuses unless it is its own (`checkPages`). The proof checks that
+nothing else changed; that the removed text is gone is `checkRemoved`'s check. ADR 0009, "After
+release".
 

@@ -1,5 +1,5 @@
 import { getDocument } from 'pdfjs-dist/legacy/build/pdf.mjs';
-import { PDFDocument } from 'pdf-lib';
+import { PDFDict, PDFDocument, PDFName, StandardFonts } from 'pdf-lib';
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import type { Page } from '@playwright/test';
@@ -1714,6 +1714,180 @@ test('edit: a redaction over a drawing needs the page turned into a picture', as
   const out = await download(page, /Download r-edited\.pdf/);
   expect((await pageText(out, 1)).trim()).toBe('');
   expect((await PDFDocument.load(out)).getPageCount()).toBe(1);
+});
+
+/**
+ * LibreOffice's shape (Impress, and Writer pages with transparent objects): one resources
+ * dictionary on the page tree node, the page and its transparency-group form.
+ */
+async function libreOfficeShape(): Promise<Buffer> {
+  const doc = await PDFDocument.create();
+  const ctx = doc.context;
+  const font = (await doc.embedFont(StandardFonts.Helvetica)).ref;
+  const xobjects = ctx.register(ctx.obj({}));
+  const resources = ctx.register(
+    ctx.obj({
+      Font: ctx.register(ctx.obj({ F1: font })),
+      XObject: xobjects,
+      ExtGState: { GS1: ctx.register(ctx.obj({ CA: 0.6, ca: 0.6 })) },
+    }),
+  );
+  const form = ctx.register(
+    ctx.stream(new TextEncoder().encode('0 0 1 rg 72 640 200 40 re f'), {
+      Type: 'XObject',
+      Subtype: 'Form',
+      BBox: [0, 0, 612, 792],
+      Resources: resources,
+      Group: { S: 'Transparency', CS: 'DeviceRGB', K: true },
+    }),
+  );
+  (ctx.lookup(xobjects) as PDFDict).set(PDFName.of('Tr1'), form);
+  const page = doc.addPage([612, 792]);
+  page.node.set(
+    PDFName.of('Contents'),
+    ctx.register(ctx.stream(new TextEncoder().encode(`/GS1 gs /Tr1 Do ${SECRET_LINE}`))),
+  );
+  page.node.set(PDFName.of('Resources'), resources);
+  (ctx.lookup(page.node.get(PDFName.of('Parent'))) as PDFDict).set(
+    PDFName.of('Resources'),
+    resources,
+  );
+  return Buffer.from(await doc.save());
+}
+
+test('edit: a LibreOffice page with a transparency group can be turned into a picture', async ({
+  page,
+}) => {
+  const bytes = await libreOfficeShape();
+  await page.goto('/edit');
+  await page
+    .getByLabel(PICK)
+    .setInputFiles({ name: 'lo.pdf', mimeType: 'application/pdf', buffer: bytes });
+  await expect(page.getByRole('img', { name: 'Page 1 of 1' })).toBeVisible();
+  await drawRedaction(page, { x: 0.1, y: 0.085 }, { x: 0.5, y: 0.2 });
+  await page.getByRole('checkbox', { name: 'Turn page 1 into a picture when saving' }).check();
+  await page.getByRole('button', { name: 'Save edited PDF' }).click();
+  // 1.6.0 refused this ("something only the old page drew is still in the file").
+  await expect(page.getByText(DONE)).toBeVisible({ timeout: 30_000 });
+  const out = await download(page, /Download lo-edited\.pdf/);
+  expect((await pageText(out, 1)).trim()).toBe('');
+  expect(out.toString('latin1')).not.toContain('SECRET 4711');
+});
+
+/**
+ * A two-slide LibreOffice Impress shape: one resources dictionary R on the page tree, both
+ * pages and both slides' transparency groups, so R names every slide's images and groups.
+ * Slide 1's group draws its secret text and image; slide 2's draws its own.
+ */
+async function impressTwoSlides(): Promise<Buffer> {
+  const doc = await PDFDocument.create();
+  const ctx = doc.context;
+  const enc = new TextEncoder();
+  const font = (await doc.embedFont(StandardFonts.Helvetica)).ref;
+  const image = (marker: string) =>
+    ctx.register(
+      ctx.stream(enc.encode(marker.repeat(4)), {
+        Type: 'XObject',
+        Subtype: 'Image',
+        Width: 4,
+        Height: 4,
+        ColorSpace: 'DeviceRGB',
+        BitsPerComponent: 8,
+      }),
+    );
+  const xobjects = ctx.obj({}) as PDFDict;
+  const R = ctx.register(
+    ctx.obj({
+      Font: ctx.register(ctx.obj({ F1: font })),
+      XObject: ctx.register(xobjects),
+      ExtGState: { GS1: ctx.register(ctx.obj({ CA: 0.6, ca: 0.6 })) },
+      ProcSet: ['PDF', 'Text', 'ImageC'],
+    }),
+  );
+  const group = (ops: string) =>
+    ctx.register(
+      ctx.stream(enc.encode(ops), {
+        Type: 'XObject',
+        Subtype: 'Form',
+        BBox: [0, 0, 612, 792],
+        Resources: R,
+        Group: { S: 'Transparency', CS: 'DeviceRGB', K: true },
+      }),
+    );
+  xobjects.set(PDFName.of('Im1'), image('IMGSECRET!!!'));
+  xobjects.set(PDFName.of('Im2'), image('IMGKEEP!!!!!'));
+  xobjects.set(
+    PDFName.of('Tr1'),
+    group('q 150 0 0 40 72 600 cm /Im1 Do Q BT /F1 24 Tf 72 700 Td (SECRET 4711 slide one) Tj ET'),
+  );
+  xobjects.set(
+    PDFName.of('Tr2'),
+    group('q 150 0 0 40 72 600 cm /Im2 Do Q BT /F1 24 Tf 72 700 Td (Slide two text) Tj ET'),
+  );
+  for (const tr of ['Tr1', 'Tr2']) {
+    const p = doc.addPage([612, 792]);
+    p.node.set(PDFName.of('Contents'), ctx.register(ctx.stream(enc.encode(`/GS1 gs /${tr} Do`))));
+    p.node.set(PDFName.of('Resources'), R);
+  }
+  (ctx.lookup(doc.getPages()[0]!.node.get(PDFName.of('Parent'))) as PDFDict).set(
+    PDFName.of('Resources'),
+    R,
+  );
+  return Buffer.from(await doc.save({ useObjectStreams: false }));
+}
+
+test('edit: picturing slide 1 of a LibreOffice Impress file leaves nothing of it in the file', async ({
+  page,
+}) => {
+  const bytes = await impressTwoSlides();
+  expect(bytes.toString('latin1')).toContain('SECRET 4711 slide one');
+  await page.goto('/edit');
+  await page
+    .getByLabel(PICK)
+    .setInputFiles({ name: 'slides.pdf', mimeType: 'application/pdf', buffer: bytes });
+  await expect(page.getByRole('img', { name: 'Page 1 of 2' })).toBeVisible();
+  await drawRedaction(page, { x: 0.1, y: 0.085 }, { x: 0.5, y: 0.2 });
+  await page.getByRole('checkbox', { name: 'Turn page 1 into a picture when saving' }).check();
+  await page.getByRole('button', { name: 'Save edited PDF' }).click();
+  await expect(page.getByText(DONE)).toBeVisible({ timeout: 30_000 });
+  const out = await download(page, /Download slides-edited\.pdf/);
+  // 1.6.0 kept slide 1's transparency group, with its text and image, through the shared R.
+  const raw = out.toString('latin1');
+  expect(raw).not.toContain('SECRET');
+  expect(raw).not.toContain('IMGSECRET');
+  expect(raw).toContain('IMGKEEP');
+  expect((await pageText(out, 1)).trim()).toBe('');
+  expect(await pageText(out, 2)).toContain('Slide two text');
+});
+
+test('edit: picturing slide 1 while adding text to slide 2, which shares its parts', async ({
+  page,
+}) => {
+  // Slide 2 shares slide 1's resources and has an edit of its own: the app compares it, drawn
+  // by pdf.js, in a copy saved with only slide 1 turned into a picture.
+  const bytes = await impressTwoSlides();
+  await page.goto('/edit');
+  await page
+    .getByLabel(PICK)
+    .setInputFiles({ name: 'slides.pdf', mimeType: 'application/pdf', buffer: bytes });
+  await expect(page.getByRole('img', { name: 'Page 1 of 2' })).toBeVisible();
+  await drawRedaction(page, { x: 0.1, y: 0.085 }, { x: 0.5, y: 0.2 });
+  await page.getByRole('checkbox', { name: 'Turn page 1 into a picture when saving' }).check();
+  await page.getByRole('button', { name: 'Next' }).click();
+  await expect(page.getByRole('img', { name: 'Page 2 of 2' })).toBeVisible();
+  await page.getByRole('button', { name: 'Text', exact: true }).focus();
+  await page.keyboard.press('Enter');
+  await page.locator('#edit-text').fill(TYPED);
+  await page.getByRole('button', { name: 'Save edited PDF' }).click();
+  await expect(page.getByText(DONE)).toBeVisible({ timeout: 30_000 });
+  const out = await download(page, /Download slides-edited\.pdf/);
+  const raw = out.toString('latin1');
+  expect(raw).not.toContain('SECRET');
+  expect(raw).not.toContain('IMGSECRET');
+  expect((await pageText(out, 1)).trim()).toBe('');
+  const two = await pageText(out, 2);
+  expect(two).toContain('Slide two text');
+  expect(two).toContain(TYPED);
 });
 
 test('no axe violations on edit with a redaction box selected', async ({ page }) => {

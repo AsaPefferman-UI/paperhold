@@ -82,9 +82,17 @@ function collect(chunks: Uint8Array[], total: number): Uint8Array {
   return out;
 }
 
-/** Inflate zlib (or raw deflate) data, refusing output beyond `cap`. */
+/** Whether data starts with a zlib header pdf.js's FlateStream accepts (deflate, no dictionary). */
+const zlibHeader = (d: Uint8Array) =>
+  d.length >= 2 && (d[0]! & 0x0f) === 8 && ((d[0]! << 8) | d[1]!) % 31 === 0 && !(d[1]! & 0x20);
+
+/**
+ * Inflate zlib (or raw deflate) data, refusing output beyond `cap`. Data with a zlib header
+ * whose checksum is missing or wrong is read as pdf.js reads it: the deflate data after the
+ * header, to its final block (FlateStream never reads the checksum).
+ */
 export function inflateCapped(data: Uint8Array, cap: number): Uint8Array {
-  const run = (raw: boolean) => {
+  const run = (raw: boolean, input = data) => {
     const chunks: Uint8Array[] = [];
     let total = 0;
     const onData = (chunk: Uint8Array) => {
@@ -93,14 +101,29 @@ export function inflateCapped(data: Uint8Array, cap: number): Uint8Array {
       chunks.push(chunk);
     };
     const s = raw ? new Inflate(onData) : new Unzlib(onData);
-    s.push(data, true);
+    s.push(input, true);
     return collect(chunks, total);
   };
   try {
     return run(false);
   } catch (err) {
     if (err instanceof CapError) throw err;
-    return run(true);
+    return zlibHeader(data) ? run(true, data.subarray(2)) : run(true);
+  }
+}
+
+/**
+ * Whether plain Flate data is complete without its last byte: its deflate data ends in a final
+ * block before it, so the byte is part of the checksum, which pdf.js never reads. pdf-lib drops
+ * a last byte 0x0D before "endstream" as if it were a line end (LibreOffice writes such streams).
+ */
+function deflateCompleteBefore(data: Uint8Array): boolean {
+  if (!zlibHeader(data)) return false;
+  try {
+    inflateCapped(data, MAX_CONTENT_BYTES);
+    return true;
+  } catch {
+    return false;
   }
 }
 
@@ -180,7 +203,13 @@ export function readContent(page: PDFPage): PageContent {
     // don't (a fake "endstream" in a comment hides the rest from us).
     if (stream instanceof PDFRawStream) {
       const len = num(ctx, get(stream.dict, 'Length'));
-      if (len !== undefined && len > stream.contents.length) {
+      const filter = nameOf(ctx, get(stream.dict, 'Filter'));
+      const oneByteShort =
+        len === stream.contents.length + 1 &&
+        (filter === 'FlateDecode' || filter === 'Fl') &&
+        !stream.dict.has(PDFName.of('DecodeParms')) &&
+        deflateCompleteBefore(stream.contents);
+      if (len !== undefined && len > stream.contents.length && !oneByteShort) {
         return { content: null, refs, streams: parts, refuse: 'malformed' };
       }
     }

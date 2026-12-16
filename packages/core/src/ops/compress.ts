@@ -92,7 +92,8 @@ function sourceOf(
   const predictor =
     parms instanceof PDFDict ? (num(ctx, parms.get(PDFName.of('Predictor'))) ?? 1) : 1;
   // Inflate into a buffer of exactly the size the image needs, so a "zip bomb" stream cannot
-  // allocate more than its declared dimensions (fflate throws if the data would overflow it).
+  // allocate more than its declared dimensions (fflate silently truncates output that would
+  // overflow it; it does not throw).
   const expected = predictor >= 10 ? (width * ch + 1) * height : width * height * ch;
   let pixels: Uint8Array = unzlibSync(stream.contents, { out: new Uint8Array(expected) });
   if (predictor >= 10) pixels = unpredictPng(pixels, width, height, ch);

@@ -13,6 +13,16 @@ All notable changes to this project are documented here. The format is based on
   for the same reason. On a 200 MB file, showing a page's existing text takes about half as long, and
   the tab needs about 400 MB less memory while saving.
 
+- Images to PDF keeps the colours of iPhone photos. Their HEIC files, AVIF files, and JPEGs
+  and PNGs from many phones and cameras carry a colour profile, often wide-gamut Display P3.
+  The PDF used to drop it, so reds and greens came out duller. The photo's colour profile is
+  now embedded with the image, and PDF viewers show the original colours. Grey-scale profiles
+  are kept too: a black-and-white JPEG with a Gray Gamma or Dot Gain profile now renders as
+  its profile describes, which can be lighter or darker than before. Images without a
+  profile, or with a standard sRGB profile, are embedded exactly as before. Some sRGB
+  profiles describe the colours with lookup tables only, and those are embedded with the
+  image; they look the same.
+
 ## [1.6.0] - 2026-12-14
 
 ### Added

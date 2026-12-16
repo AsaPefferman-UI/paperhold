@@ -509,7 +509,7 @@ export function removeAnnotations(
   }
   const isDead = (v: PDFObject | undefined) =>
     (v instanceof PDFRef && dead.has(String(v))) || (v instanceof PDFDict && isObjr(v));
-  /** Whether a structure element tags a removed annotation. */
+  /** Whether a structure element tags a removed annotation (through an object reference). */
   const tagsDead = (d: PDFDict) => {
     const k = d.get(PDFName.of('K'));
     if (isDead(k)) return true;
@@ -517,16 +517,49 @@ export function removeAnnotations(
     return arr instanceof PDFArray && arr.asArray().some((e) => isDead(e));
   };
   let steps = 0;
+  const step = () => {
+    if (++steps > MAX_WALK) {
+      throw new PdfToolsError(
+        'too_large',
+        'This PDF is too complex to remove the links or comments under a redaction box safely.',
+      );
+    }
+  };
+  // The elements that describe a removed annotation, found before anything changes (cutting an
+  // object reference out of an indirect /K array first would hide the element). Two routes:
+  // an object reference in its /K, and the annotation's /StructParent key in the /ParentTree.
+  const describers = new Set<PDFDict>();
+  for (const [, top] of ctx.enumerateIndirectObjects()) {
+    const stack: PDFObject[] = [top instanceof PDFStream ? top.dict : top];
+    while (stack.length > 0) {
+      step();
+      const o = stack.pop()!;
+      if (o instanceof PDFDict) {
+        if (tagsDead(o)) describers.add(o);
+        for (const [, v] of o.entries()) {
+          if (v instanceof PDFDict || v instanceof PDFArray) stack.push(v);
+        }
+      } else if (o instanceof PDFArray) {
+        for (const e of o.asArray())
+          if (e instanceof PDFDict || e instanceof PDFArray) stack.push(e);
+      }
+    }
+  }
+  for (const e of parentTreeElements(doc, plan.annots, step)) describers.add(e);
+  for (const o of describers) {
+    // The element described the annotation: its words go with it (they count as held).
+    for (const key of DESCRIPTIONS) {
+      const v = ctx.lookup(o.get(PDFName.of(key)));
+      if (v === undefined) continue;
+      valuesOf(ctx, v, held);
+      o.delete(PDFName.of(key));
+    }
+  }
   for (const [ref, top] of ctx.enumerateIndirectObjects()) {
     if (dead.has(String(ref))) continue;
     const stack: PDFObject[] = [top instanceof PDFStream ? top.dict : top];
     while (stack.length > 0) {
-      if (++steps > MAX_WALK) {
-        throw new PdfToolsError(
-          'too_large',
-          'This PDF is too complex to remove the links or comments under a redaction box safely.',
-        );
-      }
+      step();
       const o = stack.pop()!;
       if (o instanceof PDFArray) {
         for (let i = o.size() - 1; i >= 0; i--) {
@@ -535,15 +568,6 @@ export function removeAnnotations(
           else if (e instanceof PDFDict || e instanceof PDFArray) stack.push(e);
         }
       } else if (o instanceof PDFDict) {
-        if (tagsDead(o)) {
-          // The element described the annotation: its words go with it (they count as held).
-          for (const key of DESCRIPTIONS) {
-            const v = ctx.lookup(o.get(PDFName.of(key)));
-            if (v === undefined) continue;
-            valuesOf(ctx, v, held);
-            o.delete(PDFName.of(key));
-          }
-        }
         for (const [k, v] of o.entries()) {
           if (isDead(v)) o.delete(k);
           else if (v instanceof PDFDict || v instanceof PDFArray) stack.push(v);
@@ -561,6 +585,53 @@ export function removeAnnotations(
   for (const v of held) if (!kept.has(v)) result.exclusive.add(v);
   result.gone = [...dead];
   return result;
+}
+
+/**
+ * The structure elements the /ParentTree gives for the annotations' /StructParent keys (how a
+ * reader finds a link's element, with or without an object reference in its /K).
+ */
+function parentTreeElements(
+  doc: PDFDocument,
+  annots: AnnotationPlan['annots'],
+  step: () => void,
+): PDFDict[] {
+  const ctx = doc.context;
+  const keys = new Set<number>();
+  for (const a of annots) {
+    const k = ctx.lookup(a.dict.get(PDFName.of('StructParent')));
+    if (k instanceof PDFNumber) keys.add(k.asNumber());
+  }
+  const out: PDFDict[] = [];
+  if (keys.size === 0) return out;
+  const root = ctx.lookup(doc.catalog.get(PDFName.of('StructTreeRoot')));
+  if (!(root instanceof PDFDict)) return out;
+  const trees: PDFObject[] = [];
+  const tree = root.get(PDFName.of('ParentTree'));
+  if (tree) trees.push(tree);
+  const seen = new Set<string>();
+  while (trees.length > 0) {
+    step();
+    const t = trees.pop()!;
+    if (t instanceof PDFRef) {
+      if (seen.has(String(t))) continue;
+      seen.add(String(t));
+    }
+    const d = ctx.lookup(t);
+    if (!(d instanceof PDFDict)) continue;
+    const kids = ctx.lookup(d.get(PDFName.of('Kids')));
+    if (kids instanceof PDFArray) trees.push(...kids.asArray());
+    const nums = ctx.lookup(d.get(PDFName.of('Nums')));
+    if (!(nums instanceof PDFArray)) continue;
+    for (let i = 0; i + 1 < nums.size(); i += 2) {
+      step();
+      const key = ctx.lookup(nums.get(i));
+      if (!(key instanceof PDFNumber) || !keys.has(key.asNumber())) continue;
+      const e = ctx.lookup(nums.get(i + 1));
+      if (e instanceof PDFDict) out.push(e);
+    }
+  }
+  return out;
 }
 
 /** After saving: no annotation of the page touches a box, and nothing removed is in the file. */

@@ -21,10 +21,14 @@ All notable changes to this project are documented here. The format is based on
 ### Changed
 
 - Edit PDF: a **Redact area** box over a link or a simple comment no longer needs its page
-  turned into a picture. Saving takes the link or comment out of the file whole, with what it
-  holds (the link's address and the description a tagged file gives it, the comment's text),
-  and reads the saved file back to check it is gone and its values are not copied elsewhere.
-  The box's settings say what will go before you save. Form fields, comments with pop-up notes
+  turned into a picture. Saving takes the link or comment out of the file whole, with what only
+  it holds (the link's address and the description a tagged file gives it, the comment's text),
+  and reads the saved file back to check it is gone. The box's settings say what will go before
+  you save. Some things can stay in the file. A web address or action that the link shares
+  with a bookmark, the page's open or close action, another link, or the document's JavaScript
+  stays, because those still use it. A named destination stays in the document's list of names.
+  The check afterwards looks only for whole copies of what was removed (the same text or the
+  same stream) and skips what the file still holds elsewhere. Form fields, comments with pop-up notes
   or replies (most sticky notes and highlights made in Acrobat have one), attachments and other
   annotations under a box still need the page turned into a picture. A **Cover** box still only
   hides: links and fields under it keep working, and the warning now points to Redact area.

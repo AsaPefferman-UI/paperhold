@@ -15,9 +15,6 @@ export const BLOCKERS: Record<Blocker, string> = {
   unreadable: 'content Paperhold can’t read',
 };
 
-/** About one point on a letter page, as core pads a box before looking under it. */
-const PAD = 0.002;
-
 export interface Under {
   /** Runs removed with the box: under it, or sharing replacement text with one that is. */
   runs: TextRun[];
@@ -27,11 +24,13 @@ export interface Under {
 }
 
 export function underBox(box: PageBox, info: PageTextInfo): Under {
+  // Core pads a box by one point before looking under it; the page says what that is here.
+  const { x: px, y: py } = info.boxPad;
   const area = {
-    x: box.x - PAD,
-    y: box.y - PAD,
-    width: box.width + 2 * PAD,
-    height: box.height + 2 * PAD,
+    x: box.x - px,
+    y: box.y - py,
+    width: box.width + 2 * px,
+    height: box.height + 2 * py,
   };
   const blockers = new Set<Blocker>();
   if (info.refuse) blockers.add('unreadable');

@@ -12,6 +12,7 @@ import type { OpContext, OpOutput } from '../protocol.ts';
 import { fromUserSpace, visualPage } from '../stamp.ts';
 import { versionsDisagree } from '../content/versions.ts';
 import {
+  REDACT_PAD,
   type AnnotationKind,
   annotationContext,
   lockOf,
@@ -123,6 +124,11 @@ export interface PageTextInfo {
   sharedWith: number[];
   /** Fonts that lines on this page can be edited in (see `TextRun.inPlace`). */
   fonts: PageFont[];
+  /**
+   * How far core looks past a redaction box's edges (`REDACT_PAD`, one point), as fractions of
+   * the page's width and height, so the editor's forecast pads the same.
+   */
+  boxPad: { x: number; y: number };
 }
 
 export interface InspectTextResult {
@@ -225,6 +231,17 @@ function sharing(pages: PDFPage[]): number[][] {
   });
 }
 
+/** `REDACT_PAD` as fractions of the page shown; a letter page's when it has no usable size. */
+function boxPad(page: PDFPage): PageTextInfo['boxPad'] {
+  try {
+    const { width, height } = visualPage(page);
+    if (width > 0 && height > 0) return { x: REDACT_PAD / width, y: REDACT_PAD / height };
+  } catch {
+    // No usable media box: any edit of this page is refused as damaged anyway.
+  }
+  return { x: REDACT_PAD / 612, y: REDACT_PAD / 792 };
+}
+
 export async function inspectPage(
   page: PDFPage,
   index: number,
@@ -296,6 +313,7 @@ export async function inspectPage(
     annotations,
     sharedWith,
     fonts,
+    boxPad: boxPad(page),
     content: text.content,
   };
 }

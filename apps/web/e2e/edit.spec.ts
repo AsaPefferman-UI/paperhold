@@ -1984,3 +1984,115 @@ for (const [name, objs] of Object.entries(TWO_READINGS)) {
     expect(leaked, outcome).toBe(false);
   });
 }
+
+/** Adds an annotation dictionary to the page's /Annots and returns its reference. */
+async function addAnnot(doc: PDFDocument, page: import('pdf-lib').PDFPage, dict: object) {
+  const { PDFArray, PDFName } = await import('pdf-lib');
+  const ref = doc.context.register(
+    doc.context.obj({ Type: 'Annot', P: page.ref, ...dict } as never),
+  );
+  const list = page.node.lookupMaybe(PDFName.of('Annots'), PDFArray);
+  if (list) list.push(ref);
+  else page.node.set(PDFName.of('Annots'), doc.context.obj([ref]));
+  return ref;
+}
+const OVER_SECRET = [80, 695, 150, 710];
+
+const NEEDS_PICTURE: Record<
+  string,
+  (doc: PDFDocument, page: import('pdf-lib').PDFPage) => Promise<void>
+> = {
+  'a comment with a pop-up note': async (doc, page) => {
+    const { PDFString } = await import('pdf-lib');
+    const note = await addAnnot(doc, page, {
+      Subtype: 'Text',
+      Rect: OVER_SECRET,
+      Contents: PDFString.of('NOTESECRET'),
+    });
+    const popup = await addAnnot(doc, page, {
+      Subtype: 'Popup',
+      Rect: [300, 600, 500, 700],
+      Parent: note,
+    });
+    const { PDFDict, PDFName } = await import('pdf-lib');
+    doc.context.lookup(note, PDFDict).set(PDFName.of('Popup'), popup);
+  },
+  'a form field': async (doc, page) => {
+    const { PDFString, PDFName } = await import('pdf-lib');
+    const field = await addAnnot(doc, page, {
+      Subtype: 'Widget',
+      FT: 'Tx',
+      T: PDFString.of('name'),
+      V: PDFString.of('FIELDSECRET'),
+      Rect: OVER_SECRET,
+    });
+    doc.catalog.set(PDFName.of('AcroForm'), doc.context.obj({ Fields: [field] }));
+  },
+};
+
+for (const [name, add] of Object.entries(NEEDS_PICTURE)) {
+  test(`edit: a redaction box over ${name} needs the page turned into a picture`, async ({
+    page,
+  }) => {
+    const doc = await PDFDocument.load(await rawPdf([SECRET_LINE]));
+    await add(doc, doc.getPage(0));
+    await page.goto('/edit');
+    await page.getByLabel(PICK).setInputFiles({
+      name: 'a.pdf',
+      mimeType: 'application/pdf',
+      buffer: Buffer.from(await doc.save()),
+    });
+    await expect(page.getByRole('img', { name: 'Page 1 of 1' })).toBeVisible();
+    await drawRedaction(page, { x: 0.1, y: 0.085 }, { x: 0.32, y: 0.13 });
+    await expect(
+      page.getByText(/Under the box: .*a form field, a pop-up note or reply/),
+    ).toBeVisible({ timeout: 10_000 });
+    const save = page.getByRole('button', { name: 'Save edited PDF' });
+    await expect(save).toBeDisabled();
+    await page.getByRole('checkbox', { name: 'Turn page 1 into a picture when saving' }).check();
+    await expect(save).toBeEnabled();
+    await save.click();
+    await expect(page.getByText(DONE)).toBeVisible({ timeout: 30_000 });
+    const out = await download(page, /Download a-edited\.pdf/);
+    expect(await annotationsOf(out, 1)).toEqual([]);
+    expect((await pageText(out, 1)).trim()).toBe('');
+    const saved = await PDFDocument.load(out);
+    expect(saved.getForm().getFields()).toEqual([]);
+  });
+}
+
+test('edit: a redaction box takes a comment under it out of the file', async ({ page }) => {
+  const doc = await PDFDocument.load(await rawPdf([SECRET_LINE]));
+  const { PDFString } = await import('pdf-lib');
+  await addAnnot(doc, doc.getPage(0), {
+    Subtype: 'Text',
+    Rect: OVER_SECRET,
+    Contents: PDFString.of('COMMENTSECRET'),
+  });
+  await page.goto('/edit');
+  await page.getByLabel(PICK).setInputFiles({
+    name: 'c.pdf',
+    mimeType: 'application/pdf',
+    buffer: Buffer.from(await doc.save({ useObjectStreams: false })),
+  });
+  await expect(page.getByRole('img', { name: 'Page 1 of 1' })).toBeVisible();
+  await drawRedaction(page, { x: 0.1, y: 0.085 }, { x: 0.32, y: 0.13 });
+  await expect(page.getByText(/Also under the box: a comment\./)).toBeVisible({ timeout: 10_000 });
+  const save = page.getByRole('button', { name: 'Save edited PDF' });
+  await expect(save).toBeEnabled();
+  await save.click();
+  await expect(page.getByText(DONE)).toBeVisible({ timeout: 20_000 });
+  await expect(
+    page.getByText('Taken out of the file with the redaction boxes: a comment.', { exact: false }),
+  ).toBeVisible();
+  const out = await download(page, /Download c-edited\.pdf/);
+  expect(await annotationsOf(out, 1)).toEqual([]);
+  const text = await pageText(out, 1);
+  expect(text).not.toContain('SECRET');
+  expect(text).toContain('Keep this');
+  // Nothing of the comment is anywhere in the file, uncompressed or not.
+  const saved = await PDFDocument.load(out);
+  for (const [, obj] of saved.context.enumerateIndirectObjects()) {
+    expect(String(obj)).not.toContain('COMMENTSECRET');
+  }
+});

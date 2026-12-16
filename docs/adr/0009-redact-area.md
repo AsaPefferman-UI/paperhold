@@ -2,8 +2,8 @@
 
 - Status: accepted. Built on `feat/edit-redact`; the fourth independent review passed (see
   "Review gate"). Not certified redaction. Amended 2026-12-15 (amendment 1: annotations under a
-  box), which failed three independent reviews, was narrowed after the second, and awaits a
-  fourth
+  box), which failed four independent reviews, was narrowed after the second, and awaits a
+  fifth
 - Date: 2026-12-09
 
 ## Context
@@ -270,9 +270,13 @@ annotation its `kind` and whether it is `locked`, so the editor says before savi
 
 **Nothing else may keep it.** After it is taken off the page, every other reference to it is
 taken out of the file: an array drops the entry, a dictionary the key, and a structure tree
-object reference (`OBJR`) to it is dropped. A structure element that tagged it also loses the
-descriptions it gave it (`/Alt`, `/ActualText`, `/E`, `/T`), which for a link are often the
-address. The tree stays, without them. A destination or an action that names it (Hide,
+object reference (`OBJR`) to it is dropped. A structure element that tags it also loses its
+descriptions (`/Alt`, `/ActualText`, `/E`, `/T`), which for a link are often the address. The
+op finds these elements before it changes anything, by two routes: an `OBJR` naming the
+annotation in the element's `/K` (direct, or an indirect array), and the annotation's
+`/StructParent` key in the `/ParentTree`. Each such element loses all four keys, even if it also
+describes other content (malformed tagging can do that; an element given only by an ancestor or
+by `/P` is not reached). The tree stays, without them. A destination or an action that names it (Hide,
 Rendition) loses that name. The walk is bounded (5 million nodes, then `too_large`). The sweep
 before saving then drops the annotation and whatever only it reached.
 
@@ -318,6 +322,11 @@ above).
   an image, a font) are also in the page's `/Resources`, or another page's. That value is no
   longer under the box, but it is still in the file. The value check leaves such values out on
   purpose.
+- The same for a bookmark: an outline item whose `/A` is the link's own action dictionary keeps
+  it, with the address.
+- A link that goes to a named destination (`/Dest` as a name or string) loses the link, but the
+  name and its destination stay in the catalog's `/Names /Dests` tree (or `/Dests`), which other
+  links and bookmarks may use.
 - The same words in other annotations, other pages, bookmarks, attachments and metadata are not
   touched.
 
@@ -394,13 +403,25 @@ main:
 A page tree naming a page with a wrong generation was refused by the editor's page-number check.
 They are fixed apart from this amendment, in PR #61, which this one builds on.
 
-All three reviews' attacks are tests, in `packages/core/test/redact-annotations-review.test.ts`,
-`redact-annotations-review2.test.ts` and `redact-annotations-review3.test.ts`. That includes the
+**Fourth review (2026-12-15): failed.** One break: a structure element whose `/K` was an
+indirect array with a lower object number kept its `/Alt` and `/ActualText`. The op's single
+walk cut the `OBJR` out of the array before it reached the element, which then looked
+untagged, and the value check had never recorded those values. Now the tagging elements are
+found before anything changes. The reviewer also noted that a link tagged only through
+`/StructParent` and the `/ParentTree` kept its element's `/Alt`; that route is now cut too.
+Overclaims fixed: the changelog now names what can stay (a shared action, a named destination)
+and what the value check skips. The limits add bookmarks sharing the link's action and named
+destinations. The editor now pads a box by one point of the real page, as core does, instead
+of a fixed share of the page.
+
+All four reviews' attacks are tests, in `packages/core/test/redact-annotations-review.test.ts`,
+`redact-annotations-review2.test.ts`, `redact-annotations-review3.test.ts` and
+`redact-annotations-review4.test.ts`. That includes the
 ones that held, the documented shared-object limits and the value check's blind spots. Where the
 narrowing turned an expected removal into a refusal, the test says so. The amendment's own
 attacks and refusals are in `redact-annotations.test.ts`, including doctored files the value
 check must catch. The reference cases are in `redact-generations.test.ts`. The fuzzer redacts
-over random annotations of an annotated file (`auto: 'annots'`). A fourth review is required.
+over random annotations of an annotated file (`auto: 'annots'`). A fifth review is required.
 
 ## Alternatives rejected
 

@@ -3,9 +3,18 @@
 // refuses a stream unless the two start at the same byte.
 import { PDFContext, type PDFDict } from 'pdf-lib';
 import { describe, expect, it } from 'vitest';
-import { decodeChecked, decodeMismatch } from '../src/content/page.ts';
+import { deflateRawSync, deflateSync } from 'node:zlib';
+import {
+  FlateHeaderError,
+  decodeChecked,
+  decodeMismatch,
+  inflateCapped,
+} from '../src/content/page.ts';
 import { definitions, fontFileKind } from '../src/content/versions.ts';
 import { loadPdf } from '../src/pdf.ts';
+import { runOp } from '../src/dispatch.ts';
+import type { InspectTextResult } from '../src/ops/inspect-text.ts';
+import { noopCtx } from './helpers.ts';
 import { pdfLibStreamData, pdfjsHexString, pdfjsStreamData } from '../src/content/pdfjs-syntax.ts';
 
 const latin = (s: string) => Uint8Array.from(s, (c) => c.charCodeAt(0));
@@ -18,6 +27,7 @@ function file(
   after: string,
   data = 'BT /F1 24 Tf 72 700 Td (Hello) Tj ET',
   extra: [number, string][] = [],
+  dict = '',
 ): Uint8Array {
   const lead = /^( \r\n|\r\n|\r|\n)/.exec(after)?.[0] ?? '';
   const length = after.length - lead.length + data.length;
@@ -31,7 +41,7 @@ function file(
       '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>',
     ],
     [4, '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>'],
-    [5, `<< /Length ${length} >>\nstream${after}${data}\nendstream`],
+    [5, `<< ${dict}/Length ${length} >>\nstream${after}${data}\nendstream`],
     ...extra,
   ] as [number, string][]) {
     at[n] = out.length;
@@ -195,5 +205,49 @@ describe('decodeChecked', () => {
     expect(fontFileKind(ctx, ctx.stream(ttf) as never)).toBe('TrueType');
     const lzw = ctx.stream(ttf, { Filter: 'LZWDecode', DecodeParms: [{ EarlyChange: 0 }] });
     expect(fontFileKind(ctx, lzw as never)).toBe(null);
+  });
+});
+
+// Review 17 K: Flate data is read only as pdf.js's FlateStream reads it, never as raw deflate.
+describe('inflateCapped: only what pdf.js inflates', () => {
+  const text = latin('BT /F1 24 Tf 72 700 Td (Visible line) Tj ET');
+  it('refuses raw deflate and a bad FCHECK, method or FDICT', () => {
+    expect(() => inflateCapped(new Uint8Array(deflateRawSync(text)), 1e6)).toThrow(
+      FlateHeaderError,
+    );
+    const z = new Uint8Array(deflateSync(text));
+    const bad = (i: number, v: number) => {
+      const c = z.slice();
+      c[i] = v;
+      return c;
+    };
+    expect(() => inflateCapped(bad(1, z[1]! ^ 1), 1e6)).toThrow(FlateHeaderError); // FCHECK
+    expect(() => inflateCapped(bad(0, 0x79), 1e6)).toThrow(FlateHeaderError); // method 9
+    expect(() => inflateCapped(Uint8Array.of(0x78, 0xbb, 0, 0, 0, 0), 1e6)).toThrow(
+      FlateHeaderError,
+    ); // FDICT (0x78bb % 31 === 0)
+  });
+  it('reads a valid header with a missing or wrong checksum, as pdf.js does', () => {
+    const z = new Uint8Array(deflateSync(text));
+    expect(inflateCapped(z, 1e6)).toEqual(text);
+    expect(inflateCapped(z.subarray(0, z.length - 4), 1e6)).toEqual(text);
+    const wrong = z.slice();
+    wrong[wrong.length - 1]! ^= 0xff;
+    expect(inflateCapped(wrong, 1e6)).toEqual(text);
+  });
+  it('reads empty data as empty', () => {
+    expect(inflateCapped(new Uint8Array(0), 1e6)).toHaveLength(0);
+  });
+  it('a raw-deflate content stream is unreadable to core, as to pdf.js', async () => {
+    const z = String.fromCharCode(...deflateRawSync(text));
+    const bytes = file('\n', z, [], '/Filter /FlateDecode ');
+    const out = await runOp(
+      'inspectText',
+      { file: { name: 'in.pdf', bytes: bytes.slice().buffer } },
+      noopCtx,
+    );
+    const page = (out.data as InspectTextResult).pages[0]!;
+    expect(page.runs).toHaveLength(0);
+    expect(page.refuse).toBe('malformed');
   });
 });

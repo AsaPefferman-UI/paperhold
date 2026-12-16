@@ -523,6 +523,16 @@ The sixteenth review found two ways past those checks:
   may decode differently counts as unreadable: a glyph is refused, a font file counts as not
   embedded.
 
+The seventeenth review found core reading Flate data pdf.js doesn't: `inflateCapped` fell back
+to raw deflate when the zlib header was invalid, where pdf.js's FlateStream throws on a bad
+method, FCHECK or FDICT and reads the stream as empty. A page whose content held raw deflate
+was blank in the preview and editable text to core; any edit rewrote it as proper zlib, so the
+download showed what the preview never did. This was live in 1.6.0. `inflateCapped` now
+inflates only what FlateStream accepts (a valid header; a missing or wrong checksum is still
+read, as pdf.js never reads it), so such a page is unreadable and nothing on it can be removed,
+and a cross-reference stream without a valid header makes the table unreadable (refused;
+pdf.js would rebuild its table instead).
+
 **The cost is plain: picturing is refused on many ordinary files.** In the reviewer's sweep of
 106 real files, 18 are refused: Chromium and Google Docs 7, TeX 4, Paperhold's merged outputs
 6, Word 2016 1, Microsoft Print to PDF 1. These producers share one font descriptor across

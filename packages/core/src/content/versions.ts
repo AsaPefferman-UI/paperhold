@@ -739,7 +739,7 @@ export function streamProblem(
   if (length) return length;
   const n = (ctx.lookup(raw) as PDFNumber).asNumber();
   if (!pdfjsEndstreamAt(bytes, start + n)) return '`endstream` does not follow its /Length';
-  if (holder || obj.dict.get(PDFName.of('Type')) === PDFName.of('ObjStm')) {
+  if (holder || obj.dict.lookup(PDFName.of('Type')) === PDFName.of('ObjStm')) {
     const why = decodeMismatch(ctx, obj.dict);
     if (why) return why;
   }

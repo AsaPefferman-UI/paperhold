@@ -87,12 +87,20 @@ function collect(chunks: Uint8Array[], total: number): Uint8Array {
 const zlibHeader = (d: Uint8Array) =>
   d.length >= 2 && (d[0]! & 0x0f) === 8 && ((d[0]! << 8) | d[1]!) % 31 === 0 && !(d[1]! & 0x20);
 
+/** Flate data pdf.js's FlateStream refuses: a bad method, FCHECK or FDICT. */
+export class FlateHeaderError extends Error {}
+
 /**
- * Inflate zlib (or raw deflate) data, refusing output beyond `cap`. Data with a zlib header
- * whose checksum is missing or wrong is read as pdf.js reads it: the deflate data after the
- * header, to its final block (FlateStream never reads the checksum).
+ * Inflate zlib data as pdf.js's FlateStream reads it, refusing output beyond `cap`. Data
+ * without a header FlateStream accepts throws `FlateHeaderError`: pdf.js reads nothing there
+ * (makeFilter catches the error and returns an empty stream), so it is never read as raw
+ * deflate (review 17 K). Data with a valid header whose checksum is missing or wrong is read
+ * as pdf.js reads it: the deflate data after the header, to its final block (FlateStream
+ * never reads the checksum). Empty data is empty, as pdf.js reads a /Length 0 stream.
  */
 export function inflateCapped(data: Uint8Array, cap: number): Uint8Array {
+  if (data.length === 0) return data;
+  if (!zlibHeader(data)) throw new FlateHeaderError('no zlib header pdf.js accepts');
   const run = (raw: boolean, input = data) => {
     const chunks: Uint8Array[] = [];
     let total = 0;
@@ -109,7 +117,7 @@ export function inflateCapped(data: Uint8Array, cap: number): Uint8Array {
     return run(false);
   } catch (err) {
     if (err instanceof CapError) throw err;
-    return zlibHeader(data) ? run(true, data.subarray(2)) : run(true);
+    return run(true, data.subarray(2));
   }
 }
 

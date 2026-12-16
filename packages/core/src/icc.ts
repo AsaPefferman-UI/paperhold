@@ -1,7 +1,7 @@
 // Embedded ICC colour profiles: find them in JPEG, PNG and HEIF/AVIF files, and attach them to
 // the PDF image so viewers colour-manage it. Without this, a Display P3 photo (every recent
 // iPhone) is read as sRGB and its saturated colours come out dull.
-import { unzlibSync } from 'fflate';
+import { Unzlib } from 'fflate';
 import { PDFName, PDFRawStream, type PDFDocument, type PDFImage, type PDFRef } from 'pdf-lib';
 import type { ImageFormat } from './images.ts';
 
@@ -28,6 +28,10 @@ export function parseIccProfile(b: Uint8Array): IccProfile | undefined {
   const size = v.getUint32(0);
   if (size < 132 || size > b.length || size > MAX_ICC_BYTES) return undefined;
   if (ascii(b, 36, 4) !== 'acsp') return undefined;
+  // Only the device classes and ICC versions (2 to 4) a PDF /ICCBased colour space allows:
+  // device-link, abstract, named-colour and v5 (iccMAX) profiles are not valid there.
+  if (!['scnr', 'mntr', 'prtr', 'spac'].includes(ascii(b, 12, 4))) return undefined;
+  if (b[8]! < 2 || b[8]! > 4) return undefined;
   const space = ascii(b, 16, 4);
   const components = space === 'RGB ' ? 3 : space === 'GRAY' ? 1 : undefined;
   if (!components || !['XYZ ', 'Lab '].includes(ascii(b, 20, 4))) return undefined;
@@ -117,16 +121,36 @@ function pngProfile(b: Uint8Array): Uint8Array | undefined {
       const nul = data.indexOf(0);
       // Profile name (1-79 bytes), NUL, compression method 0 (zlib), compressed profile.
       if (nul < 1 || nul > 79 || data[nul + 1] !== 0) return undefined;
-      try {
-        const out = unzlibSync(data.subarray(nul + 2), { out: new Uint8Array(MAX_ICC_BYTES + 1) });
-        return out.length > MAX_ICC_BYTES ? undefined : out;
-      } catch {
-        return undefined;
-      }
+      return inflateCapped(data.subarray(nul + 2), MAX_ICC_BYTES);
     }
     o += 12 + len;
   }
   return undefined;
+}
+
+/**
+ * Inflate zlib data, giving up as soon as the output passes `cap`. Input is fed in small pieces
+ * so a "zip bomb" costs at most a few MB of work: fflate's one-shot inflate keeps decoding past
+ * a full output buffer (it truncates, but only after inflating everything).
+ */
+function inflateCapped(data: Uint8Array, cap: number): Uint8Array | undefined {
+  if (data.length > cap) return undefined; // a profile never compresses to more than itself
+  const parts: Uint8Array[] = [];
+  let total = 0;
+  let ended = false;
+  const z = new Unzlib((chunk, final) => {
+    total += chunk.length;
+    if (total <= cap) parts.push(chunk.slice());
+    if (final) ended = true;
+  });
+  try {
+    for (let o = 0; o < data.length && total <= cap; o += 4096) {
+      z.push(data.subarray(o, o + 4096), o + 4096 >= data.length);
+    }
+  } catch {
+    return undefined;
+  }
+  return ended && total <= cap ? concat(parts) : undefined;
 }
 
 interface Box {

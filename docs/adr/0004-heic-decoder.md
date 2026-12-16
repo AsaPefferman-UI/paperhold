@@ -39,8 +39,9 @@ Display P3 ICC profile (`colr` box, type `prof`). Read as sRGB, those pixels loo
 
 - Chosen over converting P3 to sRGB in the worker: no gamut clipping, no per-pixel work, and
   the same code fixes JPEG and PNG, which reach the PDF without passing through a canvas.
-- Profiles are only attached when valid (header, `acsp`, tag table in bounds, at most 1 MiB), RGB
-  or grey, and matching the image's components. Matrix profiles with sRGB primaries are
+- Profiles are only attached when valid (header, `acsp`, tag table in bounds, at most 1 MiB, a
+  PNG `iCCP` inflated in pieces that stop at that cap), of a class and version PDF allows
+  (input, display, output or colour space; ICC v2 to v4), RGB or grey, and matching the image's components. Matrix profiles with sRGB primaries are
   skipped, so sRGB and profile-less images are unchanged.
 - The parser is ours, not libheif's `heif_image_handle_get_raw_color_profile`, which libheif-js
   exposes only as a raw export on a private handle. Ours runs in core and is unit-tested

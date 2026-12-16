@@ -259,6 +259,12 @@ describe('ICC profiles', () => {
     expect(bad(0, u32(P3_PROFILE.length + 1))).toBeUndefined();
     expect(bad(132 + 4, u32(P3_PROFILE.length))).toBeUndefined();
     expect(bad(16, [...enc('CMYK')])).toBeUndefined();
+    // Classes and versions PDF does not allow: device link, abstract, named colour, v1, v5.
+    for (const cls of ['link', 'abst', 'nmcl']) expect(bad(12, [...enc(cls)])).toBeUndefined();
+    expect(bad(8, [1])).toBeUndefined();
+    expect(bad(8, [5])).toBeUndefined();
+    for (const cls of ['scnr', 'prtr', 'spac']) expect(bad(12, [...enc(cls)])?.components).toBe(3);
+    expect(bad(8, [2])?.components).toBe(3);
   });
 
   it('finds the profile in JPEG (one or several APP2 chunks), PNG and HEIF', async () => {
@@ -298,6 +304,16 @@ describe('ICC profiles', () => {
     const corrupt = png.slice();
     corrupt.fill(0xff, 8 + 25 + 8 + 6, 8 + 25 + 8 + 30);
     expect(embeddedIccProfile(corrupt, 'png')).toBeUndefined();
+    // A zlib bomb in iCCP: 64 MB of zeros (about 64 KB compressed) is refused at the 1 MiB cap,
+    // and quickly, because inflating stops there.
+    const bomb = cat(
+      png.subarray(0, 8 + 25),
+      pngChunk('iCCP', cat(enc('x'), [0, 0], zlibSync(new Uint8Array(64 << 20)))),
+      png.subarray(8 + 25),
+    );
+    const start = performance.now();
+    expect(embeddedIccProfile(bomb, 'png')).toBeUndefined();
+    expect(performance.now() - start).toBeLessThan(500);
     expect(embeddedIccProfile(withJpegProfile(jpeg, P3_PROFILE), 'webp')).toBeUndefined();
   });
 });

@@ -1,9 +1,8 @@
 # 0009: Redact an area (text-only removal, or the page as a picture)
 
-- Status: accepted. Built on `feat/edit-redact`; the fourth independent review passed (see
-  "Review gate"). Not certified redaction. Amended 2026-12-15 (amendment 1: annotations under a
-  box), which failed four independent reviews, was narrowed after the second, and awaits a
-  fifth
+- Status: accepted. Shipped in Paperhold 1.6.0; the reader-agreement checks and amendment 1
+  (annotations under a box) shipped in 1.6.1, each after a blocker-free independent review (see
+  "Review gate" and the review sections below). Not certified redaction.
 - Date: 2026-12-09
 
 ## Context

@@ -78,9 +78,9 @@ run in CI.
   links, so they are not redaction.
 - Edit PDF (release 2): removes or replaces text already on a page, verified twice (core and
   pdf.js) before download. Coverage measured on Chromium, Word (Acrobat), Microsoft Print to
-  PDF, pdfTeX (arXiv), Adobe Designer (IRS forms) and pdf-lib files: 96–100% of characters per
-  file. LibreOffice, XeTeX/LuaTeX, design tools and OCR output are not yet measured (ADR 0008,
-  "Coverage gate: partial").
+  PDF, pdfTeX (arXiv), Adobe Designer (IRS forms), pdf-lib, LibreOffice, XeLaTeX, LuaLaTeX,
+  InDesign, Illustrator, Antenna House and Paperhold's own OCR output: 96–100% of characters per
+  file (ADR 0008, "Coverage gate").
 - Edit PDF (release 3, 1.4): items are placed where you click or drag, text is typed on the
   page, and a Result view shows the page as it will be saved. Not done yet: a bottom sheet for
   settings on phones and pinch to zoom.

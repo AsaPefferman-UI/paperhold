@@ -48,10 +48,12 @@ All jobs pass on `main`: typecheck, lint, unit tests, coverage, short fuzz pass,
 `pnpm audit`, licence allowlist; self-host Docker image build and Trivy scan (0 HIGH/CRITICAL);
 CodeQL. The first runs needed fixes, recorded in the CHANGELOG: a reviewed gitleaks false
 positive, nginx mainline plus `apk upgrade` for Trivy, a crash-only retry in the Lighthouse
-script, and the Firefox quarantine below.
+script, and a Firefox axe quarantine (lifted since, see Known gaps).
 
-Not runnable on the original dev machine (Windows): Firefox (`spawn UNKNOWN`) and Docker. Both
-run in CI.
+Not runnable on the original dev machine (Windows): Docker (runs in CI). Firefox's `spawn UNKNOWN`
+there comes from the Claude desktop app, which virtualizes `%LOCALAPPDATA%`: Windows cannot resolve
+Firefox's side-by-side `mozglue` assembly through it (Application event log, source SideBySide). A copy
+of the browsers outside AppData works: set `PLAYWRIGHT_BROWSERS_PATH` to it.
 
 ## Known gaps
 
@@ -60,12 +62,16 @@ run in CI.
   reports were not written (permission refusal in the sub-agent); the structured records are in
   `~/security-audit-skill/pdf-tools/run-1/`.
 - HEIC (HEVC) has no automated test with a real photo (no licence-clean sample).
-- Firefox on CI (first GitHub runs, Nov 2026): Firefox's page process crashes inside the axe scan
-  on random pages, a different set each run, empty pages included. All axe scans are quarantined
-  in Firefox and still run in Chromium and WebKit; every functional test runs in Firefox. Cause
-  not identified; next step is a minimal repro (axe on a static page in Playwright Firefox on
-  ubuntu-latest) to report upstream. The offline test is also skipped in Firefox because
-  Playwright's offline emulation fails navigations before the service worker answers.
+- Firefox axe workaround (Dec 2026): Firefox before 163 crashes the page process when an ARIA
+  element reflection property (`ariaLabelledByElements` and six others) is read on one element from
+  two JS worlds ([Mozilla bug 2090055](https://bugzilla.mozilla.org/show_bug.cgi?id=2090055)).
+  Playwright's `getByRole` reads it from its isolated world, then axe-core reads it from the page.
+  This was the "random" Firefox axe crash that quarantined those scans from Nov 2026. It happened on
+  Windows too. `apps/web/e2e/axe.ts` makes the page's getters return null just before a Firefox scan,
+  so axe reads the `aria-*` attributes instead. The verdicts are the same because the app never uses
+  element reflection. Remove the workaround once Playwright ships Firefox 163 or later (1.65 ships
+  159). The offline test is still skipped in Firefox because Playwright's offline emulation fails
+  navigations before the service worker answers.
 - OCR and watermark/page numbers/forms: Latin-script text only. Pages that already contain text
   are OCR'd again.
 - Performance targets in SPEC §7 (50 MB scan compress < 20 s, 3 s/page OCR on real scans) are

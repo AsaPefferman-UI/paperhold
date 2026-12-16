@@ -86,6 +86,20 @@ describe('the proof passes ordinary removals', () => {
     expect(r.why).toBe(null);
   });
 
+  it('removing a title under a diagonal watermark (review 10: a Paperhold-watermarked file)', async () => {
+    // The watermark's box crosses the title's, and its middle is inside it: it is not a piece of
+    // the title (another direction and baseline), so it must not count as what is left of it.
+    const title = 'BT /F1 48 Tf 54 389 Td (Drills and Exercises) Tj ET';
+    const mark = 'BT /F1 64 Tf 0.7071 0.7071 -0.7071 0.7071 140 235 Tm (CONFIDENTIAL) Tj ET';
+    const bytes = await pdf([`${title}\n${mark}\n${KEEP}`]);
+    const pages = await inspect(bytes);
+    const run = pages[0]!.runs.find((r) => r.size === 48)!;
+    const r = await proven(bytes, (p) => [
+      { kind: 'removeText', page: 0, hash: p[0]!.hash, runs: [run.id] },
+    ]);
+    expect(r.why).toBe(null);
+  });
+
   it('removing every run of a page, and a whole line', async () => {
     const bytes = await pdf([`${SECRET}\n${KEEP}`]);
     const r = await proven(bytes, (p) => [

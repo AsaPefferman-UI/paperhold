@@ -396,19 +396,26 @@ generation 0), and `/First` plus the first offset below 0.
 
 Fixed: the first gate (`orderProblem`) refuses the shapes that make a per-document cache in
 pdf.js 6.5 depend on page order, and the proof reads every page's operator list, edited pages
-included, in order 1 to N in both documents (`inOrder`), so the caches build as in a viewer
-opened at page 1, and compares flags and readings in that order. The caches, from pdf.js 6.5's
-worker:
+included, in order 1 to N in both documents (`inOrder`), so the transparency flags are
+computed as in a viewer opened at page 1, and compares flags and readings in that order. Only
+the flag is ordered: fonts, colour spaces and images of up to 8 pages load at once, so for the
+other caches the proof's order is a race; those are covered by the gate alone (review 10). A
+viewer opened at another page is covered by the gate, not the proof. The caches, from pdf.js
+6.5's worker (review 10 completed the list):
 
 | Cache (per document) | Order-dependent when | Covered by |
 | --- | --- | --- |
 | `nonBlendModesSet` (`hasBlendModes`) | an object is walked in two roles: an ExtGState (only its /BM read) and a resources dictionary (its /ExtGState and /XObject read) | `orderProblem` refuses an object that is both; the proof's in-order flags |
 | Content stream /Resources (`#getMergedResources`) | always: pdf.js merges them into the page's, core and pdf-lib ignore them, core's rewrite drops them | `orderProblem` refuses any page content stream with /Resources (none in the corpus) |
-| `fontAliases` on a /FontDescriptor, keyed by `preEvaluateFont`'s hash (leaves out /BaseFont and /Subtype) | two different fonts share a descriptor, a FirstChar-LastChar and an /Encoding name or reference, so their hashes can match and the first loaded is drawn for both | `orderProblem` refuses them; fonts whose range or encoding differ hash differently and are allowed |
+| `fontAliases` on a /FontDescriptor, keyed by `preEvaluateFont`'s hash (leaves out /BaseFont and /Subtype) | two different fonts share a descriptor, a FirstChar-LastChar and an /Encoding name or reference, so their hashes can match and the first loaded is drawn for both | `orderProblem` refuses them however they are reached (a /Font map, an ExtGState's `/Font [ref size]`, a Type 0 whose /DescendantFonts is an array or not; review 10); fonts whose range or encoding differ hash differently and pass (pdfLaTeX and Chromium write them) |
+| `systemFontCache`, keyed by the normalized name (subset prefix stripped) | two different non-embedded fonts of one name: the first's `Font` appends its generic fallback (serif, sans-serif, monospace, from the descriptor's Serif and FixedPitch flags) to the cached CSS | `orderProblem` refuses two such fonts whose class differs (review 10); fonts of one class get the same CSS whatever the order |
 | `fontCache` by reference | not order-dependent: one object, one font | — |
-| Type 3 glyphs without /Resources (`loadType3Data` uses the loading page's) | a glyph names a resource (`Do`, `gs`, `Tf`, `cs`, `sh`, `BDC`...) | `orderProblem` refuses it |
-| `globalColorSpaceCache` by reference | a colour space object resolves a name from the resources of the page that parsed it first (`/Indexed /CS0`) | `orderProblem` refuses a colour space object, or an image's, that names a non-device space |
-| `globalImageCache` by reference | an image's colour space depends on resources (as above); otherwise an image decodes the same anywhere | as above |
+| Type 3 glyphs without /Resources (`loadType3Data` uses the loading page's) | a glyph names a resource | `orderProblem` refuses it, reading the glyph with the content tokenizer: an operand of `Do`, `gs`, `Tf`, `sh`, `scn`/`SCN`, `BDC`/`DP`, a non-device space for `cs`/`CS` or an inline image's /CS (review 10: device colours, inline image keys, names in strings and comments pass) |
+| `globalColorSpaceCache` by reference, nested spaces included (`#subParse`: an Indexed or Pattern base, a Separation or DeviceN alternate, an ICC /Alternate) | a reference anywhere inside a colour space leads to a name the page's resources resolve (`/A [/Indexed 30 0 R …]` with object 30 `/CSX`, review 10) | `orderProblem` walks every colour space (resource maps, images' /ColorSpace, shadings' /ColorSpace, groups' /CS) and refuses one whose reference leads to a non-device name |
+| `globalImageCache` by reference, and its `#decodeFailedSet` | an image's colour space depends on resources; otherwise an image decodes (or fails to) the same on any page | `orderProblem` refuses an image whose own /ColorSpace is a named (non-device) space |
+| Per-page image caches (`LocalImageCache`, `_regionalImageCache` on each page's evaluator), inline images | not document-wide | — |
+| `pageKidsCountCache`, `pageIndexCache` (page tree walks) | a tree that lists a node twice or miscounts | `pageTreeProblem` refuses such trees; `checkPages` compares pdf.js's page list |
+| `standardFontDataCache`, `builtInCMapCache`, by name | not order-dependent: the app's own font and CMap files | — |
 
 Cost of reading every page in order (`perf:edit`, 2 runs of 3, proof / save): Chromium is
 unchanged (500 pages 1.4–1.5 / 3.0 s, 1,000 pages 2.7 / 5.4 s, 200 MB 2.0–2.1 / 5.0–5.1 s,
@@ -417,6 +424,22 @@ waits for the page before it to get its flag from the worker: 500 pages 8.2 s / 
 (was 5.7–5.9 / 9.6–10.1 s), 1,000 pages 16.0 s / 23.1–23.9 s (was 10.5–11.0 / 18.2–18.7 s);
 the 200 MB file is unchanged (30.6–31.3 / 34.3–35.0 s). Only asking for the operator list is
 ordered; the lists, text and digests still load 8 pages at a time.
+
+The tenth review swept 105 real files (LibreOffice, the TeX engines, Chromium, Word, Google
+Docs, Illustrator, FOP, Ghostscript and Paperhold's own outputs): `orderProblem` refused none.
+It found four shapes it missed, each through the picture way on page 2 and a viewer that shows
+page 1 after it: fonts aliased through an ExtGState's `/Font` or a Type 0 whose
+/DescendantFonts is not an array (B1); a colour space nested in a direct array whose reference
+leads to `/CSX` (B2); two non-embedded `/Foo` fonts, one serif (B3, `systemFontCache`); and a
+content stream with /Resources that the walk met first as a form. Fixed in `orderProblem`: fonts
+are gathered from every dictionary the walk reaches, colour spaces are walked at any depth, the
+system-font rule is added, and each page's /Contents is checked directly. The reviewer proposed
+refusing any two fonts sharing a descriptor; the sweep found pdfLaTeX and Chromium files that do
+so with different character ranges (never aliased), so the key keeps the range and encoding.
+Also: the proof refused a removal under Paperhold's diagonal watermark ("text … changed where a
+run was removed"). The watermark's box crossed the removed title's and its middle lay inside
+it, so it was taken as what was left of the title. A piece of a split item must now keep its
+matrix and baseline.
 
 ## Amendment 1 (2026-12-15): annotations under a box
 

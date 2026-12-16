@@ -27,6 +27,7 @@ import {
   decodePDFRawStream,
 } from 'pdf-lib';
 import { decodeMismatch, inflateCapped } from './page.ts';
+import { Tokenizer, type Token } from './tokenizer.ts';
 import {
   pdfjsEndstreamAt,
   pdfjsHeader,
@@ -750,32 +751,113 @@ const DEVICE_SPACES = new Set([
   'Pattern',
 ]);
 
+/** Font subtypes pdf.js loads as fonts of their own (a CID font only through a Type 0). */
+const FONT_SUBTYPES = new Set(['Type0', 'Type1', 'MMType1', 'TrueType', 'Type3', 'OpenType']);
+
+/**
+ * Whether a Type 3 glyph procedure names a resource: the operand of `Do`, `gs`, `Tf`, `sh`,
+ * a pattern for `scn`/`SCN`, a non-device colour space for `cs`/`CS` or an inline image's
+ * /CS, or a /Properties name for `BDC`/`DP`. Read with the content tokenizer, so names in
+ * strings, comments and inline image data don't count. Unreadable data counts as a use.
+ */
+function glyphUsesResources(data: Uint8Array): boolean {
+  const tok = new Tokenizer(data);
+  const operands: Token[] = [];
+  const name = (t: Token | undefined) => (t?.type === 'name' ? t.value : undefined);
+  try {
+    for (let t = tok.next(), steps = 0; t; t = tok.next()) {
+      if (++steps > 1_000_000) return true;
+      if (t.type === 'junk') return true;
+      if (t.type === 'inlineImage') {
+        if (!t.certain) return true;
+        // The image dictionary: BI <key value>* ID. Only a named colour space uses resources.
+        const head = new Tokenizer(data.subarray(t.start + 2, t.end));
+        let key: string | undefined;
+        for (let u = head.next(); u && !(u.type === 'op' && u.value === 'ID'); u = head.next()) {
+          if (key === undefined) {
+            key = name(u) ?? '';
+            continue;
+          }
+          if (key === 'CS' || key === 'ColorSpace') {
+            if (u.type === 'arrayStart') return true;
+            if (u.type === 'name' && !DEVICE_SPACES.has(u.value)) return true;
+          }
+          key = undefined;
+        }
+        continue;
+      }
+      if (t.type !== 'op') {
+        operands.push(t);
+        continue;
+      }
+      const last = operands[operands.length - 1];
+      switch (t.value) {
+        case 'Do':
+        case 'gs':
+        case 'sh':
+          if (name(last) !== undefined) return true;
+          break;
+        case 'Tf':
+          if (name(operands[operands.length - 2]) !== undefined) return true;
+          break;
+        case 'scn':
+        case 'SCN':
+          if (name(last) !== undefined) return true;
+          break;
+        case 'cs':
+        case 'CS': {
+          const n = name(last);
+          if (n !== undefined && !DEVICE_SPACES.has(n)) return true;
+          break;
+        }
+        case 'BDC':
+        case 'DP':
+          if (name(last) !== undefined) return true;
+          break;
+      }
+      operands.length = 0;
+    }
+  } catch {
+    return true;
+  }
+  return false;
+}
+
 /**
  * Why pdf.js could draw a page differently depending on which pages it drew first, or null.
- * pdf.js 6.5 keeps caches for the whole document, keyed by object, whose result depends on
- * the context an object was first met in (review 9). A viewer draws pages in any order, and
- * an edit changes what page 1 reaches, so these shapes are refused rather than modelled:
+ * pdf.js 6.5 keeps caches for the whole document whose result depends on the context an
+ * object or name was first met in (reviews 9 and 10). A viewer draws pages in any order, and
+ * an edit changes what the other pages reach, so these shapes are refused rather than
+ * modelled (ADR 0009 lists every cache and what covers it):
  *
  * - `hasBlendModes`'s `nonBlendModesSet`: every object a page's check walks without finding a
  *   blend mode is cached as "none", whatever role it played. An object met both as an
- *   ExtGState and as a resources dictionary (page, form or content stream) is refused: as an
- *   ExtGState only its own /BM is read, as resources its /ExtGState and /XObject entries.
- * - a content stream with its own /Resources: pdf.js merges them into the page's
- *   (`#getMergedResources`); core and pdf-lib ignore them, and core's rewrite drops them.
+ *   ExtGState and as a resources dictionary (page, form or content stream) is refused.
+ * - a page content stream with its own /Resources: pdf.js merges them into the page's
+ *   (`#getMergedResources`); core and pdf-lib ignore them, and core's rewrite drops them. Each
+ *   page's /Contents is checked directly, however else the stream is reached.
  * - font aliasing (`descriptor.fontAliases`): fonts sharing a /FontDescriptor and
- *   `preEvaluateFont`'s hash (which leaves out /BaseFont and /Subtype) are drawn with whichever
- *   was loaded first. Two different font dictionaries sharing a descriptor are refused.
+ *   `preEvaluateFont`'s hash may be drawn with whichever was loaded first. Two different font
+ *   dictionaries sharing a descriptor, a FirstChar-LastChar and an /Encoding name or reference
+ *   are refused, however they are reached (a /Font map, an ExtGState's /Font, a Type 0's
+ *   descendant, written as an array or not).
+ * - `systemFontCache`, keyed by the font's name: the first non-embedded font of a name gives
+ *   the cached CSS its generic fallback (serif, sans-serif, monospace). Two different
+ *   non-embedded fonts with one name and different serif or fixed-pitch flags are refused.
  * - a Type 3 font without /Resources is drawn with the resources of the page that loaded it
  *   first (`loadType3Data`); refused when a glyph names a resource.
- * - colour spaces cached by object (`globalColorSpaceCache`) and images decoded once for the
- *   document (`globalImageCache`): a colour space object, or an image's colour space, that
- *   names a colour space from the page's resources is refused.
+ * - `globalColorSpaceCache`: every colour space parsed through a reference is cached by it,
+ *   nested ones included (`#subParse`: an Indexed or Pattern base, a Separation or DeviceN
+ *   alternate, an ICC /Alternate). Any reference inside a colour space (resources, an image's,
+ *   a shading's, a group's /CS) that leads to a non-device name is refused, as is an image's
+ *   own named colour space (images are decoded once for the document, `globalImageCache`).
  */
 export function orderProblem(ctx: PDFContext, root: PDFRef): string | null {
   const asGState = new Set<string>();
   const asResources = new Set<string>();
-  const fontsByDescriptor = new Map<string, Set<string>>();
-  const fonts = new Set<PDFObject>();
+  /** Font dictionaries (as text) by descriptor, and by system-font name with their class. */
+  const byDescriptor = new Map<string, Set<string>>();
+  const bySystemName = new Map<string, Map<string, string>>();
   const seen = new Set<PDFObject>();
   const key = (r: PDFRef) => `${r.objectNumber} ${r.generationNumber}`;
   const look = (o: PDFObject | undefined) => (o instanceof PDFRef ? ctx.lookup(o) : o);
@@ -787,131 +869,185 @@ export function orderProblem(ctx: PDFContext, root: PDFRef): string | null {
     const v = look(o);
     return v instanceof PDFName ? v.decodeText() : undefined;
   };
-  /** Whether a colour space pdf.js parses needs the page's resources to resolve a name. */
-  const needsResources = (cs: PDFObject | undefined, depth = 0): boolean => {
-    if (depth > 16) return true;
-    const v = look(cs);
-    if (v instanceof PDFName) return !DEVICE_SPACES.has(v.decodeText());
-    if (v instanceof PDFArray && v.size() > 0) {
-      const family = nameOf(v.get(0));
-      const base =
+  /**
+   * Why a colour space value would be cached with a meaning from one page's resources, or
+   * null. `cached`: the value was reached through a reference (or is an image's), so a name
+   * in it is resolved once for the document.
+   */
+  const colourSpaceProblem = (
+    cs: PDFObject | undefined,
+    cached: boolean,
+    depth = 0,
+  ): string | null => {
+    if (depth > 32) return 'a colour space is nested too deeply';
+    if (cs instanceof PDFRef) {
+      const v = ctx.lookup(cs);
+      return v === undefined ? null : colourSpaceProblem(v, true, depth + 1);
+    }
+    if (cs instanceof PDFName) {
+      return cached && !DEVICE_SPACES.has(cs.decodeText())
+        ? `a colour space cached by object names /${cs.decodeText()} from the page's resources`
+        : null;
+    }
+    if (cs instanceof PDFArray && cs.size() > 0) {
+      const family = nameOf(cs.get(0));
+      const parts =
         family === 'Indexed' || family === 'I' || family === 'Pattern'
-          ? v.get(1)
+          ? [cs.get(1)]
           : family === 'Separation' || family === 'DeviceN'
-            ? v.get(2)
+            ? [cs.get(2)]
             : family === 'ICCBased'
-              ? dictOf(v.get(1))?.get(PDFName.of('Alternate'))
-              : undefined;
-      return base !== undefined && needsResources(base, depth + 1);
+              ? [dictOf(cs.get(1))?.get(PDFName.of('Alternate'))]
+              : [];
+      // The family itself may be a reference (to a name): cached too.
+      if (cs.get(0) instanceof PDFRef) parts.push(cs.get(0));
+      for (const p of parts) {
+        const why = colourSpaceProblem(p, cached, depth + 1);
+        if (why) return why;
+      }
     }
-    return false;
+    return null;
   };
-  /** The names of resources a Type 3 glyph's operators use (Do, gs, Tf, cs, sh, BDC...). */
-  const usesResources = (proc: PDFObject | undefined): boolean => {
-    const v = look(proc);
-    if (!(v instanceof PDFRawStream)) return true;
-    let data: Uint8Array;
-    try {
-      data = decodePDFRawStream(v).decode();
-    } catch {
-      return true;
+  const fontRole = (dict: PDFDict, subtype: string): string | null => {
+    let font: PDFDict | undefined = dict;
+    if (subtype === 'Type0') {
+      // pdf.js reads /DescendantFonts as an array's first entry, or the font itself.
+      const d = look(dict.get(PDFName.of('DescendantFonts')));
+      font = d instanceof PDFArray ? dictOf(d.size() > 0 ? d.get(0) : undefined) : dictOf(d);
     }
-    const text = latin1(data, 0, data.length);
-    return /(^|[\s/\]>)])(Do|gs|Tf|cs|CS|scn|SCN|sh|BDC|DP)(?=$|[\s/[<(%])/.test(text);
+    if (!font) return null;
+    const text = dict.toString();
+    const descriptorRaw = font.get(PDFName.of('FontDescriptor'));
+    const descriptor = dictOf(descriptorRaw);
+    if (descriptorRaw instanceof PDFRef) {
+      // pdf.js's alias key is the descriptor plus `preEvaluateFont`'s hash. Fonts whose
+      // FirstChar-LastChar (as pdf.js defaults them) or /Encoding name or reference differ hash
+      // differently and are never aliased (pdfLaTeX and Chromium share descriptors that way,
+      // review 10's sweep); the rest might be.
+      const int = (o: PDFObject | undefined, fallback: number) => {
+        const v = look(o);
+        return v instanceof PDFNumber && Number.isInteger(v.asNumber()) ? v.asNumber() : fallback;
+      };
+      const composite = subtype === 'Type0';
+      const first = int(font.get(PDFName.of('FirstChar')), 0);
+      const last = int(font.get(PDFName.of('LastChar')), composite ? 0xffff : 0xff);
+      const encoding = dict.get(PDFName.of('Encoding'));
+      const spelled =
+        encoding === undefined
+          ? 'none'
+          : encoding instanceof PDFName || encoding instanceof PDFRef
+            ? encoding.toString()
+            : 'other';
+      const alias = `${key(descriptorRaw)} ${first}-${last} ${spelled} ${composite}`;
+      const group = byDescriptor.get(alias) ?? new Set<string>();
+      group.add(text);
+      byDescriptor.set(alias, group);
+      if (group.size > 1) return `two different fonts share font descriptor ${key(descriptorRaw)}`;
+    }
+    if (subtype === 'Type3') {
+      if (!dictOf(dict.get(PDFName.of('Resources')))) {
+        const procs = dictOf(dict.get(PDFName.of('CharProcs')));
+        for (const [, proc] of procs?.entries() ?? []) {
+          const p = look(proc);
+          let data: Uint8Array | null = null;
+          if (p instanceof PDFRawStream) {
+            try {
+              data = decodePDFRawStream(p).decode();
+            } catch {
+              data = null;
+            }
+          }
+          if (!data || glyphUsesResources(data)) {
+            return 'a Type 3 font without /Resources names a resource in a glyph';
+          }
+        }
+      }
+      return null;
+    }
+    const embedded =
+      descriptor !== undefined &&
+      ['FontFile', 'FontFile2', 'FontFile3'].some((k) => descriptor.has(PDFName.of(k)));
+    if (embedded) return null;
+    const raw =
+      nameOf(descriptor?.get(PDFName.of('FontName'))) ?? nameOf(dict.get(PDFName.of('BaseFont')));
+    if (raw === undefined) return null;
+    // As getFontSubstitution keys it (the subset prefix stripped whatever the type: stricter).
+    const name = raw
+      .replace(/^[A-Z]{6}\+/, '')
+      .replaceAll(/[,_]/g, '-')
+      .replaceAll(/\s/g, '');
+    const flags = look(descriptor?.get(PDFName.of('Flags')));
+    const bits = flags instanceof PDFNumber ? flags.asNumber() : undefined;
+    const kind =
+      bits === undefined ? 'by name' : bits & 1 ? 'monospace' : bits & 2 ? 'serif' : 'sans-serif';
+    const group = bySystemName.get(name) ?? new Map<string, string>();
+    group.set(text, kind);
+    bySystemName.set(name, group);
+    if (new Set(group.values()).size > 1) {
+      return `two fonts named ${name} that are not embedded draw with different fallbacks`;
+    }
+    return null;
   };
-  // Walked with a stack: outline chains can be thousands of objects deep. Each entry carries
-  // whether it was reached from a page's /Contents.
-  const stack: [PDFObject, boolean][] = [[root, false]];
+  // Walked with a stack: outline chains can be thousands of objects deep.
+  const stack: PDFObject[] = [root];
   while (stack.length > 0) {
-    const [o, content] = stack.pop()!;
+    const o = stack.pop()!;
     if (seen.has(o)) continue;
     seen.add(o);
     if (o instanceof PDFRef) {
       const v = ctx.lookup(o);
-      if (v) stack.push([v, content]);
+      if (v) stack.push(v);
       continue;
     }
     if (o instanceof PDFArray) {
-      for (const v of o.asArray()) stack.push([v, content]);
+      for (const v of o.asArray()) stack.push(v);
       continue;
     }
     const dict = o instanceof PDFDict ? o : o instanceof PDFStream ? o.dict : undefined;
     if (!dict) continue;
-    if (content && o instanceof PDFStream && dict.has(PDFName.of('Resources'))) {
-      return 'a content stream has its own /Resources, which pdf.js merges into the page’s';
-    }
     const type = nameOf(dict.get(PDFName.of('Type')));
     const subtype = nameOf(dict.get(PDFName.of('Subtype')));
+    if (type === 'Page') {
+      // Every stream the page draws as content, however else it is reached.
+      const contents = look(dict.get(PDFName.of('Contents')));
+      const list =
+        contents instanceof PDFArray ? contents.asArray() : [dict.get(PDFName.of('Contents'))];
+      for (const c of list) {
+        const s = look(c);
+        if (s instanceof PDFStream && s.dict.has(PDFName.of('Resources'))) {
+          return 'a content stream has its own /Resources, which pdf.js merges into the page’s';
+        }
+      }
+    }
+    if ((type === 'Font' || type === undefined) && subtype && FONT_SUBTYPES.has(subtype)) {
+      if (type === 'Font' || dict.has(PDFName.of('BaseFont')) || subtype === 'Type3') {
+        const why = fontRole(dict, subtype);
+        if (why) return why;
+      }
+    }
     for (const [k, v] of dict.entries()) {
       const name = k.decodeText();
       if (name === 'Resources' && v instanceof PDFRef) asResources.add(key(v));
       if (name === 'ExtGState') {
         const states = dictOf(v);
-        for (const [, st] of states?.entries() ?? [])
+        for (const [, st] of states?.entries() ?? []) {
           if (st instanceof PDFRef) asGState.add(key(st));
-      }
-      if (name === 'ColorSpace') {
-        const map = look(v);
-        if (map instanceof PDFDict) {
-          // A resources /ColorSpace map: each entry is a colour space, cached by object.
-          for (const [, cs] of map.entries()) {
-            if (cs instanceof PDFRef && needsResources(cs)) {
-              return `colour space ${key(cs)} names a colour space from the page's resources`;
-            }
-          }
-        } else if ((v instanceof PDFRef || subtype === 'Image') && needsResources(v)) {
-          return "an image or colour space names a colour space from the page's resources";
         }
       }
-      if (name === 'Font') {
-        // pdf.js loads the fonts a resources /Font map names (a Type 0's descendant through it).
-        for (const [, f] of dictOf(v)?.entries() ?? []) fonts.add(look(f) ?? f);
-      }
-      if (name !== 'Parent' && name !== 'P')
-        stack.push([v, name === 'Contents' && type === 'Page']);
-    }
-  }
-  for (const f of fonts) {
-    const dict = dictOf(f);
-    if (!dict) continue;
-    const subtype = nameOf(dict.get(PDFName.of('Subtype')));
-    {
-      const descendants = look(dict.get(PDFName.of('DescendantFonts')));
-      const font =
-        subtype === 'Type0'
-          ? descendants instanceof PDFArray && descendants.size() > 0
-            ? dictOf(descendants.get(0))
-            : undefined
-          : dict;
-      const descriptor = font?.get(PDFName.of('FontDescriptor'));
-      if (font && descriptor instanceof PDFRef) {
-        // pdf.js's alias key is the descriptor plus `preEvaluateFont`'s hash. Fonts whose
-        // FirstChar-LastChar (as pdf.js defaults them) or whose /Encoding name or reference
-        // differ hash differently and are never aliased; the rest might be.
-        const int = (o: PDFObject | undefined, fallback: number) => {
-          const v = look(o);
-          return v instanceof PDFNumber && Number.isInteger(v.asNumber()) ? v.asNumber() : fallback;
-        };
-        const composite = subtype === 'Type0';
-        const range = `${int(font.get(PDFName.of('FirstChar')), 0)}-${int(
-          font.get(PDFName.of('LastChar')),
-          composite ? 0xffff : 0xff,
-        )}`;
-        const encoding = dict.get(PDFName.of('Encoding'));
-        const spelled =
-          encoding instanceof PDFName || encoding instanceof PDFRef ? encoding.toString() : 'other';
-        const alias = `${key(descriptor)} ${range} ${spelled} ${composite}`;
-        const group = fontsByDescriptor.get(alias) ?? new Set<string>();
-        group.add(dict.toString());
-        fontsByDescriptor.set(alias, group);
-        if (group.size > 1) return `two different fonts share font descriptor ${key(descriptor)}`;
-      }
-      if (subtype === 'Type3' && !dictOf(dict.get(PDFName.of('Resources')))) {
-        const procs = dictOf(dict.get(PDFName.of('CharProcs')));
-        if (procs?.entries().some(([, proc]) => usesResources(proc))) {
-          return 'a Type 3 font without /Resources names a resource in a glyph';
+      if (name === 'ColorSpace' || name === 'CS') {
+        const value = look(v);
+        let why: string | null;
+        if (value instanceof PDFDict) {
+          // A resources /ColorSpace map: each entry is a colour space.
+          why = null;
+          for (const [, cs] of value.entries()) why ??= colourSpaceProblem(cs, false);
+        } else {
+          // An image's colour space is resolved once for the document (globalImageCache).
+          why = colourSpaceProblem(v, subtype === 'Image');
         }
+        if (why) return why;
       }
+      if (name !== 'Parent' && name !== 'P') stack.push(v);
     }
   }
   for (const r of asGState) {

@@ -279,9 +279,24 @@ export function proofDifference(
     // What is left of it: unmatched items whose middle is inside its box, along its direction.
     const area = pad(o.box, px, py);
     const [dx, dy] = [o.to[0] - o.from[0], o.to[1] - o.from[1]];
+    // A piece of the item keeps its matrix (direction and size) and its baseline: another
+    // item crossing the box (a diagonal watermark over a removed title, review 10) is not one.
+    const length = Math.hypot(dx * before.width, dy * before.height);
+    const onBaseline = (n: SeenItem) =>
+      length > 0 &&
+      Math.abs(
+        ((n.from[0] - o.from[0]) * before.width * dy * before.height -
+          (n.from[1] - o.from[1]) * before.height * dx * before.width) /
+          length,
+      ) <= slack;
+    const sameMatrix = (n: SeenItem) =>
+      n.transform.length === o.transform.length &&
+      o.transform.slice(0, 4).every((v, i) => close(v, n.transform[i], 0.01));
     const parts = after.items
       .map((n, i) => ({ n, i, mx: (n.from[0] + n.to[0]) / 2, my: (n.from[1] + n.to[1]) / 2 }))
-      .filter((p) => !used.has(p.i) && inside(area, p.mx, p.my))
+      .filter(
+        (p) => !used.has(p.i) && inside(area, p.mx, p.my) && sameMatrix(p.n) && onBaseline(p.n),
+      )
       .sort((p, q) => p.mx * dx + p.my * dy - (q.mx * dx + q.my * dy));
     const whole = bare(o.str);
     const gone = deletions(whole, bare(parts.map((p) => p.n.str).join('')));
@@ -507,11 +522,14 @@ export interface DrawingTurn {
 }
 
 /**
- * Turns for reading a document's pages in order. pdf.js keeps caches for the whole document
- * whose results depend on which pages came first (`hasBlendModes`'s `nonBlendModesSet`, font
- * aliases: review 9), so the proof asks for pages 1 to N in that order in both files, as a
- * viewer opened at page 1 does. Take each page's turn synchronously, in page order; the
- * operator lists themselves still load in parallel once each flag is in.
+ * Turns for reading a document's pages in order. pdf.js's `hasBlendModes` keeps a cache for
+ * the whole document, so a page's `transparency` flag depends on which pages were checked
+ * first (review 9): the proof asks for each page's operator list, 1 to N, only once the page
+ * before has its flag, in both files. Only the flag is ordered: fonts, colour spaces and images
+ * for up to 8 pages still load at once, so for pdf.js's other document-wide caches the
+ * proof's order is a race, not a viewer's. Those are covered by the first gate, which refuses
+ * the shapes that make them order-dependent (`orderProblem`, review 10). Take each page's turn
+ * synchronously, in page order.
  */
 export function inOrder(): () => DrawingTurn {
   let last: Promise<void> = Promise.resolve();

@@ -97,7 +97,8 @@ export async function proveRemoval(
     }
     let done = 0;
     // Every page's drawing is asked for in page order in both files, edited pages too, so
-    // pdf.js's document-wide caches fill as in a viewer opened at page 1 (review 9).
+    // pdf.js's transparency flags are computed as in a viewer opened at page 1 (review 9; the
+    // other document-wide caches are left to the first gate, `orderProblem`, review 10).
     const turns = [inOrder(), inOrder()];
     const read = async (i: number) => {
       // Taken now, in page order: `readAhead` starts reads in order.

@@ -204,6 +204,8 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
     moved: boolean;
     add: boolean;
   } | null>(null);
+  /** A box dragged over the page before its text was read: picked once the text arrives. */
+  const boxedEarly = useRef<{ area: Box; add: boolean } | null>(null);
   /** The text item being typed on the page. */
   const [inline, setInline] = useState<number | null>(null);
   /** The page number as typed, until it is a page that exists. */
@@ -540,16 +542,56 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
   useEffect(() => forgetImages, []);
 
   const say = (text: string) => setAnnouncement(text);
+  /** Pick the text whose middle is inside `area`; `add` keeps what was picked. */
+  const pickInBox = (area: Box, add: boolean) => {
+    const inside = labeled
+      .filter(({ run: { box: b } }) => contains(area, b.x + b.width / 2, b.y + b.height / 2, 0))
+      .map((l) => l.run.id);
+    const next = add ? [...new Set([...selectedRuns, ...inside])] : inside;
+    setSelectedRuns(next);
+    say(
+      next.length === 0
+        ? 'No text was picked.'
+        : next.length === 1
+          ? 'One piece of text is picked.'
+          : `${next.length} pieces of text are picked.`,
+    );
+  };
+  // A box dragged before the page's text was read picks once it is. Leaving the page, hiding
+  // existing text or opening another file drops it; so does a failure to read the text.
+  useEffect(() => {
+    const early = boxedEarly.current;
+    if (!early) return;
+    if (text.error) {
+      boxedEarly.current = null;
+      say('The text on this page could not be read, so nothing in the box was picked.');
+      return;
+    }
+    if (!pageText || !seen) return;
+    boxedEarly.current = null;
+    pickInBox(early.area, early.add);
+  });
   /**
-   * Focus an item on the next frame. `ifLost`: only if focus has nowhere else to be by then (the
-   * field it was in went away), so a field chosen in that frame keeps it and what is typed there.
+   * Run `focus` on the next frame, so a field chosen in that frame keeps focus and what is typed
+   * there. `ifLost`: only if focus has nowhere else to be by then (the field it was in went away).
+   * `ifStill`: only if focus has not moved since this call (or has nowhere to be).
    */
-  const focusItem = (id: number, ifLost = false) =>
+  const focusNext = (focus: () => void, when?: 'ifLost' | 'ifStill') => {
+    const from = document.activeElement;
     requestAnimationFrame(() => {
       const active = document.activeElement;
-      if (ifLost && active && active !== document.body) return;
-      stage.current?.querySelector<HTMLElement>(`[data-item="${id}"]`)?.focus();
+      const somewhere = active !== null && active !== document.body;
+      if (when === 'ifLost' && somewhere) return;
+      if (when === 'ifStill' && somewhere && active !== from) return;
+      focus();
     });
+  };
+  /** Focus an item on the next frame (see focusNext). */
+  const focusItem = (id: number, when?: 'ifLost' | 'ifStill') =>
+    focusNext(
+      () => stage.current?.querySelector<HTMLElement>(`[data-item="${id}"]`)?.focus(),
+      when,
+    );
 
   const changed = () => {
     if (state.status !== 'idle') reset();
@@ -668,15 +710,15 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
     if (kind === 'text' && inPlace) {
       setInline(id);
     } else if (kind === 'text') {
-      requestAnimationFrame(() => {
+      focusNext(() => {
         const box = document.getElementById('edit-text');
         if (box instanceof HTMLTextAreaElement) {
           box.focus();
           box.select();
         }
-      });
+      }, 'ifStill');
     } else {
-      focusItem(id);
+      focusItem(id, 'ifStill');
     }
   };
 
@@ -1217,6 +1259,7 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
     const next = clamp(n, 0, Math.max(0, pageCount - 1));
     if (!typing) setPageDraft(null);
     if (next === page) return;
+    boxedEarly.current = null;
     setPage(next);
     setSelected(null);
     setSelectedRuns([]);
@@ -1240,6 +1283,7 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
       // A drag on the page picks existing text (when shown) or selects items.
       const p = e.button === 0 ? pointAt(e) : null;
       if (p) {
+        boxedEarly.current = null;
         e.preventDefault();
         e.currentTarget.setPointerCapture(e.pointerId);
         boxing.current = {
@@ -1309,17 +1353,13 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
         );
         return;
       }
-      // Text whose middle is inside the box is picked.
-      const inside = labeled.filter(({ run: { box: b } }) => middleIn(b)).map((l) => l.run.id);
-      const next = bx.add ? [...new Set([...selectedRuns, ...inside])] : inside;
-      setSelectedRuns(next);
-      say(
-        next.length === 0
-          ? 'No text was picked.'
-          : next.length === 1
-            ? 'One piece of text is picked.'
-            : `${next.length} pieces of text are picked.`,
-      );
+      if (!text.error && (!pageText || !seen)) {
+        // The page's text is still being read: pick in this box once it is.
+        boxedEarly.current = { area, add: bx.add };
+        say('Still reading the text on this page. The text in the box is picked when it is read.');
+        return;
+      }
+      pickInBox(area, bx.add);
       return;
     }
     const pl = placing.current;
@@ -1562,6 +1602,55 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
           await o.destroy();
         }
       }
+      // Turning a page into a picture took entries out of resources other pages share, keeping
+      // what core read in those pages' content. pdf.js, drawing them before and after, must agree
+      // that none of them changed: a name that reading missed would show here, not leak.
+      const shared = (out.data as EditResult).shared;
+      if (shared.length > 0) {
+        const edited = new Set(args.edits.map((e) => e.page));
+        const { openDocument } = await import('../lib/thumbnails.ts');
+        const { changedPages } = await import('../lib/samePages.ts');
+        const original = await openDocument(await bytes!);
+        try {
+          const compare = async (saved: Uint8Array, list: number[]) => {
+            if (list.length === 0) return;
+            const s = await openDocument(saved);
+            try {
+              const changed = await changedPages(original.doc, s.doc, list, { signal });
+              if (changed.length > 0) {
+                throw new PdfToolsError(
+                  'internal',
+                  `Turning a page into a picture would have changed page ${changed[0]! + 1}, which shares parts with it, so no file was made.`,
+                );
+              }
+            } finally {
+              await s.destroy();
+            }
+          };
+          await compare(
+            out.files[0]!.bytes,
+            shared.filter((p) => !edited.has(p)),
+          );
+          // Pages with edits of their own are compared in a copy saved with only the pages
+          // turned into pictures.
+          const busy = shared.filter((p) => edited.has(p));
+          if (busy.length > 0) {
+            const again = await prepare(signal);
+            const only = await pool().run(
+              'edit',
+              {
+                ...again.args,
+                edits: again.args.edits.filter((e) => e.kind === 'redactPage'),
+                ...(pages ? { pages } : {}),
+              },
+              { transfer: again.transfer, signal },
+            );
+            await compare(only.files[0]!.bytes, busy);
+          }
+        } finally {
+          await original.destroy();
+        }
+      }
       if (removed.size === 0) return out;
       // Text the user added (new boxes and rewritten lines) may repeat removed words.
       const added = new Map<number, string[]>();
@@ -1607,6 +1696,7 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
 
   /** Start editing a (new) file from scratch. */
   const open = (f: PickedFile | null) => {
+    boxedEarly.current = null;
     setFile(f);
     setPage(0);
     setSelected(null);
@@ -1637,6 +1727,7 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
   const showCopies = async (index: number, phrases: string[][]) => {
     keepEditing();
     refocus.current = false;
+    boxedEarly.current = null;
     setTextMode(true);
     goTo(index);
     const info = (await text.load([index])).get(index);
@@ -1802,6 +1893,7 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
                   aria-pressed={textMode}
                   onClick={() => {
                     disarm();
+                    boxedEarly.current = null;
                     setMode('edit');
                     setTextMode(!textMode);
                     setSelectedRuns([]);
@@ -1950,7 +2042,13 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
                       : result.status === 'ready'
                         ? state.status === 'done'
                           ? `Page ${page + 1} of the saved file. Choose Edit or Keep editing to change it.`
-                          : `Page ${page + 1} as it will be saved. Removed text is gone, not covered. Choose Edit to change it.`
+                          : `Page ${page + 1} as it will be saved. Removed text is gone, not covered.${
+                              // The second reader's checks run only when saving (review 3 of
+                              // #66): this preview is core's result, not yet checked.
+                              items.some((it) => it.kind === 'redact' || it.kind === 'removeText')
+                                ? ' Saving checks it again and may still refuse it.'
+                                : ''
+                            } Choose Edit to change it.`
                         : 'Making the result…'}
                 </p>
               )}
@@ -2116,7 +2214,7 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
                         onChange={(value) => update(inlineItem.id, { text: value }, false)}
                         onDone={(restore) => {
                           setInline(null);
-                          if (restore) focusItem(inlineItem.id, true);
+                          if (restore) focusItem(inlineItem.id, 'ifLost');
                         }}
                       />
                     )}

@@ -71,15 +71,44 @@ All notable changes to this project are documented here. The format is based on
   stream. Adding text, images and shapes to such files works as
   before.
 
+- Edit PDF: **Redact area**, turning a page into a picture, left parts of the old page in the
+  file for LibreOffice Impress and Draw files with transparent objects or form fields and more
+  than one page. The page showed clean, but its transparent shapes, with their text, and its
+  pictures were still in the saved file, where another program could read them. LibreOffice
+  lists every page's parts in one place that all pages share, and Paperhold kept whatever
+  another page's list, or one of its form fields, mentioned. It now keeps only what another page
+  actually draws, checks the saved file again for anything of the old page, and checks that
+  every page sharing those parts still looks exactly as before, before offering the file.
+
 ### Fixed
 
 - Edit PDF: removing a title under a watermark made with the Watermark tool no longer fails the
   check before download (the diagonal watermark was taken for what was left of the title).
+- Edit PDF: **Redact area** could not turn a page into a picture in many LibreOffice files
+  (Impress slides, Writer pages with transparent objects, and files watermarked with the
+  Watermark tool). Saving stopped with "something only the old page drew is still in the file"
+  or "shares images, fonts or other parts with a page that can't be read", although nothing of
+  the page would have been left. Anything of the old page that stays in the file still stops
+  the save.
 - Edit PDF is faster on long and large files. In Safari (WebKit), saving a 500-page file with
   text removed took about 30 s and now takes about 10 s, including the new checks under
   Security (about 3 s without them), and Find across the document is faster
   for the same reason. On a 200 MB file, showing a page's existing text takes about half as long, and
   the tab needs about 400 MB less memory while saving.
+- Edit PDF: a box dragged over the page right after showing its existing text, before that text
+  was read, said "No text was picked". It now picks the text in the box once it is read.
+- Edit PDF: a field chosen right after adding text from the keyboard no longer loses focus to
+  the text box, which then took what was typed.
+
+- Images to PDF keeps the colours of iPhone photos. Their HEIC files, AVIF files, and JPEGs
+  and PNGs from many phones and cameras carry a colour profile, often wide-gamut Display P3.
+  The PDF used to drop it, so reds and greens came out duller. The photo's colour profile is
+  now embedded with the image, and PDF viewers show the original colours. Grey-scale profiles
+  are kept too: a black-and-white JPEG with a Gray Gamma or Dot Gain profile now renders as
+  its profile describes, which can be lighter or darker than before. Images without a
+  profile, or with a standard sRGB profile, are embedded exactly as before. Some sRGB
+  profiles describe the colours with lookup tables only, and those are embedded with the
+  image; they look the same.
 
 ## [1.6.0] - 2026-12-14
 

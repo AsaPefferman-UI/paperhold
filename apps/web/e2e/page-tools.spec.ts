@@ -63,22 +63,43 @@ test('organize: a damaged PDF shows a friendly error', async ({ page }) => {
   await expect(page.getByRole('alert')).toContainText(/damaged|not a PDF/);
 });
 
-test('organize: thumbnails for 1000 pages arrive progressively', async ({ page, browserName }) => {
+test('organize: thumbnails for 1000 pages arrive progressively', async ({
+  page,
+  browserName,
+}, info) => {
+  // The first 20 thumbnails' time, measured in the page: from the file input's change event to the
+  // 20th thumbnail, so neither the upload nor Playwright's polling counts.
+  await page.addInitScript(() => {
+    const w = window as unknown as { firstTwenty?: number };
+    let chosen = 0;
+    document.addEventListener('change', () => (chosen = performance.now()), { capture: true });
+    new MutationObserver((_, mo) => {
+      const grid = document.querySelector('[aria-label="Pages, in output order"]');
+      if (chosen && grid && grid.querySelectorAll('img').length >= 20) {
+        w.firstTwenty = performance.now() - chosen;
+        mo.disconnect();
+      }
+    }).observe(document, { subtree: true, childList: true });
+  });
   // On CI, only Chromium checks speed: WebKit renders in software and Firefox's timing varies run
   // to run on shared runners. Every browser still checks that thumbnails arrive progressively.
   const slow = browserName !== 'chromium' && !!process.env.CI;
   await page.goto('/organize');
-  const start = Date.now();
   await page
     .getByLabel('Choose a PDF or drop it here')
     .setInputFiles(fixture('large-page-count.pdf'));
   const grid = page.getByRole('list', { name: 'Pages, in output order' });
   await expect(grid.getByRole('listitem')).toHaveCount(1000);
   await expect
-    .poll(() => grid.locator('img').count(), { timeout: slow ? 45_000 : 10_000 })
+    .poll(() => grid.locator('img').count(), { timeout: 45_000 })
     .toBeGreaterThanOrEqual(20);
+  const ms = await page.evaluate(() => (window as unknown as { firstTwenty: number }).firstTwenty);
+  info.annotations.push({ type: 'first 20 thumbnails', description: `${Math.round(ms)} ms` });
   // Spec target is <1s for the first 20 on a mid-range laptop; CI machines vary, so assert loosely.
-  if (!slow) expect(Date.now() - start).toBeLessThan(8_000);
+  // Always on CI. Locally, only in a run of a few workers: with many browsers rendering at once,
+  // the time measures the machine's load (it doubles at 16 workers), not the app. `pnpm build`
+  // then `playwright test -g "1000 pages" --workers=1` checks it locally.
+  if (!slow && (process.env.CI || info.config.workers <= 4)) expect(ms).toBeLessThan(8_000);
 });
 
 test('page numbers', async ({ page }) => {

@@ -210,6 +210,12 @@ export interface EditResult {
    * Offering the file without these defeats the 1.6.1 fix.
    */
   proof: { removedRuns: { page: number; ids: number[] }[] } | null;
+  /**
+   * Other pages (0-based) that share a resources dictionary turning a page into a picture took
+   * entries out of. The app compares them, drawn by pdf.js, with the original, and refuses on
+   * any difference: what reading their content missed would show there, not leak.
+   */
+  shared: number[];
 }
 
 export interface EditArgs {
@@ -1094,6 +1100,9 @@ export async function edit(args: EditArgs, ctx: OpContext): Promise<OpOutput> {
               })),
             }
           : null,
+      shared: [...new Set([...pictured.values()].flatMap((r) => r.shared))]
+        .filter((p) => !pictured.has(p))
+        .sort((a, b) => a - b),
     };
     return {
       files: [{ name: `${baseName(args.file.name)}-edited.pdf`, mime: PDF_MIME, bytes }],

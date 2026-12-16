@@ -203,6 +203,8 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
     moved: boolean;
     add: boolean;
   } | null>(null);
+  /** A box dragged over the page before its text was read: picked once the text arrives. */
+  const boxedEarly = useRef<{ page: number; area: Box; add: boolean } | null>(null);
   /** The text item being typed on the page. */
   const [inline, setInline] = useState<number | null>(null);
   /** The page number as typed, until it is a page that exists. */
@@ -539,6 +541,29 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
   useEffect(() => forgetImages, []);
 
   const say = (text: string) => setAnnouncement(text);
+  /** Pick the text whose middle is inside `area`; `add` keeps what was picked. */
+  const pickInBox = (area: Box, add: boolean) => {
+    const inside = labeled
+      .filter(({ run: { box: b } }) => contains(area, b.x + b.width / 2, b.y + b.height / 2, 0))
+      .map((l) => l.run.id);
+    const next = add ? [...new Set([...selectedRuns, ...inside])] : inside;
+    setSelectedRuns(next);
+    say(
+      next.length === 0
+        ? 'No text was picked.'
+        : next.length === 1
+          ? 'One piece of text is picked.'
+          : `${next.length} pieces of text are picked.`,
+    );
+  };
+  // A box dragged before the page's text was read picks once it is (on the same page, while
+  // existing text is still shown).
+  useEffect(() => {
+    const early = boxedEarly.current;
+    if (!early || !pageText || !seen) return;
+    boxedEarly.current = null;
+    if (early.page === page && textMode) pickInBox(early.area, early.add);
+  });
   /**
    * Focus an item on the next frame. `ifLost`: only if focus has nowhere else to be by then (the
    * field it was in went away), so a field chosen in that frame keeps it and what is typed there.
@@ -1239,6 +1264,7 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
       // A drag on the page picks existing text (when shown) or selects items.
       const p = e.button === 0 ? pointAt(e) : null;
       if (p) {
+        boxedEarly.current = null;
         e.preventDefault();
         e.currentTarget.setPointerCapture(e.pointerId);
         boxing.current = {
@@ -1308,17 +1334,13 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
         );
         return;
       }
-      // Text whose middle is inside the box is picked.
-      const inside = labeled.filter(({ run: { box: b } }) => middleIn(b)).map((l) => l.run.id);
-      const next = bx.add ? [...new Set([...selectedRuns, ...inside])] : inside;
-      setSelectedRuns(next);
-      say(
-        next.length === 0
-          ? 'No text was picked.'
-          : next.length === 1
-            ? 'One piece of text is picked.'
-            : `${next.length} pieces of text are picked.`,
-      );
+      if (!text.error && (!pageText || !seen)) {
+        // The page's text is still being read: pick in this box once it is.
+        boxedEarly.current = { page, area, add: bx.add };
+        say('Still reading the text on this page. The text in the box is picked when it is read.');
+        return;
+      }
+      pickInBox(area, bx.add);
       return;
     }
     const pl = placing.current;

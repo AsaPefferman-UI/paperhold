@@ -1040,6 +1040,31 @@ test('edit: a box dragged over existing text picks it; Shift-click adds more', a
   await expect(page.locator('.edit-run[data-selected]')).toHaveCount(0);
 });
 
+test('edit: a box dragged before the page’s text is read picks it once it is', async ({ page }) => {
+  // Hold back reading the existing text (as a busy machine can) until the box is drawn.
+  await page.addInitScript(() => {
+    const held: (() => void)[] = [];
+    const w = window as unknown as { releaseText: () => void };
+    w.releaseText = () => held.splice(0).forEach((f) => f());
+    const post = Worker.prototype.postMessage;
+    Worker.prototype.postMessage = function (this: Worker, ...args: unknown[]) {
+      const send = () => (post as (...a: unknown[]) => void).apply(this, args);
+      if ((args[0] as { op?: string }).op === 'inspectText') held.push(send);
+      else send();
+    };
+  });
+  await openRaw(page, 'line.pdf', await rawPdf([LINE_PIECES]));
+  await expect(page.getByText('Reading the text on this page…')).toBeVisible();
+  const b = await stageBox(page);
+  await page.mouse.move(b.x + b.width * 0.1, b.y + b.height * 0.09);
+  await page.mouse.down();
+  await page.mouse.move(b.x + b.width * 0.4, b.y + b.height * 0.13, { steps: 5 });
+  await page.mouse.up();
+  await expect(page.getByText(/Still reading the text on this page/)).toBeAttached();
+  await page.evaluate(() => (window as unknown as { releaseText: () => void }).releaseText());
+  await expect(page.locator('#edit-properties h3')).toHaveText('3 pieces of existing text');
+});
+
 test('edit: several pieces replaced with one text box, joined in reading order', async ({
   page,
 }) => {

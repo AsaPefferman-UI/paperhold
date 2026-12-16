@@ -12,6 +12,8 @@ All notable changes to this project are documented here. The format is based on
   text removed took about 30 s and now takes about 3 s, and Find across the document is faster
   for the same reason. On a 200 MB file, showing a page's existing text takes about half as long, and
   the tab needs about 400 MB less memory while saving.
+- Edit PDF: a box dragged over the page right after showing its existing text, before that text
+  was read, said "No text was picked". It now picks the text in the box once it is read.
 
 ## [1.6.0] - 2026-12-14
 

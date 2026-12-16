@@ -204,6 +204,7 @@ test('edit: warns when a cover overlaps a link or comment', async ({ page }) => 
   await expect(warning).toHaveCount(0);
   await page.getByLabel('From top (%)').fill('9');
   await expect(warning).toBeVisible();
+  await expect(warning).toContainText('use Redact area instead');
   await page.getByRole('button', { name: 'Save edited PDF' }).click();
   await expect(page.getByText(DONE)).toBeVisible();
   await expect(
@@ -1644,6 +1645,56 @@ test('no axe violations on edit with a redaction box selected', async ({ page, b
   await expect(page.getByRole('img', { name: 'Page 1 of 1' })).toBeVisible();
   await drawRedaction(page, { x: 0.1, y: 0.085 }, { x: 0.32, y: 0.13 });
   await expect(page.getByText(/Under the box/)).toBeVisible();
+  const results = await new AxeBuilder({ page })
+    .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
+    .options({ resultTypes: ['violations'] })
+    .analyze();
+  expect(results.violations).toEqual([]);
+});
+
+/** The annotations pdf.js finds on page `n` of a saved file. */
+async function annotationsOf(bytes: Buffer, n: number) {
+  const task = getDocument({ data: new Uint8Array(bytes), verbosity: 0 });
+  const doc = await task.promise;
+  const list = (await (await doc.getPage(n)).getAnnotations()) as {
+    subtype: string;
+    url?: string;
+  }[];
+  await task.destroy();
+  return list;
+}
+
+test('edit: a redaction box takes the link under it out of the file', async ({ page }) => {
+  await page.goto('/edit');
+  await page.getByLabel(PICK).setInputFiles(fixture('annotations.pdf'));
+  await expect(page.getByRole('img', { name: /^Page 1 of / })).toBeVisible();
+  // Over the link (and the heading drawn there), clear of the sticky note.
+  await drawRedaction(page, { x: 0.13, y: 0.09 }, { x: 0.45, y: 0.125 });
+  await expect(page.getByText(/Also under the box: a link\./)).toBeVisible();
+  const save = page.getByRole('button', { name: 'Save edited PDF' });
+  await expect(save).toBeEnabled();
+  await save.click();
+  await expect(page.getByText(DONE)).toBeVisible({ timeout: 20_000 });
+  await expect(
+    page.getByText('Taken out of the file with the redaction boxes: a link.', { exact: false }),
+  ).toBeVisible();
+  const out = await download(page, /Download annotations-edited\.pdf/);
+  const left = await annotationsOf(out, 1);
+  expect(left.map((a) => a.subtype)).toEqual(['Text']);
+  expect(left.some((a) => a.url)).toBe(false);
+  expect(await pageText(out, 1)).not.toContain('Annotated');
+});
+
+test('no axe violations on edit with a redaction box over a link', async ({
+  page,
+  browserName,
+}) => {
+  test.skip(browserName === 'firefox', 'axe is skipped in Firefox, see a11y.spec.ts');
+  await page.goto('/edit');
+  await page.getByLabel(PICK).setInputFiles(fixture('annotations.pdf'));
+  await expect(page.getByRole('img', { name: /^Page 1 of / })).toBeVisible();
+  await drawRedaction(page, { x: 0.13, y: 0.09 }, { x: 0.45, y: 0.125 });
+  await expect(page.getByText(/Also under the box: a link\./)).toBeVisible();
   const results = await new AxeBuilder({ page })
     .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
     .options({ resultTypes: ['violations'] })

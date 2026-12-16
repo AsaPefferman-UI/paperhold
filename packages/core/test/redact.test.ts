@@ -344,11 +344,14 @@ describe('redact, text only', () => {
     await refused(edit(bytes, [redact(info!.hash)]));
   });
 
-  it('refuses when a form field or comment is under the box, even a hidden one', async () => {
+  it('takes a form field or comment under the box off the page, even a hidden one', async () => {
+    // Amendment 1: no longer a refusal. Attacks are in redact-annotations.test.ts.
     for (const hidden of [false, true]) {
       const bytes = await onePage(SECRET, { annot: { rect: [100, 700, 150, 720], hidden } });
       const [info] = await inspect(bytes);
-      await refused(edit(bytes, [redact(info!.hash)]));
+      const out = await edit(bytes, [redact(info!.hash)]);
+      expect(out.data.removedAnnotations).toEqual([{ page: 0, kinds: { comment: 1 } }]);
+      expect(await rawText(out.bytes)).not.toContain('ANNOTSECRET');
     }
   });
 

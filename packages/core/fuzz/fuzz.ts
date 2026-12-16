@@ -14,7 +14,7 @@ import { fileURLToPath } from 'node:url';
 import { Worker } from 'node:worker_threads';
 import { readFixture } from '../fixtures/corpus.ts';
 import type { OpArgs, OpName } from '../src/protocol.ts';
-import { contentPdf, contentPdfs, generateContent } from './content-corpus.ts';
+import { annotatedPdf, contentPdf, contentPdfs, generateContent } from './content-corpus.ts';
 import type { Auto, CaseResult } from './fuzz-worker.ts';
 import { mutate, rng } from './mutate.ts';
 
@@ -47,6 +47,8 @@ const IMAGES = [
 ].map((name) => ({ name, bytes: readFixture(name) }));
 /** PDFs with uncompressed page content, so mutations hit content-stream tokens. */
 const TEXT_PDFS = [...(await contentPdfs()), PDFS[0]!, PDFS[1]!, PDFS[2]!];
+/** PDFs with annotations of every kind, uncompressed, for redaction over annotations. */
+const ANNOTATED_PDFS = [{ name: 'annotated.pdf', bytes: await annotatedPdf() }, PDFS[4]!, PDFS[3]!];
 const SIGNATURE = readFixture('graphic.png');
 /** Installed fonts stand-ins (Liberation, SIL OFL, shipped with pdf.js), by file name. */
 const FONT_NAMES: Record<string, string> = {
@@ -65,7 +67,7 @@ type FileIn = { name: string; bytes: Uint8Array };
 type Case = {
   op: OpName;
   /** 'generated': a fresh random content stream each time (see generateContent). */
-  input: 'pdf' | 'image' | 'text' | 'generated' | 'font';
+  input: 'pdf' | 'image' | 'text' | 'generated' | 'font' | 'annotated';
   args: (f: FileIn) => OpArgs[OpName];
   /** Filled in by the worker from an inspectText of the same file (see fuzz-worker.ts). */
   auto?: Auto;
@@ -202,6 +204,13 @@ const CASES: Case[] = [
     op: 'edit',
     input: 'generated',
     auto: 'redact',
+    args: (f) => ({ file: one(f), images: [], edits: [] }),
+  },
+  // Redaction over annotations (ADR 0009, amendment 1): they are taken off and verified gone.
+  {
+    op: 'edit',
+    input: 'annotated',
+    auto: 'annots',
     args: (f) => ({ file: one(f), images: [], edits: [] }),
   },
   {
@@ -357,17 +366,23 @@ for (let i = 0; i < ITERATIONS; i++) {
             ? TEXT_PDFS
             : c.input === 'font'
               ? FONTS
-              : IMAGES;
+              : c.input === 'annotated'
+                ? ANNOTATED_PDFS
+                : IMAGES;
       base = pool[Math.floor(random() * pool.length)]!;
       const other = pool[Math.floor(random() * pool.length)]!.bytes;
-      ({ bytes, applied } = mutate(base.bytes, random, other));
+      // Annotated files are used as made half the time, so whole threads and forms reach removal.
+      ({ bytes, applied } =
+        c.input === 'annotated' && random() < 0.5
+          ? { bytes: base.bytes, applied: ['as made'] }
+          : mutate(base.bytes, random, other));
     }
     runs++;
     const r = await runCase(c.op, c.args({ name: base.name, bytes }), c.auto, random());
     // In removal and rewrite cases an `internal` error means the op's own verification caught a bad
     // result: the refusal is safe, but the removal code has a bug, so it counts as a failure.
     const caught =
-      (c.auto === 'remove' || c.auto === 'rewrite') &&
+      (c.auto === 'remove' || c.auto === 'rewrite' || c.auto === 'annots') &&
       r.outcome === 'typed' &&
       r.code === 'internal';
     if (r.outcome === 'ok') outcomes.ok++;

@@ -2,6 +2,7 @@ import {
   EDIT_LIMITS,
   PdfToolsError,
   unsupportedCharacters,
+  type AnnotationKind,
   type EditArgs,
   type EditItem,
   type EditResult,
@@ -95,7 +96,7 @@ import {
 } from './edit/model.ts';
 import { Properties } from './edit/Properties.tsx';
 import { RedactSettings } from './edit/RedactSettings.tsx';
-import { underBox, type Under } from './edit/redact.ts';
+import { annotationWords, underBox, type Under } from './edit/redact.ts';
 import { RunSettings, RunsSettings } from './edit/RunSettings.tsx';
 import { SignatureDialog } from './edit/SignatureDialog.tsx';
 import { SelectionActions } from './edit/SelectionActions.tsx';
@@ -1608,6 +1609,13 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
   const saved = state.status === 'done' ? (state.data as SavedResult | undefined) : undefined;
   const removedAfterSave = (saved?.removed ?? []).reduce((n, r) => n + r.runs, 0);
   const rewrittenAfterSave = (saved?.rewritten ?? []).reduce((n, r) => n + r.runs, 0);
+  const annotsAfterSave: Partial<Record<AnnotationKind, number>> = {};
+  for (const r of saved?.removedAnnotations ?? []) {
+    for (const [k, n] of Object.entries(r.kinds) as [AnnotationKind, number][]) {
+      annotsAfterSave[k] = (annotsAfterSave[k] ?? 0) + n;
+    }
+  }
+  const annotsRemovedAfterSave = Object.values(annotsAfterSave).reduce((a, b) => a + b, 0);
   const copiesAfterSave = saved?.check?.remaining ?? [];
   const covering = (item: DrawnItem) =>
     item.kind === 'cover' && item.page === page && view.annotations.some((a) => overlaps(a, item));
@@ -2411,6 +2419,13 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
                 : `${removedAfterSave} pieces of text were`}{' '}
               removed. The saved file was read back twice, by Paperhold and by a second PDF reader,
               to check the selected text is gone from where it was.
+            </p>
+          )}
+          {annotsRemovedAfterSave > 0 && (
+            <p className="notice" role="note">
+              Taken out of the file with the redaction boxes: {annotationWords(annotsAfterSave)}.
+              The saved file was read back to check{' '}
+              {annotsRemovedAfterSave === 1 ? 'it is' : 'they are'} gone.
             </p>
           )}
           {rewrittenAfterSave > 0 && (

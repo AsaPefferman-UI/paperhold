@@ -1,7 +1,7 @@
 // Small PDFs whose page content is stored uncompressed, for the text-removal fuzz cases: byte
 // mutations then land on content-stream tokens (operators, strings, marked content, inline
 // images) instead of on compressed data that fails to inflate.
-import { PDFDict, PDFDocument, PDFName, PDFString, StandardFonts } from 'pdf-lib';
+import { PDFArray, PDFDict, PDFDocument, PDFName, PDFString, StandardFonts } from 'pdf-lib';
 
 const CONTENTS = [
   // Chains, TJ arrays, ' and ", spacing state, colours, rotation.
@@ -147,4 +147,108 @@ export function generateContent(random: () => number): string {
   if (random() < 0.05) out.push('q '.repeat(260));
   block(0, false);
   return out.join('\n');
+}
+
+/**
+ * Two pages of text with annotations of every kind redaction handles (ADR 0009, amendment 1),
+ * stored uncompressed so mutations land on annotation dictionaries: links with actions, a form
+ * with a merged field, a radio group, a calculation order and XFA, a comment thread (pop-up,
+ * replies, one on the other page), an appearance stream, a file attachment, a hidden note, an
+ * annotation written inside /Annots, and structure elements that point at a link.
+ */
+export async function annotatedPdf(): Promise<Uint8Array> {
+  const enc = new TextEncoder();
+  const doc = await PDFDocument.create();
+  const ctx = doc.context;
+  const font = await doc.embedFont(StandardFonts.Helvetica);
+  const pages = [0, 1].map((i) => {
+    const page = doc.addPage([612, 792]);
+    const lines = [700, 600, 500, 400, 300, 200].map(
+      (y, k) => `BT /F1 12 Tf 72 ${y} Td (Page ${i + 1} line ${k + 1}) Tj ET`,
+    );
+    page.node.set(PDFName.of('Contents'), ctx.register(ctx.stream(enc.encode(lines.join('\n')))));
+    page.node.set(PDFName.of('Resources'), ctx.obj({ Font: { F1: font.ref } }) as PDFDict);
+    return page;
+  });
+  const [p1, p2] = pages as [(typeof pages)[0], (typeof pages)[0]];
+  const add = (page: typeof p1, fields: Record<string, unknown>, listed = true) => {
+    const ref = ctx.register(ctx.obj({ Type: 'Annot', P: page.ref, F: 4, ...fields } as never));
+    if (listed) {
+      const list = ctx.lookup(page.node.get(PDFName.of('Annots')));
+      if (list instanceof PDFArray) list.push(ref);
+      else page.node.set(PDFName.of('Annots'), ctx.obj([ref]));
+    }
+    return ref;
+  };
+  const ap = (text: string) =>
+    ctx.register(
+      ctx.stream(enc.encode(`BT /F1 10 Tf 2 4 Td (${text}) Tj ET`), {
+        Type: 'XObject',
+        Subtype: 'Form',
+        BBox: [0, 0, 100, 15],
+        Resources: { Font: { F1: font.ref } },
+      } as never),
+    );
+  const link = add(p1, {
+    Subtype: 'Link',
+    Rect: [72, 695, 200, 715],
+    A: {
+      S: 'URI',
+      URI: PDFString.of('https://example.org/a'),
+      Next: { S: 'Named', N: 'NextPage' },
+    },
+    StructParent: 0,
+  });
+  add(p1, { Subtype: 'Link', Rect: [300, 695, 400, 715], Dest: [p2.ref, PDFName.of('Fit')] });
+  const name = add(p1, {
+    Subtype: 'Widget',
+    FT: 'Tx',
+    T: PDFString.of('name'),
+    V: PDFString.of('value'),
+    Rect: [72, 595, 250, 615],
+    AP: { N: ap('value') },
+  });
+  const radio = ctx.register(ctx.obj({ FT: 'Btn', Ff: 49152, T: PDFString.of('r'), V: 'A' }));
+  const kids = [
+    [72, 495, 90, 513],
+    [100, 495, 118, 513],
+  ].map((Rect, k) =>
+    add(p1, { Subtype: 'Widget', Parent: radio, Rect, AS: PDFName.of(k === 0 ? 'A' : 'Off') }),
+  );
+  (ctx.lookup(radio) as PDFDict).set(PDFName.of('Kids'), ctx.obj(kids));
+  const shared = ctx.register(ctx.obj({ FT: 'Tx', T: PDFString.of('both'), V: PDFString.of('x') }));
+  const sharedKids = [
+    add(p1, { Subtype: 'Widget', Parent: shared, Rect: [300, 495, 400, 513] }),
+    add(p2, { Subtype: 'Widget', Parent: shared, Rect: [300, 495, 400, 513] }),
+  ];
+  (ctx.lookup(shared) as PDFDict).set(PDFName.of('Kids'), ctx.obj(sharedKids));
+  doc.catalog.set(
+    PDFName.of('AcroForm'),
+    ctx.register(
+      ctx.obj({ Fields: [name, radio, shared], CO: [name], XFA: PDFString.of('<xdp/>') } as never),
+    ),
+  );
+  const note = add(p1, { Subtype: 'Text', Rect: [72, 395, 92, 415], Contents: PDFString.of('n') });
+  const popup = add(p1, { Subtype: 'Popup', Rect: [300, 380, 500, 440], Parent: note });
+  (ctx.lookup(note) as PDFDict).set(PDFName.of('Popup'), popup);
+  const reply = add(p1, { Subtype: 'Text', Rect: [72, 295, 92, 315], IRT: note });
+  add(p2, { Subtype: 'Text', Rect: [72, 295, 92, 315], IRT: reply });
+  add(p1, { Subtype: 'FreeText', Rect: [300, 295, 400, 315], AP: { N: ap('free') } });
+  add(p1, { Subtype: 'Text', Rect: [72, 195, 92, 215], F: 2, Contents: PDFString.of('hid') });
+  const data = ctx.register(ctx.stream(enc.encode('attached'), { Type: 'EmbeddedFile' }));
+  add(p1, {
+    Subtype: 'FileAttachment',
+    Rect: [300, 195, 320, 215],
+    FS: { Type: 'Filespec', F: PDFString.of('a.txt'), EF: { F: data } },
+  });
+  const list = ctx.lookup(p1.node.get(PDFName.of('Annots'))) as PDFArray;
+  list.push(ctx.obj({ Type: 'Annot', Subtype: 'Square', Rect: [400, 195, 450, 215] }));
+  const objr = ctx.register(ctx.obj({ Type: 'OBJR', Obj: link, Pg: p1.ref }));
+  const elem = ctx.register(ctx.obj({ Type: 'StructElem', S: 'Link', K: [objr] }));
+  const root = ctx.register(
+    ctx.obj({ Type: 'StructTreeRoot', K: [elem], ParentTree: { Nums: [0, elem] } } as never),
+  );
+  (ctx.lookup(elem) as PDFDict).set(PDFName.of('P'), root);
+  doc.catalog.set(PDFName.of('StructTreeRoot'), root);
+  return doc.save({ useObjectStreams: false });
 }

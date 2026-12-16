@@ -19,8 +19,10 @@ import { visualPage } from '../src/stamp.ts';
  * (refused with a typed error, or applied and verified). 'picture': the first page turned into
  * a white picture of the right shape, black under a random box. 'rewrite': a line that can take
  * new words in its own font gets random characters that font can show (sometimes squeezed).
+ * 'annots': a redaction box over a random annotation of the first page (and around it), so
+ * the annotations under it are taken off the page and the op verifies they are gone.
  */
-export type Auto = 'remove' | 'stale' | 'redact' | 'picture' | 'rewrite';
+export type Auto = 'remove' | 'stale' | 'redact' | 'picture' | 'rewrite' | 'annots';
 
 export type CaseResult =
   | { outcome: 'ok' }
@@ -47,6 +49,22 @@ function choose(runs: TextRun[], pick: number): number[] {
 async function prepare(args: EditArgs, auto: Auto, pick: number): Promise<EditArgs | null> {
   const out = await runOp('inspectText', { file: args.file, pages: [0] }, ctx);
   const pages = (out.data as InspectTextResult).pages;
+  if (auto === 'annots') {
+    const first = pages[0];
+    if (!first || first.annotations.length === 0) return null;
+    const random = rng(Math.floor(pick * 2 ** 31));
+    const a = first.annotations[Math.floor(random() * first.annotations.length)]!;
+    const grow = () => random() * 0.05;
+    const x = Math.max(0, a.x - grow());
+    const y = Math.max(0, a.y - grow());
+    const width = Math.min(1 - x, a.x + a.width + grow() - x);
+    const height = Math.min(1 - y, a.y + a.height + grow() - y);
+    if (!(width > 0 && height > 0)) return null;
+    return {
+      ...args,
+      edits: [{ kind: 'redact', page: 0, hash: first.hash, x, y, width, height }],
+    };
+  }
   if (auto === 'redact' || auto === 'picture') {
     const first = pages[0];
     if (!first) return null;

@@ -1,6 +1,6 @@
 // What is under a redaction box, from inspectText: the editor's forecast of core's check
 // (core decides; this only lets the editor say so before saving).
-import type { PageTextInfo, TextRun } from '@pdf-tools/core';
+import type { AnnotationKind, PageAnnotationBox, PageTextInfo, TextRun } from '@pdf-tools/core';
 import type { PageBox } from '../../lib/thumbnails.ts';
 import { overlaps } from './model.ts';
 
@@ -10,7 +10,7 @@ export const BLOCKERS: Record<Blocker, string> = {
   drawing: 'a picture or drawing',
   graphics: 'embedded graphics',
   'locked-text': 'text that can’t be removed',
-  annotation: 'a form field, comment or link',
+  annotation: 'a form field, comment or link that can’t be removed on its own',
   unreadable: 'content Paperhold can’t read',
 };
 
@@ -20,6 +20,8 @@ const PAD = 0.002;
 export interface Under {
   /** Runs removed with the box: under it, or sharing replacement text with one that is. */
   runs: TextRun[];
+  /** Links, comments and form fields under the box: taken off the page with it. */
+  annotations: PageAnnotationBox[];
   blockers: Blocker[];
 }
 
@@ -34,13 +36,40 @@ export function underBox(box: PageBox, info: PageTextInfo): Under {
   if (info.refuse) blockers.add('unreadable');
   if (info.drawn.some((d) => overlaps(d, area))) blockers.add('drawing');
   if (info.graphics.some((g) => overlaps(g, area))) blockers.add('graphics');
-  if (info.annotations.some((a) => overlaps(a, area))) blockers.add('annotation');
+  const annotations = info.annotations.filter((a) => overlaps(a, area));
+  if (annotations.some((a) => a.locked)) blockers.add('annotation');
   const hit = info.runs.filter((r) => overlaps(r.box, area));
   const groups = new Set(hit.flatMap((r) => (r.group === null ? [] : [r.group])));
   const hits = new Set(hit);
   const runs = info.runs.filter((r) => hits.has(r) || (r.group !== null && groups.has(r.group)));
   if (runs.some((r) => r.editable !== true)) blockers.add('locked-text');
-  return { runs, blockers: [...blockers] };
+  return { runs, annotations, blockers: [...blockers] };
+}
+
+const KIND_WORDS: Record<AnnotationKind, [one: string, many: string]> = {
+  link: ['a link', 'links'],
+  field: ['a form field', 'form fields'],
+  comment: ['a comment', 'comments'],
+  other: ['another annotation (such as an attached file)', 'other annotations'],
+};
+
+/** "a link and 2 comments", counting by kind in a fixed order. */
+export function annotationWords(counts: Partial<Record<AnnotationKind, number>>): string {
+  return listOf(
+    (['link', 'field', 'comment', 'other'] as const).flatMap((k) => {
+      const n = counts[k] ?? 0;
+      return n === 0 ? [] : [n === 1 ? KIND_WORDS[k][0] : `${n} ${KIND_WORDS[k][1]}`];
+    }),
+  );
+}
+
+/** Counts by kind. */
+export function countKinds(
+  list: { kind: AnnotationKind }[],
+): Partial<Record<AnnotationKind, number>> {
+  const out: Partial<Record<AnnotationKind, number>> = {};
+  for (const a of list) out[a.kind] = (out[a.kind] ?? 0) + 1;
+  return out;
 }
 
 /** "a, b and c" */

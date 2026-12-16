@@ -1,7 +1,7 @@
 // Settings of a redaction box: what is under it, what saving will do about it, and the choice
 // to turn its page into a picture. Never says "certified".
 import { useId } from 'react';
-import { BLOCKERS, listOf, type Under } from './redact.ts';
+import { annotationWords, BLOCKERS, countKinds, listOf, type Under } from './redact.ts';
 
 export function RedactSettings({
   page,
@@ -22,6 +22,7 @@ export function RedactSettings({
   const id = useId();
   const blocked = !!under && under.blockers.length > 0;
   const n = under?.runs.length ?? 0;
+  const annots = under?.annotations ?? [];
   return (
     <div className="edit-redact-settings stack">
       {!under && error ? (
@@ -47,6 +48,14 @@ export function RedactSettings({
           {n === 0
             ? 'There is no text under the box. The area is painted black.'
             : `${n === 1 ? 'One piece of text is' : `${n} pieces of text are`} under the box. ${n === 1 ? 'It is' : 'They are'} removed from the file, whole (text that only touches the box goes too), and the area is painted black.`}
+        </p>
+      )}
+      {under && !picture && !blocked && annots.length > 0 && (
+        <p className="hint" role="status">
+          Also under the box: {annotationWords(countKinds(annots))}.{' '}
+          {annots.length === 1 ? 'It is' : 'They are'} taken out of the file whole, even the part
+          outside the box, with any pop-up notes and replies: a link stops working, and a form field
+          and its value are gone.
         </p>
       )}
       <label className="check">

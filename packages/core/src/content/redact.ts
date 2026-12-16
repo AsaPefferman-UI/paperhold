@@ -59,7 +59,7 @@ export type Blocker =
 export const overlaps = (a: Rect, b: Rect) =>
   a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3];
 
-const pad = (r: Rect, by: number): Rect => [r[0] - by, r[1] - by, r[2] + by, r[3] + by];
+export const padRect = (r: Rect, by: number): Rect => [r[0] - by, r[1] - by, r[2] + by, r[3] + by];
 
 const quadRect = (q: [number, number][]): Rect => {
   const xs = q.map((p) => p[0]);
@@ -67,12 +67,47 @@ const quadRect = (q: [number, number][]): Rect => {
   return [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
 };
 
+/** What an annotation is, for the editor's words: a link, a form field, a comment, or other. */
+export type AnnotationKind = 'link' | 'field' | 'comment' | 'other';
+
+const COMMENTS = new Set([
+  'Text',
+  'FreeText',
+  'Line',
+  'Square',
+  'Circle',
+  'Polygon',
+  'PolyLine',
+  'Highlight',
+  'Underline',
+  'Squiggly',
+  'StrikeOut',
+  'Stamp',
+  'Caret',
+  'Ink',
+  'Popup',
+  'Redact',
+]);
+
+/** One entry of a page's /Annots. */
+export interface PageAnnotation {
+  /** Its place in /Annots. */
+  index: number;
+  /** Its reference, or null when it is written inside /Annots. */
+  ref: PDFRef | null;
+  dict: PDFDict;
+  /** User space, in order. */
+  rect: Rect;
+  subtype: string;
+  kind: AnnotationKind;
+}
+
 /**
- * Every annotation's rect, user space, hidden ones and pop-ups included (they still hold their
- * text). 'unreadable' when /Annots or an entry in it can't be read: redaction then can't know
- * what is under a box.
+ * Every annotation of a page, hidden ones and pop-ups included (they still hold their text).
+ * 'unreadable' when /Annots or an entry in it can't be read: redaction then can't know what is
+ * under a box.
  */
-export function allAnnotationRects(page: PDFPage): Rect[] | 'unreadable' {
+export function pageAnnotations(page: PDFPage): PageAnnotation[] | 'unreadable' {
   const ctx = page.doc.context;
   const num = (v: unknown) => (v instanceof PDFNumber ? v.asNumber() : NaN);
   try {
@@ -80,9 +115,10 @@ export function allAnnotationRects(page: PDFPage): Rect[] | 'unreadable' {
     if (raw === undefined) return [];
     const annots = ctx.lookup(raw);
     if (!(annots instanceof PDFArray)) return 'unreadable';
-    const rects: Rect[] = [];
+    const out: PageAnnotation[] = [];
     for (let i = 0; i < annots.size(); i++) {
-      const annot = ctx.lookup(annots.get(i));
+      const entry = annots.get(i);
+      const annot = ctx.lookup(entry);
       if (annot === undefined) continue; // a dangling reference is nothing
       if (!(annot instanceof PDFDict)) return 'unreadable';
       const rect = ctx.lookup(annot.get(PDFName.of('Rect')));
@@ -90,11 +126,262 @@ export function allAnnotationRects(page: PDFPage): Rect[] | 'unreadable' {
       const n = [0, 1, 2, 3].map((k) => num(ctx.lookup(rect.get(k))));
       if (!n.every(Number.isFinite)) return 'unreadable';
       const [x1, y1, x2, y2] = n as Rect;
-      rects.push([Math.min(x1, x2), Math.min(y1, y2), Math.max(x1, x2), Math.max(y1, y2)]);
+      const sub = ctx.lookup(annot.get(PDFName.of('Subtype')));
+      const subtype = sub instanceof PDFName ? sub.decodeText() : '';
+      out.push({
+        index: i,
+        ref: entry instanceof PDFRef ? entry : null,
+        dict: annot,
+        rect: [Math.min(x1, x2), Math.min(y1, y2), Math.max(x1, x2), Math.max(y1, y2)],
+        subtype,
+        kind:
+          subtype === 'Link'
+            ? 'link'
+            : subtype === 'Widget'
+              ? 'field'
+              : COMMENTS.has(subtype)
+                ? 'comment'
+                : 'other',
+      });
     }
-    return rects;
+    return out;
   } catch {
     return 'unreadable';
+  }
+}
+
+/** Every annotation's rect, user space (see `pageAnnotations`). */
+export function allAnnotationRects(page: PDFPage): Rect[] | 'unreadable' {
+  const all = pageAnnotations(page);
+  return all === 'unreadable' ? all : all.map((a) => a.rect);
+}
+
+/**
+ * The annotations a text-only redaction takes off a page (ADR 0009, amendment 1): every one
+ * whose rect touches a box, padded, whatever its kind, with the rest of its thread on the page
+ * (its pop-up, the annotation a pop-up belongs to, and replies to any of them).
+ */
+export interface AnnotationPlan {
+  /** Entries of the page's /Annots to remove. */
+  annots: PageAnnotation[];
+  /**
+   * Why they can't be taken out without leaving what is under the box, or changing another
+   * page: null when they can.
+   */
+  locked: AnnotationLock | null;
+}
+
+export type AnnotationLock =
+  /** /Annots or an entry in it can't be read. */
+  | 'unreadable'
+  /** The annotation (or its thread, or the page's /Annots array) is also on another page. */
+  | 'shared'
+  /** A form field whose value also shows, or is held, outside the box. */
+  | 'field-elsewhere';
+
+const MAX_FIELD_DEPTH = 64;
+
+/** The refs listed in the /Annots of every page but `page`, and whether any shares its array. */
+export function otherPagesAnnots(
+  doc: PDFDocument,
+  page: PDFPage,
+): { refs: Set<string>; array: boolean } {
+  const ctx = doc.context;
+  const mine = page.node.get(PDFName.of('Annots'));
+  const refs = new Set<string>();
+  let array = false;
+  for (const other of doc.getPages()) {
+    if (other.node === page.node) continue;
+    const raw = other.node.get(PDFName.of('Annots'));
+    if (raw === undefined) continue;
+    if (raw instanceof PDFRef && mine instanceof PDFRef && String(raw) === String(mine)) {
+      array = true;
+    }
+    const list = ctx.lookup(raw);
+    if (list instanceof PDFArray) {
+      for (const e of list.asArray()) if (e instanceof PDFRef) refs.add(String(e));
+    }
+  }
+  return { refs, array };
+}
+
+/** What a text-only redaction with these boxes (user space, padded already) takes off a page. */
+export function annotationsUnder(
+  doc: PDFDocument,
+  page: PDFPage,
+  areas: Rect[],
+  /** `otherPagesAnnots(doc, page)`, when the caller already has it. */
+  known?: ReturnType<typeof otherPagesAnnots>,
+): AnnotationPlan {
+  const ctx = doc.context;
+  const all = pageAnnotations(page);
+  if (all === 'unreadable') return { annots: [], locked: 'unreadable' };
+  const gone = new Set(all.filter((a) => areas.some((r) => overlaps(a.rect, r))));
+  if (gone.size === 0) return { annots: [], locked: null };
+  const byRef = new Map(all.flatMap((a) => (a.ref ? [[String(a.ref), a] as const] : [])));
+  const goneRefs = () => new Set([...gone].flatMap((a) => (a.ref ? [String(a.ref)] : [])));
+  const others = known ?? otherPagesAnnots(doc, page);
+  if (others.array) return { annots: [], locked: 'shared' };
+  let locked: AnnotationLock | null = null;
+  const refKey = (v: unknown) => (v instanceof PDFRef ? String(v) : null);
+  // The thread: grow until nothing changes (at most once per annotation).
+  for (let changed = true; changed;) {
+    changed = false;
+    const refs = goneRefs();
+    for (const a of [...gone]) {
+      // Its pop-up, and the annotation a pop-up shows.
+      for (const key of ['Popup', 'Parent']) {
+        if (a.subtype === 'Widget' && key === 'Parent') continue; // a field, not an annotation
+        const k = refKey(a.dict.get(PDFName.of(key)));
+        if (k === null) continue;
+        const linked = byRef.get(k);
+        if (linked && !gone.has(linked)) {
+          gone.add(linked);
+          changed = true;
+        } else if (!linked && others.refs.has(k)) locked = 'shared';
+      }
+    }
+    for (const a of all) {
+      if (gone.has(a)) continue;
+      const irt = refKey(a.dict.get(PDFName.of('IRT')));
+      const parent = a.subtype === 'Widget' ? null : refKey(a.dict.get(PDFName.of('Parent')));
+      if ((irt && refs.has(irt)) || (parent && refs.has(parent))) {
+        gone.add(a);
+        changed = true;
+      }
+    }
+  }
+  const refs = goneRefs();
+  if ([...refs].some((k) => others.refs.has(k))) locked = 'shared';
+  // A form field's value goes with its last widget. If the field keeps a widget outside the
+  // box (here or on another page), or an ancestor holds a value for it, the value would stay.
+  for (const a of gone) {
+    if (a.subtype !== 'Widget') continue;
+    const parent = ctx.lookup(a.dict.get(PDFName.of('Parent')));
+    const terminal = a.dict.has(PDFName.of('T')) || !(parent instanceof PDFDict) ? null : parent;
+    if (a.dict.has(PDFName.of('Kids'))) locked ??= 'field-elsewhere';
+    if (terminal) {
+      const kids = ctx.lookup(terminal.get(PDFName.of('Kids')));
+      if (!(kids instanceof PDFArray)) locked ??= 'field-elsewhere';
+      else if (kids.asArray().some((k) => !(k instanceof PDFRef) || !refs.has(String(k)))) {
+        locked ??= 'field-elsewhere';
+      }
+    }
+    // Ancestors above the field itself may hold an inherited value.
+    let node = ctx.lookup((terminal ?? a.dict).get(PDFName.of('Parent')));
+    for (let d = 0; node instanceof PDFDict; d++) {
+      if (d > MAX_FIELD_DEPTH || node.has(PDFName.of('V'))) {
+        locked ??= 'field-elsewhere';
+        break;
+      }
+      node = ctx.lookup(node.get(PDFName.of('Parent')));
+    }
+  }
+  return { annots: [...gone].sort((x, y) => x.index - y.index), locked };
+}
+
+/** What taking annotations off a page leaves to check after saving. */
+export interface AnnotationRemoval {
+  page: number;
+  /** User space, padded: no annotation of the saved page may touch one. */
+  areas: Rect[];
+  /** The removed annotations and the form fields that went with them: none may stay. */
+  gone: string[];
+}
+
+/** Nodes walked when unlinking removed annotations from the rest of the file. */
+const MAX_UNLINK = 5_000_000;
+
+/**
+ * Take a plan's annotations off the page, their form fields out of the form, and every other
+ * reference to them out of the file (a reply's /IRT on another page, a structure element's
+ * object reference, the form's calculation order...), so nothing keeps them, or what they hold,
+ * reachable. The sweep before saving then drops them and whatever only they reached: link
+ * targets and actions, field values, appearance streams, pop-up text, attached files.
+ */
+export function removeAnnotations(
+  doc: PDFDocument,
+  page: PDFPage,
+  pageIndex: number,
+  plan: AnnotationPlan,
+  areas: Rect[],
+): AnnotationRemoval {
+  const ctx = doc.context;
+  const result: AnnotationRemoval = { page: pageIndex, areas, gone: [] };
+  if (plan.annots.length === 0) return result;
+  if (plan.locked) throw new PdfToolsError('internal', 'An annotation plan was locked.');
+  const raw = page.node.get(PDFName.of('Annots'));
+  const list = ctx.lookup(raw);
+  if (!(list instanceof PDFArray)) throw new PdfToolsError('internal', 'Annotations moved.');
+  const drop = new Set(plan.annots.map((a) => a.index));
+  for (let i = list.size() - 1; i >= 0; i--) if (drop.has(i)) list.remove(i);
+  if (list.size() === 0) page.node.delete(PDFName.of('Annots'));
+
+  const dead = new Set(plan.annots.flatMap((a) => (a.ref ? [String(a.ref)] : [])));
+  const widgets = plan.annots.filter((a) => a.subtype === 'Widget');
+  if (widgets.length > 0) {
+    for (const k of dropFields(doc, dead, 'redact')) dead.add(k);
+  }
+  // Object references (a tagged file's link to the annotation) go with what they point at.
+  const isObjr = (d: PDFDict) => {
+    const obj = d.get(PDFName.of('Obj'));
+    return obj instanceof PDFRef && dead.has(String(obj));
+  };
+  for (const [ref, obj] of ctx.enumerateIndirectObjects()) {
+    if (obj instanceof PDFDict && isObjr(obj)) dead.add(String(ref));
+  }
+  const isDead = (v: PDFObject | undefined) =>
+    (v instanceof PDFRef && dead.has(String(v))) || (v instanceof PDFDict && isObjr(v));
+  let steps = 0;
+  const tooComplex = () =>
+    new PdfToolsError(
+      'too_large',
+      'This PDF is too complex to remove the links, comments or form fields under a redaction box safely.',
+    );
+  for (const [ref, top] of ctx.enumerateIndirectObjects()) {
+    if (dead.has(String(ref))) continue;
+    const stack: PDFObject[] = [top instanceof PDFStream ? top.dict : top];
+    while (stack.length > 0) {
+      if (++steps > MAX_UNLINK) throw tooComplex();
+      const o = stack.pop()!;
+      if (o instanceof PDFArray) {
+        for (let i = o.size() - 1; i >= 0; i--) {
+          const e = o.get(i);
+          if (isDead(e)) o.remove(i);
+          else if (e instanceof PDFDict || e instanceof PDFArray) stack.push(e);
+        }
+      } else if (o instanceof PDFDict) {
+        for (const [k, v] of o.entries()) {
+          if (isDead(v)) o.delete(k);
+          else if (v instanceof PDFDict || v instanceof PDFArray) stack.push(v);
+        }
+      }
+    }
+  }
+  result.gone = [...dead];
+  return result;
+}
+
+/** After saving: no annotation of the page touches a box, and nothing removed is in the file. */
+export function verifyAnnotationsGone(out: PDFDocument, r: AnnotationRemoval): void {
+  const fail = (why: string) => {
+    throw new PdfToolsError(
+      'internal',
+      `A redaction could not be verified (${why}), so no file was made.`,
+    );
+  };
+  const page = out.getPages()[r.page];
+  if (!page) return fail('a page is missing');
+  const rects = allAnnotationRects(page);
+  if (rects === 'unreadable') fail('the page’s annotations can’t be read');
+  else if (rects.some((a) => r.areas.some((b) => overlaps(a, b)))) {
+    fail('a link, comment or form field is still under a box');
+  }
+  for (const key of r.gone) {
+    const [num, gen] = key.split(' ').map(Number);
+    if (out.context.lookup(PDFRef.of(num!, gen!)) !== undefined) {
+      fail('a link, comment or form field that was under a box is still in the file');
+    }
   }
 }
 
@@ -107,14 +394,15 @@ export function underBox(
   text: PageText,
   box: Rect,
 ): { runs: Run[]; blockers: Blocker[] } {
-  const area = pad(box, REDACT_PAD);
+  const area = padRect(box, REDACT_PAD);
   const blockers = new Set<Blocker>();
   const interp = text.interpretation;
   if (!text.content || text.refuse || interp.refuse) blockers.add('unreadable');
   if (interp.paints.some((p) => overlaps(p, area))) blockers.add('drawing');
   if (interp.forms.some((f) => overlaps(f, area))) blockers.add('graphics');
-  const annots = allAnnotationRects(page);
-  if (annots === 'unreadable' || annots.some((a) => overlaps(a, area))) blockers.add('annotation');
+  // Annotations under the box are taken off the page with it, unless that can't be done
+  // without leaving what is under the box (amendment 1).
+  if (annotationsUnder(page.doc, page, [area]).locked) blockers.add('annotation');
   const hit = interp.runs.filter((r) => overlaps(quadRect(r.quad), area));
   const groups = new Set(hit.flatMap((r) => (r.group === null ? [] : [r.group])));
   const hits = new Set(hit);
@@ -294,14 +582,21 @@ function annotRefs(page: PDFPage): string[] {
  * Take the page's form fields out of the form: widgets that were on the page, and fields left
  * with no widgets. Throws when the form can't be walked, rather than leave a field's value.
  */
-function dropFields(doc: PDFDocument, gone: Set<string>): void {
+function dropFields(
+  doc: PDFDocument,
+  gone: Set<string>,
+  why: 'picture' | 'redact' = 'picture',
+): Set<string> {
   const ctx = doc.context;
+  const removed = new Set<string>();
   const acro = ctx.lookup(doc.catalog.get(PDFName.of('AcroForm')));
-  if (acro === undefined) return;
+  if (acro === undefined) return removed;
   const fail = () => {
     throw new PdfToolsError(
       'invalid_input',
-      'This file’s form can’t be read, so its page can’t be turned into a picture safely.',
+      why === 'picture'
+        ? 'This file’s form can’t be read, so its page can’t be turned into a picture safely.'
+        : 'This file’s form can’t be read, so a form field under a redaction box can’t be removed safely.',
     );
   };
   if (!(acro instanceof PDFDict)) fail();
@@ -310,7 +605,6 @@ function dropFields(doc: PDFDocument, gone: Set<string>): void {
   form.delete(PDFName.of('XFA'));
   form.delete(PDFName.of('NeedsRendering'));
   let steps = 0;
-  const removed = new Set<string>();
   /** Prune an array of field refs; true when the array ends up empty. */
   const prune = (arr: PDFArray, depth: number): boolean => {
     if (depth > 64) fail();
@@ -344,6 +638,7 @@ function dropFields(doc: PDFDocument, gone: Set<string>): void {
       if (e instanceof PDFRef && removed.has(String(e))) order.remove(i);
     }
   }
+  return removed;
 }
 
 /** What turning a page into a picture leaves to check after saving. */

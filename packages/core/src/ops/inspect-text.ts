@@ -11,7 +11,14 @@ import { forFile, loadPdf } from '../pdf.ts';
 import type { OpContext, OpOutput } from '../protocol.ts';
 import { fromUserSpace, visualPage } from '../stamp.ts';
 import { versionsDisagree } from '../content/versions.ts';
-import { allAnnotationRects } from '../content/redact.ts';
+import {
+  type AnnotationKind,
+  annotationsUnder,
+  otherPagesAnnots,
+  padRect,
+  pageAnnotations,
+  REDACT_PAD,
+} from '../content/redact.ts';
 
 export interface InspectTextArgs {
   file: { name: string; bytes: ArrayBuffer };
@@ -82,6 +89,16 @@ export interface PageFont {
   wordSpacing: boolean;
 }
 
+/** An annotation's place on the page, what it is, and whether redaction can take it off alone. */
+export interface PageAnnotationBox extends FractionBox {
+  kind: AnnotationKind;
+  /**
+   * A text-only redaction box can't take it off the page (it is also on another page, or a
+   * form field whose value shows elsewhere too): a box over it needs the page as a picture.
+   */
+  locked: boolean;
+}
+
 export interface PageTextInfo {
   index: number;
   /** SHA-256 of the page's decoded content: removals must name the same content. */
@@ -96,8 +113,11 @@ export interface PageTextInfo {
    * page. A redaction box over one needs the page turned into a picture.
    */
   drawn: FractionBox[];
-  /** Every annotation (form field, comment, link), shown or not; the whole page if unreadable. */
-  annotations: FractionBox[];
+  /**
+   * Every annotation (form field, comment, link), shown or not; the whole page, locked, if
+   * they can't be read. A text-only redaction box takes the ones it touches off the page.
+   */
+  annotations: PageAnnotationBox[];
   /**
    * Other pages (0-based) that draw some of the same content streams. Removing text writes a
    * new stream for this page only, so the text stays on those pages.
@@ -256,11 +276,18 @@ export async function inspectPage(
     boxOf([toFractions(page, x1!, y1!), toFractions(page, x2!, y2!)]);
   const graphics = text.interpretation.forms.map(area);
   const drawn = text.interpretation.paints.map((p) => clampBox(area(p)));
-  const rects = allAnnotationRects(page);
-  const annotations =
-    rects === 'unreadable'
-      ? [{ x: 0, y: 0, width: 1, height: 1 }]
-      : rects.map((r) => clampBox(area(r)));
+  const annots = pageAnnotations(page);
+  const others =
+    annots === 'unreadable' || annots.length === 0 ? undefined : otherPagesAnnots(page.doc, page);
+  const annotations: PageAnnotationBox[] =
+    annots === 'unreadable'
+      ? [{ x: 0, y: 0, width: 1, height: 1, kind: 'other', locked: true }]
+      : annots.map((a) => ({
+          ...clampBox(area(a.rect)),
+          kind: a.kind,
+          locked:
+            annotationsUnder(page.doc, page, [padRect(a.rect, REDACT_PAD)], others).locked !== null,
+        }));
   return {
     index,
     hash: await sha256(text.content ?? new Uint8Array(0)),

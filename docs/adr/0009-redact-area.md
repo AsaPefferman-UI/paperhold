@@ -1,7 +1,8 @@
 # 0009: Redact an area (text-only removal, or the page as a picture)
 
 - Status: accepted. Built on `feat/edit-redact`; the fourth independent review passed (see
-  "Review gate"). Not certified redaction
+  "Review gate"). Not certified redaction. Amended 2026-12-15 (amendment 1: annotations under a
+  box), which has not had an independent review yet
 - Date: 2026-12-09
 
 ## Context
@@ -31,7 +32,8 @@ checks its content hash, and refuses with a typed error when any of these touche
 - a form XObject's box (a form whose box can't be read, or any XObject that is not an image, counts
   as the whole page: it could draw anywhere);
 - any annotation, hidden ones and pop-ups included (they hold their own text), or an unreadable
-  `/Annots`;
+  `/Annots`. Amendment 1 changes this: annotations under the box are now taken out of the file,
+  and only one that can't be taken out on its own blocks the text-only way;
 - text that can't be removed, or a page whose content can't be read.
 
 The runs under the box are removed whole, with any run they share replacement text with (a run
@@ -198,6 +200,82 @@ pdf.js shows is checked (another viewer reading a damaged file differently could
 else), other pages, bookmarks, attachments and metadata are not touched, and this is not
 certified redaction.
 
+## Amendment 1 (2026-12-15): annotations under a box
+
+### Context
+
+Annotations (links, form fields, comments, attached files, media) are not page content: viewers
+draw them on top, and each one carries what it shows and more (a link's address and actions, a
+field's value, a comment's text and replies, an appearance stream that can draw any text). The
+text-only way refused any annotation under a box, so one link over a line of text forced the
+whole page into a picture, losing its text layer and every other link and field on it. A cover
+box hides none of them: it gets a warning and nothing more.
+
+### Decision: redaction boxes
+
+**Text-only way: remove, don't flatten.** Every annotation whose `/Rect` touches a box (padded by
+one point, as for content) is taken out of the file whole, whatever it is and whether it is shown
+or hidden. Flattening it into the page would put its appearance into page content under the box,
+which the text-only way would then have to remove again and can't (an appearance is a form
+XObject): that is what the picture way is for. Per subtype:
+
+| Subtype | What happens |
+| --- | --- |
+| `Link` | Removed, with its action and every `/Next` action after it (URI, GoTo, GoToR, Launch, JavaScript, named), and its destination. |
+| `Widget` (form field) | Removed. Its field leaves `/AcroForm` (`/Fields`, `/CO`, its parent's `/Kids`) once it has no widget left, so its value goes; `/XFA` and `/NeedsRendering` are dropped, as for a picture (XFA holds every field's data apart from the page). Refused, so the page needs the picture way, when the field keeps a widget outside the box (on this page or another: a second copy, another radio button of the group) or an ancestor field holds a value it inherits: the value would stay and still show. |
+| Comments (`Text`, `FreeText`, `Line`, `Square`, `Circle`, `Polygon`, `PolyLine`, text markup, `Stamp`, `Caret`, `Ink`, `Redact`) | Removed with their thread on the page: their `/Popup`, and every annotation that replies to one of them (`/IRT`), and replies to those. |
+| `Popup` | Removed with the annotation whose text it shows (`/Parent`) and that one's thread: the pop-up's words are that annotation's `/Contents`. |
+| Everything else (`FileAttachment`, `Sound`, `Movie`, `Screen`, `3D`, `RichMedia`, `Watermark`, `PrinterMark`, `TrapNet`, unknown) | Removed. An attached file or media goes with it unless the document lists it elsewhere (the `/EmbeddedFiles` name tree), which stays out of reach as before. |
+
+Refused (the page needs the picture way): an unreadable `/Annots` or entry; an annotation, or one
+of its thread, that another page's `/Annots` also lists, or a `/Annots` array shared with another
+page (removing it would change that page); a form that can't be walked.
+
+**Nothing else may keep them.** After taking them off the page, every other reference to a
+removed annotation or field is taken out of the file: an array drops the entry, a dictionary the
+key, and a structure tree object reference (`OBJR`) to one is dropped with it, so a tagged file
+keeps its tree, without the link. A reply on another page stays there but loses its `/IRT`; an
+action that names a removed annotation loses that name. The walk is bounded (5 million nodes,
+then `too_large`). The sweep before saving then drops the annotations and whatever only they
+reached: appearance streams, actions, field values, pop-up text, attached files.
+
+**Checked after saving**: no annotation of the page touches a box; no removed annotation, field
+or object reference is in the file; and (as for every removal) every object in the file is
+reachable, so nothing only they reached can stay as an orphan. The editor's pixel check renders
+the page with annotations, so one left under a box would also show there. The op reports what it
+removed, by kind (`EditResult.removedAnnotations`), and `inspectText` says for each annotation
+what it is and whether a box over it needs the picture way (`kind`, `locked`), so the editor
+says before saving what will go.
+
+**Picture way: unchanged, and it is the flattening.** The editor's picture includes annotations
+as pdf.js draws them (black under the boxes) and every annotation of the page is dropped and
+checked gone (see above).
+
+**Limits, said in the docs.** Annotations are matched by `/Rect`, as pdf.js draws them; some
+viewers draw a note icon with NoZoom or NoRotate a little outside it. A removed annotation is
+removed whole, also the part outside the box (as for text runs). An appearance stream that a kept
+annotation elsewhere also uses stays (it shows there). Replies on other pages, the same words in
+other annotations, bookmarks, attachments and metadata are not touched.
+
+### Decision: cover boxes
+
+Unchanged: a cover only hides, and the editor warns when one overlaps an annotation; the warning
+now also says the annotation still works and points to Redact area. Removing covered annotations
+is not clearly expected: people cover a logo, a stamp or old wording and keep the link, the field
+to fill in or the comment beside it, and taking out a working link or a field with its value
+without asking can't be undone from the saved file. Rejected: removing only covered links. Fields
+and comments would still stay, and it would make Cover a partial redaction tool without
+redaction's checks, which blurs the line ADR 0008 draws between hiding and removing.
+
+### Review
+
+This widens what the text-only way accepts, so it needs an independent review before it is
+released, as the original gate did. The attacks (a link's URI and chained actions, a filled field
+with its appearance and XFA, a radio group, pop-up threads, appearance streams, a hidden note, an
+annotation written inside `/Annots`, an attached file, structure references and a reply on
+another page, and every refusal) are tests in `packages/core/test/redact-annotations.test.ts`,
+and the fuzzer redacts over random annotations of an annotated file (`auto: 'annots'`).
+
 ## Alternatives rejected
 
 - **Black box plus text removal, always.** Leaves pictures, outlines, form XObjects and fields
@@ -214,7 +292,8 @@ certified redaction.
 ## Consequences
 
 - The content reader is a little more expensive (painted areas are tracked on every page read).
-- `inspectText` returns `drawn` and `annotations` for every page.
+- `inspectText` returns `drawn` and `annotations` (with each one's kind and whether it can be
+  removed on its own, amendment 1) for every page.
 - A pictured page loses its text layer and tags; a pictured page's annotations and fields are
   lost, including ones far from the box. This is said before saving.
 - Pictures are drawn with pdf.js's preview limits: an embedded image over 64 million pixels is

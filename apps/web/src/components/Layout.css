@@ -149,6 +149,21 @@
     }
   }
 
+  /* The words after the first in a group tab's label: off screen (but read out) on the
+     narrowest phones, where four full labels overflow the row. */
+  .tab-label-more {
+    white-space: pre;
+
+    @media (max-width: 26rem) {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+      white-space: nowrap;
+    }
+  }
+
   .tab-link {
     position: relative;
     isolation: isolate;

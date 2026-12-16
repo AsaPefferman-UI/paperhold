@@ -5,7 +5,7 @@
     margin: var(--space-3) 0 0;
     padding: 0;
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(min(8rem, 45%), 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(min(11rem, 45%), 1fr));
     gap: var(--space-4);
   }
 
@@ -26,6 +26,12 @@
 
     &[data-dragging] {
       opacity: 0.5;
+    }
+
+    /* Editable tiles: a header row for the number tab and Delete, so neither covers the page. */
+    &:has(.page-delete) {
+      container-type: inline-size;
+      padding-top: calc(2.75rem + var(--space-1));
     }
   }
 
@@ -69,14 +75,32 @@
     }
   }
 
+  /* Move earlier, rotate left, rotate right, move later: one row where the tile has room. */
   .page-actions {
     display: flex;
     flex-wrap: wrap;
     justify-content: center;
 
     & .icon-button {
-      width: 2.25rem;
+      width: 2.75rem;
       height: 2.75rem;
+    }
+
+    /* Two tiles a row on a phone: narrower buttons keep the four in one row (still 44px tall). */
+    @container (max-width: 12rem) {
+      & .icon-button {
+        width: 2rem;
+      }
+    }
+  }
+
+  .page-delete {
+    position: absolute;
+    top: var(--space-1);
+    right: var(--space-1);
+
+    &:hover {
+      color: var(--danger);
     }
   }
 }

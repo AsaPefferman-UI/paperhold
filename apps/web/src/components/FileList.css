@@ -39,6 +39,13 @@
     @media (max-width: 30rem) {
       grid-template-areas: 'tab name name' 'tab meta actions';
     }
+
+    /* The file the last run failed on: a danger edge, with the reason on the row (in words and
+       an icon, never the colour alone). */
+    &[data-failed] {
+      border-color: var(--danger);
+      background: var(--danger-tint);
+    }
   }
 
   .single-file {
@@ -61,6 +68,13 @@
   .note {
     margin-left: var(--space-2);
     color: var(--danger);
+  }
+
+  .note-failed {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-1);
+    font-weight: 600;
   }
 
   .row-actions {

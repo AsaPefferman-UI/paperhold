@@ -63,7 +63,7 @@ export function Layout({ path, children }: { path: string; children: ReactNode }
                       data-current={current || undefined}
                       onClick={() => setOpen(expanded ? null : String(i))}
                     >
-                      {g.tab}
+                      <TabLabel text={g.tab} />
                       <Icon name="chevronDown" size={16} />
                     </button>
                     <ul className="tab-menu" id={id} hidden={!expanded}>
@@ -94,10 +94,27 @@ export function Layout({ path, children }: { path: string; children: ReactNode }
       </main>
       <footer className="footer">
         <p>
-          Free and open source under <a href={SITE.repoUrl}>AGPL-3.0</a>. Every tool runs in your
-          browser; your files are never uploaded. <Link href="/privacy">How to verify</Link>.
+          {/* The privacy promise is already under every tool's name; the footer links the proof. */}
+          Free and open source under <a href={SITE.repoUrl}>AGPL-3.0</a>.{' '}
+          <Link href="/privacy">How to check that nothing is uploaded</Link>.
         </p>
       </footer>
     </>
+  );
+}
+
+/**
+ * A group tab's label. On the narrowest phones only its first word shows ("Sign" for "Sign &
+ * secure"), so all four tabs fit the row; the rest stays for screen readers, so the name still
+ * contains the word shown.
+ */
+function TabLabel({ text }: { text: string }) {
+  const space = text.indexOf(' ');
+  if (space < 0) return <>{text}</>;
+  return (
+    <span>
+      {text.slice(0, space)}
+      <span className="tab-label-more">{text.slice(space)}</span>
+    </span>
   );
 }

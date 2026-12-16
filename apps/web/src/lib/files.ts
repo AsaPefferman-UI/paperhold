@@ -47,3 +47,24 @@ export function moveItem<T>(items: readonly T[], from: number, to: number): T[] 
 
 export const isImage = (f: File) =>
   f.type.startsWith('image/') || /\.(jpe?g|png|gif|bmp|webp|heic|heif|avif)$/i.test(f.name);
+
+/**
+ * The file an error names: ops that take several files start their message with the file's
+ * name ("scan.pdf: This file is not a PDF."). The longest matching name wins, so "a.pdf" doesn't
+ * claim an error about "data.pdf". Undefined when no file is named.
+ */
+export function failedFile(
+  files: readonly PickedFile[],
+  message: string,
+): { id: string; reason: string } | undefined {
+  let best: PickedFile | undefined;
+  for (const f of files) {
+    if (
+      message.startsWith(`${f.file.name}: `) &&
+      f.file.name.length > (best?.file.name.length ?? -1)
+    ) {
+      best = f;
+    }
+  }
+  return best && { id: best.id, reason: message.slice(best.file.name.length + 2) };
+}

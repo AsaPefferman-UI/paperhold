@@ -81,13 +81,13 @@ export function Feedback({ error }: { error?: ErrorCode }) {
           <p className="feedback-ask">
             {error ? (
               <>
-                <strong>Something went wrong?</strong> There's no tracking here, so I only find out
-                if you tell me.
+                <strong>Something went wrong?</strong> There's no tracking here, so we only find out
+                if you tell us.
               </>
             ) : (
               <>
-                <strong>No tracking runs here</strong>, so the only way I know this tool works is if
-                you tell me.
+                <strong>No tracking runs here</strong>, so the only way we know this tool works is
+                if you tell us.
               </>
             )}
           </p>
@@ -115,7 +115,7 @@ export function Feedback({ error }: { error?: ErrorCode }) {
       ) : (
         <div className="stack" role="status">
           <p className="feedback-thanks">
-            Thanks, that's counted. Can you tell me what happened? It takes a minute and helps me
+            Thanks, that's counted. Can you tell us what happened? It takes a minute and helps us
             fix it.
           </p>
           <div className="cluster">

@@ -1,5 +1,6 @@
 import { formatBytes } from '@pdf-tools/core';
 import type { ReactNode } from 'react';
+import type { ErrorCode } from '@pdf-tools/core';
 import type { OperationState } from '../lib/useOperation.ts';
 import { Feedback } from './Feedback.tsx';
 import { Icon } from './Icon.tsx';
@@ -15,9 +16,19 @@ interface Props {
   resetLabel?: string;
   /** More actions shown with the result. */
   doneActions?: ReactNode;
+  /** What to do next after an error, when the tool knows better than the default for its code. */
+  errorHelp?: ReactNode;
   /** The primary action, shown when idle or after an error. */
   children: ReactNode;
 }
+
+/** A way forward for each kind of failure (PRODUCT.md: every failure gets one). */
+const NEXT_STEP: Partial<Record<ErrorCode, string>> = {
+  damaged: 'Try another copy of the file, or open it in a PDF reader and save it again first.',
+  timeout: 'Try again with fewer pages: Split PDF can cut it into parts.',
+  too_many_pages: 'Split PDF can cut it into smaller parts first.',
+  internal: 'Try again. If it happens again, report it below.',
+};
 
 /** The step after options: run, watch progress, cancel, then download or recover. */
 export function RunPanel({
@@ -27,6 +38,7 @@ export function RunPanel({
   onReset,
   resetLabel = 'Start over',
   doneActions,
+  errorHelp,
   children,
 }: Props) {
   if (state.status === 'running') {
@@ -82,7 +94,10 @@ export function RunPanel({
     <div className="run stack">
       {state.status === 'error' && (
         <p className="stamp stamp-error" role="alert">
-          <Icon name="alert" /> {state.error.message}
+          <Icon name="alert" />
+          <span>
+            {state.error.message} {errorHelp ?? NEXT_STEP[state.error.code]}
+          </span>
         </p>
       )}
       {children}

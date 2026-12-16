@@ -165,6 +165,11 @@ export interface AnnotationPlan {
   /** Entries of the page's /Annots to remove. */
   annots: PageAnnotation[];
   /**
+   * The form fields that go with them (found from each annotation's /Parent and field keys,
+   * whatever its /Subtype says), and the fields of the form tree they empty.
+   */
+  fields: PDFRef[];
+  /**
    * Why they can't be taken out without leaving what is under the box, or changing another
    * page: null when they can.
    */
@@ -215,13 +220,13 @@ export function annotationsUnder(
 ): AnnotationPlan {
   const ctx = doc.context;
   const all = pageAnnotations(page);
-  if (all === 'unreadable') return { annots: [], locked: 'unreadable' };
+  if (all === 'unreadable') return { annots: [], fields: [], locked: 'unreadable' };
   const gone = new Set(all.filter((a) => areas.some((r) => overlaps(a.rect, r))));
-  if (gone.size === 0) return { annots: [], locked: null };
+  if (gone.size === 0) return { annots: [], fields: [], locked: null };
   const byRef = new Map(all.flatMap((a) => (a.ref ? [[String(a.ref), a] as const] : [])));
   const goneRefs = () => new Set([...gone].flatMap((a) => (a.ref ? [String(a.ref)] : [])));
   const others = known ?? otherPagesAnnots(doc, page);
-  if (others.array) return { annots: [], locked: 'shared' };
+  if (others.array) return { annots: [], fields: [], locked: 'shared' };
   let locked: AnnotationLock | null = null;
   const refKey = (v: unknown) => (v instanceof PDFRef ? String(v) : null);
   // The thread: grow until nothing changes (at most once per annotation).
@@ -231,7 +236,6 @@ export function annotationsUnder(
     for (const a of [...gone]) {
       // Its pop-up, and the annotation a pop-up shows.
       for (const key of ['Popup', 'Parent']) {
-        if (a.subtype === 'Widget' && key === 'Parent') continue; // a field, not an annotation
         const k = refKey(a.dict.get(PDFName.of(key)));
         if (k === null) continue;
         const linked = byRef.get(k);
@@ -243,9 +247,9 @@ export function annotationsUnder(
     }
     for (const a of all) {
       if (gone.has(a)) continue;
-      const irt = refKey(a.dict.get(PDFName.of('IRT')));
-      const parent = a.subtype === 'Widget' ? null : refKey(a.dict.get(PDFName.of('Parent')));
-      if ((irt && refs.has(irt)) || (parent && refs.has(parent))) {
+      // A reply to one, a pop-up of one, or a comment whose pop-up is one.
+      const linked = ['IRT', 'Parent', 'Popup'].map((k) => refKey(a.dict.get(PDFName.of(k))));
+      if (linked.some((k) => k !== null && refs.has(k))) {
         gone.add(a);
         changed = true;
       }
@@ -253,31 +257,63 @@ export function annotationsUnder(
   }
   const refs = goneRefs();
   if ([...refs].some((k) => others.refs.has(k))) locked = 'shared';
-  // A form field's value goes with its last widget. If the field keeps a widget outside the
-  // box (here or on another page), or an ancestor holds a value for it, the value would stay.
-  for (const a of gone) {
-    if (a.subtype !== 'Widget') continue;
-    const parent = ctx.lookup(a.dict.get(PDFName.of('Parent')));
-    const terminal = a.dict.has(PDFName.of('T')) || !(parent instanceof PDFDict) ? null : parent;
-    if (a.dict.has(PDFName.of('Kids'))) locked ??= 'field-elsewhere';
-    if (terminal) {
-      const kids = ctx.lookup(terminal.get(PDFName.of('Kids')));
-      if (!(kids instanceof PDFArray)) locked ??= 'field-elsewhere';
-      else if (kids.asArray().some((k) => !(k instanceof PDFRef) || !refs.has(String(k)))) {
-        locked ??= 'field-elsewhere';
-      }
-    }
-    // Ancestors above the field itself may hold an inherited value.
-    let node = ctx.lookup((terminal ?? a.dict).get(PDFName.of('Parent')));
+  // A form field's value goes with its last widget. Which annotations are widgets is read from
+  // the field tree (a /Parent that is not an annotation, or field keys of its own), never from
+  // /Subtype. If the field keeps a widget outside the box (here or on another page), its /Kids
+  // don't list this one, or an ancestor holds a value or default it inherits, the value stays.
+  const fields = new Map<string, PDFRef>();
+  const annotLike = (d: PDFDict) => d.has(PDFName.of('Subtype')) || d.has(PDFName.of('Rect'));
+  // Keys only a field has (a comment's /T is its author, so /T alone says nothing).
+  const FIELD_KEYS = ['FT', 'V', 'DV', 'Ff', 'Opt'];
+  const inherits = (from: PDFObject | undefined) => {
+    let node = ctx.lookup(from);
     for (let d = 0; node instanceof PDFDict; d++) {
-      if (d > MAX_FIELD_DEPTH || node.has(PDFName.of('V'))) {
-        locked ??= 'field-elsewhere';
-        break;
+      if (d > MAX_FIELD_DEPTH || node.has(PDFName.of('V')) || node.has(PDFName.of('DV'))) {
+        return true;
       }
       node = ctx.lookup(node.get(PDFName.of('Parent')));
     }
+    return false;
+  };
+  for (const a of gone) {
+    const parentRaw = a.dict.get(PDFName.of('Parent'));
+    const parent = ctx.lookup(parentRaw);
+    const fieldKid = parent instanceof PDFDict && !annotLike(parent);
+    // An annotation's /Parent that is another annotation is its pop-up thread, handled above;
+    // one that is an annotation on no page of this thread may be a field drawn as a widget.
+    if (parent instanceof PDFDict && annotLike(parent) && a.subtype !== 'Popup') {
+      if (!(parentRaw instanceof PDFRef && byRef.has(String(parentRaw)))) {
+        locked ??= 'field-elsewhere';
+      }
+    }
+    const merged = FIELD_KEYS.some((k) => a.dict.has(PDFName.of(k)));
+    if (!fieldKid && !merged) continue;
+    if (!fieldKid || a.dict.has(PDFName.of('T'))) {
+      // The annotation is the field itself.
+      if (a.dict.has(PDFName.of('Kids'))) locked ??= 'field-elsewhere';
+      if (a.ref) fields.set(String(a.ref), a.ref);
+      if (inherits(parentRaw)) locked ??= 'field-elsewhere';
+      continue;
+    }
+    const kids = ctx.lookup((parent as PDFDict).get(PDFName.of('Kids')));
+    if (
+      !(parentRaw instanceof PDFRef) ||
+      !a.ref ||
+      !(kids instanceof PDFArray) ||
+      !kids.asArray().some((k) => k instanceof PDFRef && String(k) === String(a.ref)) ||
+      kids.asArray().some((k) => !(k instanceof PDFRef) || !refs.has(String(k)))
+    ) {
+      locked ??= 'field-elsewhere';
+      continue;
+    }
+    fields.set(String(parentRaw), parentRaw);
+    if (inherits((parent as PDFDict).get(PDFName.of('Parent')))) locked ??= 'field-elsewhere';
   }
-  return { annots: [...gone].sort((x, y) => x.index - y.index), locked };
+  return {
+    annots: [...gone].sort((x, y) => x.index - y.index),
+    fields: [...fields.values()],
+    locked,
+  };
 }
 
 /** What taking annotations off a page leaves to check after saving. */
@@ -287,6 +323,63 @@ export interface AnnotationRemoval {
   areas: Rect[];
   /** The removed annotations and the form fields that went with them: none may stay. */
   gone: string[];
+  /**
+   * Checks that don't use the plan's own lists. Values held by form fields that no page shows
+   * before the change: after it there may be no others (a field left behind by a widget).
+   */
+  orphansBefore: Set<string>;
+  /** The page's annotations and the thread links (/IRT, /Parent, /Popup) each had. */
+  links: Map<string, string[]>;
+}
+
+const THREAD_KEYS = ['IRT', 'Parent', 'Popup'];
+const MAX_ORPHAN_STEPS = 1_000_000;
+
+/**
+ * Objects holding a field value (/V or /DV) that no page shows: neither listed in a page's
+ * /Annots nor having a /Kids descendant that is. Past the bound, every value counts (so a check
+ * against an earlier result can't pass by running out).
+ */
+export function orphanFieldValues(doc: PDFDocument): Set<string> {
+  const ctx = doc.context;
+  const listed = new Set<string>();
+  for (const page of doc.getPages()) {
+    const list = ctx.lookup(page.node.get(PDFName.of('Annots')));
+    if (list instanceof PDFArray) {
+      for (const e of list.asArray()) if (e instanceof PDFRef) listed.add(String(e));
+    }
+  }
+  const out = new Set<string>();
+  let steps = 0;
+  for (const [ref, obj] of ctx.enumerateIndirectObjects()) {
+    if (!(obj instanceof PDFDict)) continue;
+    if (!obj.has(PDFName.of('V')) && !obj.has(PDFName.of('DV'))) continue;
+    const key = String(ref);
+    let shown = listed.has(key);
+    const stack: [PDFObject | undefined, number][] = [[obj.get(PDFName.of('Kids')), 0]];
+    const seen = new Set<string>([key]);
+    while (!shown && stack.length > 0) {
+      if (++steps > MAX_ORPHAN_STEPS) {
+        out.add(`${key} (bound)`);
+        break;
+      }
+      const [kids, depth] = stack.pop()!;
+      const arr = ctx.lookup(kids);
+      if (!(arr instanceof PDFArray) || depth > MAX_FIELD_DEPTH) continue;
+      for (const k of arr.asArray()) {
+        if (!(k instanceof PDFRef) || seen.has(String(k))) continue;
+        seen.add(String(k));
+        if (listed.has(String(k))) {
+          shown = true;
+          break;
+        }
+        const d = ctx.lookup(k);
+        if (d instanceof PDFDict) stack.push([d.get(PDFName.of('Kids')), depth + 1]);
+      }
+    }
+    if (!shown) out.add(key);
+  }
+  return out;
 }
 
 /** Nodes walked when unlinking removed annotations from the rest of the file. */
@@ -307,7 +400,24 @@ export function removeAnnotations(
   areas: Rect[],
 ): AnnotationRemoval {
   const ctx = doc.context;
-  const result: AnnotationRemoval = { page: pageIndex, areas, gone: [] };
+  const links = new Map<string, string[]>();
+  const all = pageAnnotations(page);
+  if (all !== 'unreadable') {
+    for (const a of all) {
+      if (!a.ref) continue;
+      links.set(
+        String(a.ref),
+        THREAD_KEYS.filter((k) => a.dict.get(PDFName.of(k)) instanceof PDFRef),
+      );
+    }
+  }
+  const result: AnnotationRemoval = {
+    page: pageIndex,
+    areas,
+    gone: [],
+    orphansBefore: plan.annots.length === 0 ? new Set() : orphanFieldValues(doc),
+    links,
+  };
   if (plan.annots.length === 0) return result;
   if (plan.locked) throw new PdfToolsError('internal', 'An annotation plan was locked.');
   const raw = page.node.get(PDFName.of('Annots'));
@@ -318,8 +428,10 @@ export function removeAnnotations(
   if (list.size() === 0) page.node.delete(PDFName.of('Annots'));
 
   const dead = new Set(plan.annots.flatMap((a) => (a.ref ? [String(a.ref)] : [])));
-  const widgets = plan.annots.filter((a) => a.subtype === 'Widget');
-  if (widgets.length > 0) {
+  // The fields go whether or not the form's /Fields reaches them: every other reference to them
+  // (the calculation order, an action naming them, a parent's /Kids) is cut below.
+  for (const f of plan.fields) dead.add(String(f));
+  if (plan.fields.length > 0) {
     for (const k of dropFields(doc, dead, 'redact')) dead.add(k);
   }
   // Object references (a tagged file's link to the annotation) go with what they point at.
@@ -381,6 +493,20 @@ export function verifyAnnotationsGone(out: PDFDocument, r: AnnotationRemoval): v
     const [num, gen] = key.split(' ').map(Number);
     if (out.context.lookup(PDFRef.of(num!, gen!)) !== undefined) {
       fail('a link, comment or form field that was under a box is still in the file');
+    }
+  }
+  // Independent of what the plan found: no form field value is newly left with nothing showing
+  // it (a field a widget under the box belonged to), and no annotation kept on the page lost a
+  // thread link (part of its thread was removed, so it was part of a thread under a box).
+  for (const key of orphanFieldValues(out)) {
+    if (!r.orphansBefore.has(key)) fail('a form field’s value was left behind in the file');
+  }
+  for (const [key, had] of r.links) {
+    const [num, gen] = key.split(' ').map(Number);
+    const kept = out.context.lookup(PDFRef.of(num!, gen!));
+    if (!(kept instanceof PDFDict)) continue;
+    if (had.some((k) => !(kept.get(PDFName.of(k)) instanceof PDFRef))) {
+      fail('a comment kept on the page lost part of its thread');
     }
   }
 }

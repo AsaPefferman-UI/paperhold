@@ -221,10 +221,10 @@ XObject): that is what the picture way is for. Per subtype:
 
 | Subtype | What happens |
 | --- | --- |
-| `Link` | Removed, with its action and every `/Next` action after it (URI, GoTo, GoToR, Launch, JavaScript, named), and its destination. |
-| `Widget` (form field) | Removed. Its field leaves `/AcroForm` (`/Fields`, `/CO`, its parent's `/Kids`) once it has no widget left, so its value goes; `/XFA` and `/NeedsRendering` are dropped, as for a picture (XFA holds every field's data apart from the page). Refused, so the page needs the picture way, when the field keeps a widget outside the box (on this page or another: a second copy, another radio button of the group) or an ancestor field holds a value it inherits: the value would stay and still show. |
-| Comments (`Text`, `FreeText`, `Line`, `Square`, `Circle`, `Polygon`, `PolyLine`, text markup, `Stamp`, `Caret`, `Ink`, `Redact`) | Removed with their thread on the page: their `/Popup`, and every annotation that replies to one of them (`/IRT`), and replies to those. |
-| `Popup` | Removed with the annotation whose text it shows (`/Parent`) and that one's thread: the pop-up's words are that annotation's `/Contents`. |
+| `Link` | Removed, and with it its action, every `/Next` action after it (URI, GoTo, GoToR, Launch, JavaScript, named), its `/AA` actions and its destination, unless something kept also uses that action object (see Limits). |
+| Form field widgets | Removed. Which annotations are widgets is read from the field tree, never from `/Subtype` (a widget may say anything there): an annotation whose `/Parent` is not an annotation is a widget of that field, and one with field keys of its own (`/FT`, `/V`, `/DV`, `/Ff`, `/Opt`) is a field itself. Its field is removed from the file wherever it is referenced (`/Fields`, `/CO`, a parent's `/Kids`, an action naming it, anything else; see below), not only when `/Fields` reaches it, so its value goes; `/XFA` and `/NeedsRendering` are dropped, as for a picture (XFA holds every field's data apart from the page). Refused, so the page needs the picture way, when the field keeps a widget outside the box (on this page or another: a second copy, another radio button of the group), when its `/Kids` doesn't list the widget (an empty or wrong `/Kids` can't prove the value shows nowhere else), when the widget is written inside `/Annots` rather than referenced, when an ancestor field holds a value or a default value (`/V` or `/DV`) it inherits, or when its `/Parent` is an annotation that isn't part of the page's thread. |
+| Comments (`Text`, `FreeText`, `Line`, `Square`, `Circle`, `Polygon`, `PolyLine`, text markup, `Stamp`, `Caret`, `Ink`, `Redact`) | Removed with their thread on the page: their `/Popup`, and every annotation that replies to one of them (`/IRT`), and replies to those. A comment's `/T` is its author, not a field name. |
+| `Popup` | Removed with the annotation whose text it shows, whichever side names the other: the pop-up's `/Parent`, or a comment whose `/Popup` is this pop-up. That annotation's thread goes too: the pop-up's words are its `/Contents`. |
 | Everything else (`FileAttachment`, `Sound`, `Movie`, `Screen`, `3D`, `RichMedia`, `Watermark`, `PrinterMark`, `TrapNet`, unknown) | Removed. An attached file or media goes with it unless the document lists it elsewhere (the `/EmbeddedFiles` name tree), which stays out of reach as before. |
 
 Refused (the page needs the picture way): an unreadable `/Annots` or entry; an annotation, or one
@@ -241,7 +241,11 @@ reached: appearance streams, actions, field values, pop-up text, attached files.
 
 **Checked after saving**: no annotation of the page touches a box; no removed annotation, field
 or object reference is in the file; and (as for every removal) every object in the file is
-reachable, so nothing only they reached can stay as an orphan. The editor's pixel check renders
+reachable, so nothing only they reached can stay as an orphan. Two more checks don't use the
+lists the op made, so a field or thread member it failed to find is still caught: no object
+holding a field value (`/V` or `/DV`) is left with nothing on any page showing it, unless it was
+already so in the file as opened; and no annotation kept on the page lost a thread link (`/IRT`,
+`/Parent`, `/Popup`), which would mean part of its thread was removed and it stayed. The editor's pixel check renders
 the page with annotations, so one left under a box would also show there. The op reports what it
 removed, by kind (`EditResult.removedAnnotations`), and `inspectText` says for each annotation
 what it is and whether a box over it needs the picture way (`kind`, `locked`), so the editor
@@ -253,8 +257,11 @@ checked gone (see above).
 
 **Limits, said in the docs.** Annotations are matched by `/Rect`, as pdf.js draws them; some
 viewers draw a note icon with NoZoom or NoRotate a little outside it. A removed annotation is
-removed whole, also the part outside the box (as for text runs). An appearance stream that a kept
-annotation elsewhere also uses stays (it shows there). Replies on other pages, the same words in
+removed whole, also the part outside the box (as for text runs). An object a removed annotation
+shares with something kept stays, because the kept one still uses it: an appearance stream another
+annotation also draws, or an action object another link also runs, or that the document's
+`/Names /JavaScript` tree also lists (the action, its address or its script then stays in the
+file). Neither is under the box any more, but its words are still in the file. Replies on other pages, the same words in
 other annotations, bookmarks, attachments and metadata are not touched.
 
 ### Decision: cover boxes
@@ -270,7 +277,21 @@ redaction's checks, which blurs the line ADR 0008 draws between hiding and remov
 ### Review
 
 This widens what the text-only way accepts, so it needs an independent review before it is
-released, as the original gate did. The attacks (a link's URI and chained actions, a filled field
+released, as the original gate did.
+
+**First review (2026-12-15): failed.** An independent agent found five ways a text-only save kept
+a secret while the op's own check passed, all from deciding too narrowly what goes with a removed
+annotation: a widget's field with `/V` and an empty `/Kids` stayed in `/Fields` (the widget
+inherited its value); a field referenced from `/CO` or from a kept link's Hide action but not from
+`/Fields` was never cut loose; a widget whose `/Subtype` was a string was not treated as one, so
+its field stayed; and a pop-up under the box named only by a kept comment's `/Popup` left the
+comment, and its text, in place. All are fixed as described above (fields found from the field
+tree and removed wherever referenced, `/Kids` that don't list the widget refused, `/Popup` links
+followed both ways, `/DV` on ancestors refused), and the two checks that don't use the op's lists
+were added. Its attacks, and the ones that held (chained and `/AA` actions, a split radio group,
+`/Opt`, array `/XFA`, a pop-up on another page, structure references, odd rects, an incremental
+update) and the two shared-action limits, are tests in
+`packages/core/test/redact-annotations-review.test.ts`. A second review is required. The attacks (a link's URI and chained actions, a filled field
 with its appearance and XFA, a radio group, pop-up threads, appearance streams, a hidden note, an
 annotation written inside `/Annots`, an attached file, structure references and a reply on
 another page, and every refusal) are tests in `packages/core/test/redact-annotations.test.ts`,

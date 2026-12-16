@@ -23,6 +23,7 @@ import {
   verifyAnnotationsGone,
   type Rect,
 } from '../src/content/redact.ts';
+import { sweepUnreachable } from '../src/content/remove.ts';
 import { runOp } from '../src/dispatch.ts';
 import type { EditItem, EditResult } from '../src/ops/edit.ts';
 import type { InspectTextResult, PageTextInfo } from '../src/ops/inspect-text.ts';
@@ -465,6 +466,36 @@ describe('text-only redaction refuses what it can’t take out alone', () => {
     await refused(redact(bytes));
   });
 
+  it('a field whose parent holds a default value (/DV) it inherits', async () => {
+    const bytes = await file((doc, [page]) => {
+      const ctx = doc.context;
+      const group = ctx.register(ctx.obj({ T: PDFString.of('g'), DV: PDFString.of('DEFAULT') }));
+      const field = annot(doc, page!, {
+        Subtype: 'Widget',
+        FT: 'Tx',
+        T: PDFString.of('a'),
+        Parent: group,
+        Rect: UNDER,
+      });
+      (ctx.lookup(group) as PDFDict).set(PDFName.of('Kids'), ctx.obj([field]));
+      acroForm(doc, [group]);
+    });
+    await refused(redact(bytes));
+  });
+
+  it('a comment with an author (/T) is not taken for a form field', async () => {
+    const bytes = await file((doc, [page]) => {
+      annot(doc, page!, {
+        Subtype: 'Text',
+        Rect: UNDER,
+        T: PDFString.of('AUTHOR'),
+        Contents: PDFString.of('NOTESECRET'),
+      });
+      acroForm(doc, [], { XFA: PDFString.of('kept-xfa') });
+    });
+    await expectGone(bytes, ['NOTESECRET', 'AUTHOR'], ['kept-xfa']);
+  });
+
   it('an annotation also listed on another page, or a shared /Annots array', async () => {
     let bytes = await file((doc, [page, page2]) => {
       const ref = annot(doc, page!, { Subtype: 'Text', Rect: UNDER, Contents: PDFString.of('S') });
@@ -555,11 +586,58 @@ describe('verifyAnnotationsGone', () => {
     expect(() => verifyAnnotationsGone(doc, { ...removal, page: 9 })).toThrow(/missing/);
   });
 
+  /** Remove a plan with parts left out (as a buggy plan would), sweep, save and load. */
+  async function doctored(
+    bytes: Uint8Array,
+    trim: (p: ReturnType<typeof annotationsUnder>) => void,
+  ) {
+    const doc = await PDFDocument.load(bytes);
+    const page = doc.getPage(0);
+    const plan = annotationsUnder(doc, page, [area]);
+    expect(plan.locked).toBeNull();
+    trim(plan);
+    const removal = removeAnnotations(doc, page, 0, plan, [area]);
+    sweepUnreachable(doc.context);
+    return { out: await PDFDocument.load(await doc.save()), removal };
+  }
+
+  it('catches a field value left behind, without the plan’s list of fields', async () => {
+    const bytes = await file((doc, [page]) => {
+      const ctx = doc.context;
+      const field = ctx.register(
+        ctx.obj({ FT: 'Tx', T: PDFString.of('ssn'), V: PDFString.of('FIELDSECRET') }),
+      );
+      const w = annot(doc, page!, { Subtype: 'Widget', Parent: field, Rect: UNDER });
+      (ctx.lookup(field) as PDFDict).set(PDFName.of('Kids'), ctx.obj([w]));
+      acroForm(doc, [field]);
+    });
+    const { out, removal } = await doctored(bytes, (p) => p.fields.splice(0));
+    expect(() => verifyAnnotationsGone(out, removal)).toThrow(/value was left behind/);
+  });
+
+  it('catches a kept comment that lost part of its thread', async () => {
+    const bytes = await file((doc, [page]) => {
+      const popup = annot(doc, page!, { Subtype: 'Popup', Rect: UNDER, Open: true });
+      annot(doc, page!, {
+        Subtype: 'Text',
+        Rect: [500, 100, 520, 120],
+        Contents: PDFString.of('POPUPSECRET'),
+        Popup: popup,
+      });
+    });
+    const { out, removal } = await doctored(bytes, (p) => {
+      p.annots = p.annots.filter((a) => a.subtype === 'Popup');
+    });
+    expect(() => verifyAnnotationsGone(out, removal)).toThrow(/lost part of its thread/);
+  });
+
   it('removeAnnotations refuses a locked plan', async () => {
     const doc = await PDFDocument.load(await file(() => {}));
     const page = doc.getPage(0);
     expect(() =>
-      removeAnnotations(doc, page, 0, { annots: [{} as never], locked: 'shared' }, [area]),
+      removeAnnotations(doc, page, 0, { annots: [{} as never], fields: [], locked: 'shared' }, [
+        area,
+      ]),
     ).toThrow();
   });
 });

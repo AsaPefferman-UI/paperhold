@@ -3,7 +3,7 @@
 // of the same bytes, and 1.6.0's check took those for old copies of the page.
 import { PDFDocument, PDFName, StandardFonts } from 'pdf-lib';
 import { describe, expect, it } from 'vitest';
-import { runOp } from '../src/dispatch.ts';
+import { runOp } from './run-op.ts';
 import type { InspectTextResult } from '../src/ops/inspect-text.ts';
 import { noopCtx, pageTexts } from './helpers.ts';
 

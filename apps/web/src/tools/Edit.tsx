@@ -1,6 +1,7 @@
 import {
   EDIT_LIMITS,
   PdfToolsError,
+  READ_TWO_WAYS,
   unsupportedCharacters,
   type EditArgs,
   type EditItem,
@@ -1410,9 +1411,16 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
       let source = original;
       if (removals.length > 0) {
         const copy = original.slice(0);
+        const edits = removals.map(withoutId);
+        const pages = await pageList(edits, signal);
         const out = await pool().run(
           'edit',
-          { file: { name: 'page.pdf', bytes: copy }, images: [], edits: removals.map(withoutId) },
+          {
+            file: { name: 'page.pdf', bytes: copy },
+            images: [],
+            edits,
+            ...(pages ? { pages } : {}),
+          },
           { transfer: [copy], ...(signal ? { signal } : {}) },
         );
         source = out.files[0]!.bytes.slice().buffer;
@@ -1439,6 +1447,39 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
     };
   };
 
+  /**
+   * pdf.js's page list (count and every page's object), which core requires with any removing
+   * edit and compares with its own: otherwise an edit could land on another page, or removed
+   * text stay on a page only one of them shows.
+   */
+  const pageList = async (edits: EditItem[], signal?: AbortSignal): Promise<EditArgs['pages']> => {
+    const removing = edits.some(
+      (e) =>
+        e.kind === 'redact' ||
+        e.kind === 'redactPage' ||
+        e.kind === 'removeText' ||
+        e.kind === 'rewriteText',
+    );
+    if (!removing) return undefined;
+    const { openDocument } = await import('../lib/thumbnails.ts');
+    const { readAhead } = await import('../lib/existingText.ts');
+    const d = await openDocument(await bytes!);
+    try {
+      const refs: [number, number, number][] = [];
+      const all = Array.from({ length: d.doc.numPages }, (_, i) => i);
+      const ref = async (p: number) => {
+        if (signal?.aborted) throw new PdfToolsError('cancelled');
+        const r = (await d.doc.getPage(p + 1)).ref;
+        if (!r) throw new PdfToolsError('internal');
+        return r;
+      };
+      for await (const [p, r] of readAhead(all, ref, 32)) refs.push([p, r.num, r.gen]);
+      return { count: d.doc.numPages, refs };
+    } finally {
+      await d.destroy();
+    }
+  };
+
   const go = () =>
     runLocal(async (signal, onProgress) => {
       const { args, transfer } = await prepare(signal);
@@ -1456,27 +1497,15 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
         // A redaction's text goes too, and is looked for elsewhere in the file.
         if (it.kind === 'redact') mark(it.page, underOf(it)?.runs ?? []);
       }
-      // Saving is most of the work when nothing is removed; otherwise reading the result back is.
-      const share = removed.size > 0 ? 0.4 : 1;
-      const redacted = [...new Set(items.flatMap((it) => (it.kind === 'redact' ? [it.page] : [])))];
-      // pdf.js and core must agree which page is which, or a box would land on another page.
-      let pages: EditArgs['pages'];
-      if (redacted.length > 0) {
-        const { openDocument } = await import('../lib/thumbnails.ts');
-        const d = await openDocument(await bytes!);
-        try {
-          const refs = await Promise.all(
-            redacted.map(async (p) => {
-              const r = (await d.doc.getPage(p + 1)).ref;
-              if (!r) throw new PdfToolsError('internal');
-              return [p, r.num, r.gen] as [number, number, number];
-            }),
-          );
-          pages = { count: d.doc.numPages, refs };
-        } finally {
-          await d.destroy();
-        }
-      }
+      // Saving is most of the work when nothing is removed; otherwise reading the result back is:
+      // the proof (every page of two files) gets the first half of the rest, checkRemoved the
+      // second.
+      const share = removed.size > 0 || picturePages.size > 0 ? 0.3 : 1;
+      const proofEnd = share + (1 - share) / 2;
+      // pdf.js and core must agree which page is which, or an edit would land on another page,
+      // or removed text would stay on a page only one of them shows: for any removal, core
+      // compares pdf.js's whole page list (count and every page's object) with its own.
+      const pages = await pageList(args.edits, signal);
       const out = await pool().run('edit', pages ? { ...args, pages } : args, {
         transfer,
         signal,
@@ -1491,28 +1520,63 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
           textBoxes.set(it.page, [...(textBoxes.get(it.page) ?? []), it]);
         }
       }
-      const checked = (p: number) => textBoxes.has(p) || picturePages.has(p);
-      if (textBoxes.size > 0 || picturePages.size > 0) {
-        // A second reader, on a copy saved for this check only: the same removals, with the
-        // text-only boxes left unpainted and nothing else added on the pages checked. Whatever
-        // pdf.js then draws inside a box was left behind, whichever reader read the page
-        // wrongly; and a page saved as a picture has no text at all.
-        const again = await prepare(signal);
-        const edits = again.args.edits.filter(
-          (e) =>
-            !checked(e.page) ||
-            e.kind === 'redact' ||
-            e.kind === 'removeText' ||
-            e.kind === 'rewriteText' ||
-            e.kind === 'redactPage',
+      const outcome = out.data as EditResult;
+      if (outcome.proof) {
+        // The removal proof (ADR 0009, 1.6.1), on a copy saved for checks only: the same
+        // removals, text-only boxes left unpainted, nothing added, and an edited line removed
+        // rather than rewritten. pdf.js must read it as the original minus exactly the runs core
+        // removed; otherwise core edited another document than the one shown. A save that only
+        // removes text is its own proof copy.
+        const onlyRemovals = args.edits.every((e) => e.kind === 'removeText');
+        let proofBytes = out.files[0]!.bytes;
+        let proofData = outcome.proof;
+        if (!onlyRemovals) {
+          const again = await prepare(signal);
+          const edits = again.args.edits.flatMap((e): EditItem[] =>
+            e.kind === 'rewriteText'
+              ? [{ kind: 'removeText', page: e.page, hash: e.hash, runs: [e.run] }]
+              : e.kind === 'redact' || e.kind === 'removeText' || e.kind === 'redactPage'
+                ? [e]
+                : [],
+          );
+          const proof = await pool().run(
+            'edit',
+            { ...again.args, edits, unpainted: true, ...(pages ? { pages } : {}) },
+            { transfer: again.transfer, signal },
+          );
+          proofBytes = proof.files[0]!.bytes;
+          proofData = (proof.data as EditResult).proof ?? { removedRuns: [] };
+        }
+        const removedBoxes = new Map<number, FractionBox[]>();
+        for (const { page, ids } of proofData.removedRuns) {
+          const runs = text.pages.get(page)?.runs ?? [];
+          removedBoxes.set(
+            page,
+            ids.map((id) => {
+              const run = runs.find((x) => x.id === id);
+              if (!run) throw new PdfToolsError('invalid_input', READ_TWO_WAYS);
+              return run.box;
+            }),
+          );
+        }
+        const { proveRemoval } = await import('../lib/proof.ts');
+        await proveRemoval(
+          await bytes!,
+          proofBytes,
+          {
+            removed: removedBoxes,
+            pictures: new Set(picturePages),
+          },
+          { signal, onProgress: (f) => onProgress(share + f * (proofEnd - share)) },
         );
-        const proof = await pool().run(
-          'edit',
-          { ...again.args, edits, unpainted: true, ...(pages ? { pages } : {}) },
-          { transfer: again.transfer, signal },
-        );
+        await checkUnderBoxes(proofBytes, onlyRemovals);
+      }
+      async function checkUnderBoxes(proofBytes: Uint8Array, own: boolean) {
+        if (textBoxes.size === 0 && picturePages.size === 0) return;
+        // Whatever pdf.js draws inside a box in the proof copy was left behind, whichever reader
+        // read the page wrongly; and a page saved as a picture has no text at all.
         const { openDocument, drawnUnder } = await import('../lib/thumbnails.ts');
-        const o = await openDocument(proof.files[0]!.bytes, true);
+        const o = await openDocument(own ? proofBytes.slice() : proofBytes, !own);
         try {
           for (const [p, boxes] of textBoxes) {
             if (
@@ -1588,9 +1652,15 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
         }
       }
       if (removed.size === 0) return out;
+      // Text the user added (new boxes and rewritten lines) may repeat removed words.
+      const added = new Map<number, string[]>();
+      for (const it of items) {
+        if (it.kind === 'text') added.set(it.page, [...(added.get(it.page) ?? []), it.text]);
+      }
       const check = await checkRemoved(await bytes!, out.files[0]!.bytes, removed, {
+        added,
         signal,
-        onProgress: (f) => onProgress(share + f * (1 - share)),
+        onProgress: (f) => onProgress(proofEnd + f * (1 - proofEnd)),
       });
       const data: SavedResult = { ...(out.data as EditResult), check };
       return { ...out, data };
@@ -1616,7 +1686,8 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
     async (signal) => {
       if (savedFile) return savedFile.blob.arrayBuffer();
       const { args, transfer } = await prepare();
-      const out = await pool().run('edit', args, { transfer, signal });
+      const pages = await pageList(args.edits, signal);
+      const out = await pool().run('edit', pages ? { ...args, pages } : args, { transfer, signal });
       return out.files[0]!.bytes.slice().buffer;
     },
     page,

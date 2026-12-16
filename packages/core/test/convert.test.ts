@@ -12,7 +12,7 @@ import {
 import { getDocument } from 'pdfjs-dist/legacy/build/pdf.mjs';
 import { describe, expect, it } from 'vitest';
 import { fixtureBuffer, readFixture } from '../fixtures/corpus.ts';
-import { runOp } from '../src/dispatch.ts';
+import { runOp } from './run-op.ts';
 import { jpegOrientation, orientationDegrees, sniffImage, unpredictPng } from '../src/images.ts';
 import { pdfToImages, type PageRenderer } from '../src/ops/pdf-to-images.ts';
 import type { OpContext } from '../src/protocol.ts';

@@ -201,3 +201,21 @@ removed; `ops/edit.ts` applies `removeText` items before drawing. The editor re-
 file with pdf.js (`apps/web/src/lib/existingText.ts`). Design and limits: ADR 0008. Redact area (text-only removal under a box, or the page replaced by a
 picture core checks): `packages/core/src/content/redact.ts`, ADR 0009.
 
+**Any caller of the edit op that removes something must run the removal proof before showing
+or offering the result.** Core edits what pdf-lib reads; a damaged file can be another document
+to pdf.js. A removing edit returns `EditResult.proof` (the runs removed, by id); the caller
+reads the original and the result with pdf.js (`readPage`), compares each page with
+`proofDifference` (`packages/core/src/proof.ts`), compares what each page without removals
+draws with `readDrawing` and `drawingDifference` (passing the document's optional content
+config, which decides at render time whether each `OC` marker's content shows; it also reads
+pdf.js's page `transparency` flag through `PDFPageProxy._startRenderPage`, not public API, and
+refuses a page whose flag doesn't arrive; the flag depends on the pages read before it, so
+every page, edited ones included, is read in order 1 to N in both files with `inOrder`), and
+refuses on any difference. The first gate refuses the shapes that make pdf.js's
+document-wide caches order-dependent (`orderProblem` in `content/versions.ts`). The editor
+does this in `apps/web/src/lib/proof.ts` (`proveRemoval`), which also renders the edited pages.
+The editor also sends pdf.js's page list (`EditArgs.pages`: count and every page's object) with
+every removing edit, and core refuses unless it is its own (`checkPages`). The proof checks that
+nothing else changed; that the removed text is gone is `checkRemoved`'s check. ADR 0009, "After
+release".
+

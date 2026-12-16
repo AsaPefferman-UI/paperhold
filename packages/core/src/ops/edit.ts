@@ -20,6 +20,7 @@ import {
   type PDFImage,
   PDFNumber,
   type PDFPage,
+  PDFRef,
   popGraphicsState,
   pushGraphicsState,
   rgb,
@@ -53,7 +54,10 @@ import {
   sweepUnreachable,
   verifyRemovals,
 } from '../content/remove.ts';
-import { versionsDisagree } from '../content/versions.ts';
+import { checkRefs, type RefReport, refsUnsafe } from '../content/refs.ts';
+import { READ_TWO_WAYS } from '../proof.ts';
+
+import { pictureProblem, readersDisagree, versionsDisagree } from '../content/versions.ts';
 import { PdfToolsError } from '../errors.ts';
 import { jpegOrientation, sniffImage, validatePng } from '../images.ts';
 import { baseName, PDF_MIME } from '../output.ts';
@@ -62,6 +66,10 @@ import { EDIT_LIMITS, LINE_HEIGHT, MARK_STROKES, shapeStroke, TEXT_ASCENT } from
 import type { OpContext, OpOutput } from '../protocol.ts';
 import { assertEncodable, toUserSpace, visualPage } from '../stamp.ts';
 import { listCharacters, unsupportedCharacters } from '../winansi.ts';
+
+/** The message when a page to turn into a picture shares fonts in a way pdf.js may conflate. */
+export const PICTURE_FONTS =
+  'A page to turn into a picture uses fonts that look like fonts on other pages to PDF readers, so turning it into a picture could change how those pages look. No file was made. Redact with text-only boxes instead, or save the file again in another PDF app first.';
 
 /** A hex colour, `#rrggbb`. */
 export type HexColor = string;
@@ -187,6 +195,22 @@ export interface EditResult {
   /** Pages turned into pictures (0-based). */
   pictures: number[];
   /**
+   * The removal proof this file needs before anyone may see it (`proofDifference`, proof.ts),
+   * or null when nothing was removed and no box was drawn. Core can't run pdf.js, so the caller
+   * must do three things:
+   * - pass `pages` (pdf.js's count and every page's object), so core can refuse a page list
+   *   that differs from its own;
+   * - read the original and a proof copy with pdf.js, and compare the page count and each
+   *   page's size and turn, then the content of every page (`readPage`,
+   *   `proofDifference`), with `removedRuns` as the text that may be gone and `pictures` as
+   *   the pages that may have no text, and what every page without removals draws
+   *   (`readDrawing`, `drawingDifference`);
+   * - search all the saved file's text on every page for the removed words (the editor's
+   *   `checkRemoved`).
+   * Offering the file without these defeats the 1.6.1 fix.
+   */
+  proof: { removedRuns: { page: number; ids: number[] }[] } | null;
+  /**
    * Other pages (0-based) that share a resources dictionary turning a page into a picture took
    * entries out of. The app compares them, drawn by pdf.js, with the original, and refuses on
    * any difference: what reading their content missed would show there, not leak.
@@ -210,8 +234,9 @@ export interface EditArgs {
   unpainted?: boolean;
   /**
    * The pages as the editor's reader (pdf.js) found them: how many, and the object number and
-   * generation of the ones edited. Readers can walk a damaged page tree differently; then a
-   * box drawn on one page would be applied to another, so the edit is refused.
+   * generation of every page, each index from 0 to count - 1 once. Required for any removing
+   * edit. Readers can walk a damaged page tree differently; then an edit on one page would land
+   * on another, or text would stay on a page only one reader shows, so the edit is refused.
    */
   pages?: { count: number; refs: [index: number, num: number, gen: number][] };
 }
@@ -520,6 +545,38 @@ function textLabel(text: string, page: number): string {
   return `Text “${first.length > 20 ? `${first.slice(0, 20)}…` : first}” on page ${page + 1}`;
 }
 
+/**
+ * Refuses unless the editor's page list (pdf.js's) is core's: the same count, every page from
+ * 0 to count - 1 named exactly once, and each the same object. A page only one reader sees, or
+ * pages in another order, refuse.
+ */
+export function checkPages(doc: PDFDocument, seen: NonNullable<EditArgs['pages']>): void {
+  const all = doc.getPages();
+  const named = new Set<number>();
+  const same =
+    seen !== null &&
+    typeof seen === 'object' &&
+    Array.isArray(seen.refs) &&
+    seen.count === all.length &&
+    seen.refs.length === seen.count &&
+    seen.refs.every((entry) => {
+      if (!Array.isArray(entry) || entry.length !== 3) return false;
+      const [index, num, gen] = entry;
+      if (!Number.isInteger(index) || named.has(index)) return false;
+      named.add(index);
+      return all[index]?.ref.objectNumber === num && all[index]?.ref.generationNumber === gen;
+    });
+  if (!same) {
+    throw bad('This file’s pages can be read in more than one way, so it can’t be edited safely.');
+  }
+}
+
+/**
+ * The edit op. When it removes anything (`redact`, `redactPage`, `removeText`, `rewriteText`),
+ * its result is not proven until the caller has compared pdf.js's reading of the original with
+ * its reading of the result (`EditResult.proof`): core reads what pdf-lib reads, and a damaged
+ * file can be another page to pdf.js. The editor always does so before offering a download.
+ */
 export async function edit(args: EditArgs, ctx: OpContext): Promise<OpOutput> {
   const unpainted = args.unpainted === true;
   const edits: unknown = args.edits;
@@ -533,23 +590,34 @@ export async function edit(args: EditArgs, ctx: OpContext): Promise<OpOutput> {
   }
 
   return forFile(args.file.name, async () => {
-    const doc = await loadPdf(args.file.bytes);
-    if (args.pages !== undefined) {
-      const seen = args.pages;
-      const all = doc.getPages();
-      const same =
-        Array.isArray(seen.refs) &&
-        seen.count === all.length &&
-        seen.refs.every(
-          ([index, num, gen]) =>
-            all[index]?.ref.objectNumber === num && all[index]?.ref.generationNumber === gen,
-        );
-      if (!same) {
-        throw bad(
-          'This file’s pages can be read in more than one way, so it can’t be edited safely.',
-        );
-      }
+    // pdf-lib's objects are compared with the cross-reference table pdf.js follows, and every
+    // reference must name an object exactly (content/versions.ts, content/refs.ts): otherwise a
+    // page, an annotation or a part of a page that the viewer shows could be another object, or
+    // nothing, to this op. Removal is refused when they could differ.
+    let refs: RefReport = { wrongGeneration: 0, missing: 0, tooLarge: false };
+    let readers: string | null = null;
+    const doc = await loadPdf(args.file.bytes, {
+      onReaders: (why) => (readers = why),
+      onRefs: (r) => (refs = r),
+    });
+    const removing = (edits as unknown[]).some((e) => {
+      const kind = (e as { kind?: unknown } | null)?.kind;
+      return (
+        kind === 'redact' ||
+        kind === 'redactPage' ||
+        kind === 'removeText' ||
+        kind === 'rewriteText'
+      );
+    });
+    if (removing && (refsUnsafe(refs) || readers !== null)) {
+      throw bad(READ_TWO_WAYS);
     }
+    // A removal needs the viewer's page list: without it, text could stay on a page only one
+    // reader shows (review 3).
+    if (removing && args.pages === undefined) {
+      throw bad('A removal needs the list of pages the viewer shows.');
+    }
+    if (args.pages !== undefined) checkPages(doc, args.pages);
     const pages = doc.getPages();
     const image = imageStore(doc, images as ArrayBuffer[]);
     const font = fontStore(doc);
@@ -586,6 +654,25 @@ export async function edit(args: EditArgs, ctx: OpContext): Promise<OpOutput> {
     }
     if (pictures.size > REDACT_LIMITS.pictures) {
       throw bad(`Too many pages turned into pictures (the limit is ${REDACT_LIMITS.pictures}).`);
+    }
+    if (pictures.size > 0) {
+      // pdf.js shares fonts between pages in caches for the whole document; strict rules keep
+      // a pictured page's fonts apart from every other page's (pictureProblem, review 12).
+      const root = doc.context.trailerInfo.Root;
+      let why: string | null;
+      try {
+        why =
+          root instanceof PDFRef
+            ? pictureProblem(
+                doc.context,
+                root,
+                [...pictures.keys()].map((n) => pages[n]!.node),
+              )
+            : 'the document has no /Root reference';
+      } catch {
+        why = 'the file could not be checked';
+      }
+      if (why !== null) throw bad(PICTURE_FONTS);
     }
 
     // Removals first: drawing adds content to the page, which would change its hash.
@@ -980,6 +1067,12 @@ export async function edit(args: EditArgs, ctx: OpContext): Promise<OpOutput> {
       bytes = await savePdf(doc);
       ctx.progress(0.85);
       const out = await loadPdf(bytes);
+      if (refsUnsafe(checkRefs(out.context)) || readersDisagree(bytes, out.context) !== null) {
+        throw new PdfToolsError(
+          'internal',
+          'The saved file names some of its parts in a way PDF readers can read differently. No file was made.',
+        );
+      }
       await verifyRemovals(out, checked);
       const outPages = out.getPages();
       for (const [i, r] of pictured) verifyPicture(out, outPages[i]!, r);
@@ -998,6 +1091,15 @@ export async function edit(args: EditArgs, ctx: OpContext): Promise<OpOutput> {
       removed,
       rewritten,
       pictures: [...pictured.keys()],
+      proof:
+        removals.size > 0 || pictured.size > 0 || redacts.length > 0
+          ? {
+              removedRuns: [...removals].map(([page, r]) => ({
+                page,
+                ids: r.removed.map((run) => run.id),
+              })),
+            }
+          : null,
       shared: [...new Set([...pictured.values()].flatMap((r) => r.shared))]
         .filter((p) => !pictured.has(p))
         .sort((a, b) => a - b),

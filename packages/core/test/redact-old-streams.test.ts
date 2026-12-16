@@ -10,7 +10,7 @@ import {
   PDFRawStream,
 } from 'pdf-lib';
 import { describe, expect, it } from 'vitest';
-import { runOp } from '../src/dispatch.ts';
+import { runOp } from './run-op.ts';
 import type { InspectTextResult } from '../src/ops/inspect-text.ts';
 import { noopCtx, pageTexts } from './helpers.ts';
 

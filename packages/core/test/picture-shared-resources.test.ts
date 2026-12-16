@@ -4,7 +4,8 @@
 // either removes the secret or refuses.
 import { PDFDict, PDFDocument, PDFName, StandardFonts } from 'pdf-lib';
 import { describe, expect, it } from 'vitest';
-import { runOp } from '../src/dispatch.ts';
+import { runOp } from './run-op.ts';
+import { READ_TWO_WAYS } from '../src/proof.ts';
 import type { EditItem, EditResult } from '../src/ops/edit.ts';
 import type { InspectTextResult, PageTextInfo } from '../src/ops/inspect-text.ts';
 import { noopCtx, pageTexts, renderPage } from './helpers.ts';
@@ -376,8 +377,11 @@ describe('picture way: what another page draws, read from its content', () => {
     );
   });
 
-  it('an image page 2 draws in a Type 3 glyph without resources (borrowing page 2’s) stays', async () => {
-    await keeps(
+  it('a Type 3 glyph without resources (borrowing page 2’s) is refused by the first gate', async () => {
+    // pdf.js builds Type 3 glyphs once for the document, with the resources of the page that
+    // loaded the font first, so this shape draws differently by page order: the first gate
+    // refuses any removal from it (1.6.1, orderProblem), before the picture way reads it.
+    const refused = pictured(
       await shared('BT /T3 20 Tf 72 300 Td (a) Tj ET', (doc, R) => {
         (doc.context.lookup(R.get(PDFName.of('Font'))) as PDFDict).set(
           PDFName.of('T3'),
@@ -399,6 +403,7 @@ describe('picture way: what another page draws, read from its content', () => {
         );
       }),
     );
+    await expect(refused).rejects.toThrow(READ_TWO_WAYS);
   });
 
   it('a form with its own /Im1 does not keep page 1’s Im1', async () => {

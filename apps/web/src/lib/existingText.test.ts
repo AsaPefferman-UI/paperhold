@@ -249,12 +249,25 @@ describe('removedWords and remainingCopies', () => {
     expect(remainingCopies([...before, after[0]!], after, removedWords(before, removed))).toBe(0);
   });
 
-  it('ignores new text that happens to match, such as a replacement', () => {
+  it('ignores new text the user added that happens to match, such as a replacement', () => {
     const phrases = removedWords(before, removed);
+    const added = ['Account 4711 VISIBLESECRET'];
     expect(
-      remainingCopies(before, [seen('Account 4711 VISIBLESECRET', 0.2, 0.11, 'new')], phrases),
+      remainingCopies(
+        before,
+        [seen('Account 4711 VISIBLESECRET', 0.2, 0.11, 'new')],
+        phrases,
+        added,
+      ),
     ).toBe(0);
     expect(remainingCopies(before, before, [])).toBe(0);
+  });
+
+  it('counts new text the user did not add (review 3b: shown only in the saved file)', () => {
+    const phrases = removedWords(before, removed);
+    const hidden = [seen('Account 4711 VISIBLESECRET', 0.2, 0.6, 'new')];
+    expect(remainingCopies(before, hidden, phrases)).toBe(1);
+    expect(remainingCopies(before, hidden, phrases, ['Something else'])).toBe(1);
   });
 });
 
@@ -348,10 +361,10 @@ describe('copiesOf', () => {
     expect(copiesOf(before, before, [['secret', 'plan'], ['missing']])).toEqual([
       ['secret', 'plan'],
     ]);
-    // New text with the same words (a replacement) does not count.
-    expect(copiesOf(before, [seen('Secret plan', 0.5, 0.5, 'new')], [['secret', 'plan']])).toEqual(
-      [],
-    );
+    // New text with the same words counts, unless the user added it (a replacement).
+    const fresh = [seen('Secret plan', 0.5, 0.5, 'new')];
+    expect(copiesOf(before, fresh, [['secret', 'plan']])).toEqual([['secret', 'plan']]);
+    expect(copiesOf(before, fresh, [['secret', 'plan']], ['Secret plan'])).toEqual([]);
   });
 });
 

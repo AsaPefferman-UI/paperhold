@@ -1,7 +1,17 @@
 // Small PDFs whose page content is stored uncompressed, for the text-removal fuzz cases: byte
 // mutations then land on content-stream tokens (operators, strings, marked content, inline
 // images) instead of on compressed data that fails to inflate.
-import { PDFDict, PDFDocument, PDFName, PDFString, StandardFonts } from 'pdf-lib';
+import {
+  PDFArray,
+  PDFDict,
+  PDFDocument,
+  PDFName,
+  type PDFObject,
+  PDFRef,
+  PDFStream,
+  PDFString,
+  StandardFonts,
+} from 'pdf-lib';
 
 const CONTENTS = [
   // Chains, TJ arrays, ' and ", spacing state, colours, rotation.
@@ -147,4 +157,46 @@ export function generateContent(random: () => number): string {
   if (random() < 0.05) out.push('q '.repeat(260));
   block(0, false);
   return out.join('\n');
+}
+
+/**
+ * The same file with some references naming the wrong generation (`N 2 R` for `N 0 obj`), and
+ * sometimes a second object under a number already used, saved with or without object streams.
+ * pdf.js reads such references by object number; pdf-lib reads them exactly (see
+ * src/content/refs.ts).
+ */
+export async function wrongGenerations(
+  bytes: Uint8Array,
+  random: () => number,
+): Promise<Uint8Array> {
+  const doc = await PDFDocument.load(bytes, { updateMetadata: false });
+  const ctx = doc.context;
+  const bump = (v: PDFObject | undefined): PDFRef | null =>
+    v instanceof PDFRef && random() < 0.25
+      ? PDFRef.of(v.objectNumber, v.generationNumber + 1 + Math.floor(random() * 3))
+      : null;
+  for (const [, obj] of ctx.enumerateIndirectObjects()) {
+    const dict = obj instanceof PDFStream ? obj.dict : obj instanceof PDFDict ? obj : null;
+    if (dict) {
+      for (const [k, v] of dict.entries()) {
+        const w = bump(v);
+        if (w) dict.set(k, w);
+      }
+    } else if (obj instanceof PDFArray) {
+      for (let i = 0; i < obj.size(); i++) {
+        const w = bump(obj.get(i));
+        if (w) obj.set(i, w);
+      }
+    }
+  }
+  if (random() < 0.2) {
+    const refs = ctx.enumerateIndirectObjects().map(([r]) => r);
+    const r = refs[Math.floor(random() * refs.length)]!;
+    ctx.assign(PDFRef.of(r.objectNumber, r.generationNumber + 1), ctx.obj({ Twin: true }));
+  }
+  return doc.save({
+    useObjectStreams: random() < 0.5,
+    addDefaultPage: false,
+    updateFieldAppearances: false,
+  });
 }

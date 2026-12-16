@@ -1929,3 +1929,242 @@ test('edit: a redaction box repeated on another page does not turn that page int
   // Page 2's box has a drawing under it and its page is not a picture: Save waits.
   await expect(page.getByRole('button', { name: 'Save edited PDF' })).toBeDisabled();
 });
+
+/**
+ * Two pages, where the page tree names the first with the wrong generation (`N 3 R` for
+ * `N 0 obj`) and the open action names it exactly. pdf.js reads by object number and shows it
+ * first; pdf-lib, reading exactly, used to skip it.
+ */
+async function wrongGenerationKids(): Promise<Buffer> {
+  const { PDFArray, PDFDict, PDFName, PDFRef, StandardFonts } = await import('pdf-lib');
+  const doc = await PDFDocument.create();
+  const ctx = doc.context;
+  const font = await doc.embedFont(StandardFonts.Helvetica);
+  for (const text of [SECRET_LINE, 'BT /F1 14 Tf 72 500 Td (Second page) Tj ET']) {
+    const p = doc.addPage([612, 792]);
+    p.node.set(PDFName.of('Contents'), ctx.register(ctx.stream(new TextEncoder().encode(text))));
+    p.node.set(PDFName.of('Resources'), ctx.obj({ Font: { F1: font.ref } }));
+  }
+  const first = doc.getPages()[0]!.ref;
+  const pages = ctx.lookup(doc.catalog.get(PDFName.of('Pages')), PDFDict);
+  const kids = pages.lookup(PDFName.of('Kids'), PDFArray);
+  kids.set(0, PDFRef.of(first.objectNumber, 3));
+  doc.catalog.set(PDFName.of('OpenAction'), ctx.obj([first, PDFName.of('Fit')]));
+  return Buffer.from(await doc.save({ useObjectStreams: true }));
+}
+
+/**
+ * The 1.6.1 stopgap: removal from a file read two ways is refused. If the editor already
+ * blocks the text-only way, the picture way is chosen, so core's own refusal is what's tested.
+ */
+async function expectRefused(page: Page, label: string) {
+  const save = page.getByRole('button', { name: 'Save edited PDF' });
+  let how = 'text-only';
+  if (!(await save.isEnabled())) {
+    how = 'picture';
+    await page.getByRole('checkbox', { name: 'Turn page 1 into a picture when saving' }).check();
+  }
+  await expect(save).toBeEnabled();
+  await save.click();
+  const alert = page.getByRole('alert').filter({ hasText: /more than one way/ });
+  await expect(alert.first()).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByText(DONE)).toHaveCount(0);
+  const outcome = `Refused (${how} way): ${(await alert.first().innerText()).replace(/\s+/g, ' ')}`;
+  test.info().annotations.push({ type: 'outcome', description: outcome });
+  process.stdout.write(`OUTCOME ${test.info().project.name}${label}: ${outcome}\n`);
+}
+
+test('edit: a page the page tree names with a wrong generation is refused', async ({ page }) => {
+  const bytes = await wrongGenerationKids();
+  expect(await pageText(bytes, 1)).toContain('SECRET 4711');
+  await page.goto('/edit');
+  await page
+    .getByLabel(PICK)
+    .setInputFiles({ name: 'g.pdf', mimeType: 'application/pdf', buffer: bytes });
+  await expect(page.getByRole('img', { name: 'Page 1 of 2' })).toBeVisible();
+  await drawRedaction(page, { x: 0.1, y: 0.085 }, { x: 0.32, y: 0.13 });
+  await expectRefused(page, '');
+});
+
+test('edit: a link the page names with a wrong generation under the box is refused', async ({
+  page,
+}) => {
+  const { PDFName, PDFRef, PDFString, StandardFonts } = await import('pdf-lib');
+  const doc = await PDFDocument.create();
+  const ctx = doc.context;
+  const font = await doc.embedFont(StandardFonts.Helvetica);
+  const p = doc.addPage([612, 792]);
+  p.node.set(
+    PDFName.of('Contents'),
+    ctx.register(ctx.stream(new TextEncoder().encode(SECRET_LINE))),
+  );
+  p.node.set(PDFName.of('Resources'), ctx.obj({ Font: { F1: font.ref } }));
+  const link = ctx.register(
+    ctx.obj({
+      Type: 'Annot',
+      Subtype: 'Link',
+      Rect: [80, 695, 150, 710],
+      A: { S: 'URI', URI: PDFString.of('https://example.invalid/LINKSECRET') },
+    }),
+  );
+  // pdf.js shows the link (it reads by object number); an exact name elsewhere keeps the object.
+  p.node.set(PDFName.of('Annots'), ctx.obj([PDFRef.of(link.objectNumber, 3)]));
+  doc.catalog.set(PDFName.of('Keep'), link);
+  const bytes = Buffer.from(await doc.save({ useObjectStreams: true }));
+
+  await page.goto('/edit');
+  await page
+    .getByLabel(PICK)
+    .setInputFiles({ name: 'l.pdf', mimeType: 'application/pdf', buffer: bytes });
+  await expect(page.getByRole('img', { name: 'Page 1 of 1' })).toBeVisible();
+  await drawRedaction(page, { x: 0.1, y: 0.085 }, { x: 0.32, y: 0.13 });
+  await expectRefused(page, '');
+});
+
+/**
+ * A hand-written PDF with an uncompressed cross-reference stream, so the table can say what a
+ * linear parse does not (from the review of the reference fix). `inStream` puts an object in an
+ * object stream; `after` writes it after that stream; `hides` points the table at a header
+ * inside the object's own stream data.
+ */
+function rawXrefPdf(
+  objs: {
+    num: number;
+    gen: number;
+    body: string;
+    inStream?: boolean;
+    after?: boolean;
+    hides?: [number, number];
+  }[],
+): Buffer {
+  const stream = (data: string, dict = '') =>
+    `<< ${dict} /Length ${data.length} >>\nstream\n${data}\nendstream`;
+  let out = '%PDF-1.7\n%\xe2\xe3\xcf\xd3\n';
+  const entries = new Map<number, [number, number, number]>();
+  const hidden: [number, number, number][] = [];
+  for (const o of objs.filter((o) => !o.inStream && !o.after)) {
+    entries.set(o.num, [1, out.length, o.gen]);
+    const head = `${o.num} ${o.gen} obj\n`;
+    if (o.hides) {
+      const at = o.body.indexOf(`${o.hides[0]} ${o.hides[1]} obj`);
+      hidden.push([o.hides[0], out.length + head.length + at, o.hides[1]]);
+    }
+    out += `${head}${o.body}\nendobj\n`;
+  }
+  for (const [n, off, g] of hidden) entries.set(n, [1, off, g]);
+  const packed = objs.filter((o) => o.inStream);
+  let next = Math.max(...objs.map((o) => o.num)) + 1;
+  if (packed.length > 0) {
+    const stmNum = next++;
+    let head = '';
+    let data = '';
+    packed.forEach((o, i) => {
+      head += `${o.num} ${data.length} `;
+      data += `${o.body}\n`;
+      entries.set(o.num, [2, stmNum, i]);
+    });
+    entries.set(stmNum, [1, out.length, 0]);
+    out += `${stmNum} 0 obj\n${stream(`${head}\n${data}`, `/Type /ObjStm /N ${packed.length} /First ${head.length + 1}`)}\nendobj\n`;
+  }
+  for (const o of objs.filter((o) => o.after)) {
+    if (!entries.has(o.num)) entries.set(o.num, [1, out.length, o.gen]);
+    out += `${o.num} ${o.gen} obj\n${o.body}\nendobj\n`;
+  }
+  const xrefNum = next++;
+  entries.set(xrefNum, [1, out.length, 0]);
+  const rows: number[] = [];
+  for (let n = 0; n < next; n++) {
+    const e = entries.get(n) ?? (n === 0 ? [0, 0, 65535] : [0, 0, 0]);
+    rows.push(e[0], (e[1] >>> 24) & 255, (e[1] >>> 16) & 255, (e[1] >>> 8) & 255, e[1] & 255);
+    rows.push((e[2] >>> 8) & 255, e[2] & 255);
+  }
+  const xrefAt = out.length;
+  out += `${xrefNum} 0 obj\n${stream(String.fromCharCode(...rows), `/Type /XRef /Size ${next} /W [1 4 2] /Root 1 0 R`)}\nendobj\n`;
+  out += `startxref\n${xrefAt}\n%%EOF\n`;
+  return Buffer.from(out, 'latin1');
+}
+
+const FONT_DICT =
+  '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>';
+const LINE = (y: number, s: string) => `BT /F1 14 Tf 72 ${y} Td (${s}) Tj ET`;
+const RAW_PAGE = (contents: string) =>
+  `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 7 0 R >> >> /Contents ${contents} >>`;
+const rawStream = (data: string) => `<< /Length ${data.length} >>\nstream\n${data}\nendstream`;
+/** Secret low on the page (what pdf-lib reads) and high (what pdf.js shows). */
+const LOW = rawStream(`${LINE(100, 'SECRET 4711')}\n${LINE(500, 'Keep this line')}`);
+const HIGH = rawStream(`${LINE(700, 'SECRET 4711')}\n${LINE(500, 'Keep this line')}`);
+const TWO_READINGS: Record<string, Parameters<typeof rawXrefPdf>[0]> = {
+  // Break 1: "3 2 obj" in the body, and object 3 packed in an object stream (the table's).
+  'a stale twin in an object stream': [
+    { num: 1, gen: 0, body: '<< /Type /Catalog /Pages 2 0 R >>' },
+    { num: 2, gen: 0, body: '<< /Type /Pages /Kids [3 2 R] /Count 1 >>' },
+    { num: 3, gen: 2, body: RAW_PAGE('4 0 R') },
+    { num: 4, gen: 0, body: LOW },
+    { num: 5, gen: 0, body: HIGH },
+    { num: 7, gen: 0, body: FONT_DICT },
+    { num: 3, gen: 0, inStream: true, body: RAW_PAGE('5 0 R') },
+  ],
+  // Break 2: object 3 packed (the table's) and plain "3 0 obj" written after the stream.
+  'one object both packed and plain': [
+    { num: 1, gen: 0, body: '<< /Type /Catalog /Pages 2 0 R >>' },
+    { num: 2, gen: 0, body: '<< /Type /Pages /Kids [3 0 R] /Count 1 >>' },
+    { num: 4, gen: 0, body: LOW },
+    { num: 5, gen: 0, body: HIGH },
+    { num: 7, gen: 0, body: FONT_DICT },
+    { num: 3, gen: 0, inStream: true, body: RAW_PAGE('5 0 R') },
+    { num: 3, gen: 0, after: true, body: RAW_PAGE('4 0 R') },
+  ],
+  // Break 3: the table points at a "3 0 obj" inside another stream's data.
+  'a table entry inside stream data': [
+    { num: 1, gen: 0, body: '<< /Type /Catalog /Pages 2 0 R >>' },
+    { num: 2, gen: 0, body: '<< /Type /Pages /Kids [3 0 R] /Count 1 >>' },
+    { num: 3, gen: 0, body: RAW_PAGE('4 0 R') },
+    { num: 4, gen: 0, body: LOW },
+    { num: 5, gen: 0, body: HIGH },
+    { num: 7, gen: 0, body: FONT_DICT },
+    { num: 9, gen: 0, body: rawStream(`3 0 obj\n${RAW_PAGE('5 0 R')}\nendobj`), hides: [3, 0] },
+  ],
+};
+
+for (const [name, objs] of Object.entries(TWO_READINGS)) {
+  test(`edit: a file core and the viewer read two ways (${name}) is refused`, async ({ page }) => {
+    const bytes = rawXrefPdf(objs);
+    expect(await pageText(bytes, 1)).toContain('SECRET 4711');
+    await page.goto('/edit');
+    await page
+      .getByLabel(PICK)
+      .setInputFiles({ name: 'v.pdf', mimeType: 'application/pdf', buffer: bytes });
+    await expect(page.getByRole('img', { name: 'Page 1 of 1' })).toBeVisible();
+    // The box goes over the secret the viewer shows (baseline 700).
+    await drawRedaction(page, { x: 0.1, y: 0.085 }, { x: 0.32, y: 0.13 });
+    await expectRefused(page, ` [${name}]`);
+  });
+}
+
+/**
+ * The second review's files (written by packages/core/test/ref-generation-review2.test.ts): each
+ * one pdf.js shows with the secret at the top, while pdf-lib reads a page with it at the bottom.
+ * Core's first gate refuses them all; the proof in the editor would refuse the rest.
+ */
+for (const name of [
+  'startxref-far-from-end',
+  'bad-prev',
+  'startxref-at-nothing',
+  'newest-trailer-no-root',
+  'six-digit-generation',
+  'junk-before-header',
+]) {
+  test(`edit: a file read two ways from the second review (${name}) is refused`, async ({
+    page,
+  }) => {
+    const bytes = readFileSync(new URL(`./review2/${name}.pdf`, import.meta.url));
+    expect(await pageText(bytes, 1)).toContain('SECRET 4711');
+    await page.goto('/edit');
+    await page
+      .getByLabel(PICK)
+      .setInputFiles({ name: 'v.pdf', mimeType: 'application/pdf', buffer: bytes });
+    await expect(page.getByRole('img', { name: 'Page 1 of 1' })).toBeVisible();
+    await drawRedaction(page, { x: 0.1, y: 0.085 }, { x: 0.32, y: 0.13 });
+    await expectRefused(page, ` [${name}]`);
+  });
+}

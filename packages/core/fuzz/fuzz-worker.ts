@@ -122,6 +122,24 @@ async function prepare(args: EditArgs, auto: Auto, pick: number): Promise<EditAr
   return { ...args, edits: [{ kind: 'removeText', page: page.index, hash, runs }] };
 }
 
+/**
+ * The page list the editor sends with an edit (required for removals), taken from pdf-lib:
+ * fuzzing is about robustness, not reader agreement, which the tests cover.
+ */
+async function withPages(args: EditArgs): Promise<EditArgs> {
+  if (args.pages !== undefined || !args.file?.bytes) return args;
+  try {
+    // Through core's loader: its preflight refuses inputs pdf-lib would spin on.
+    const doc = await loadPdf(new Uint8Array(args.file.bytes).slice());
+    const refs = doc
+      .getPages()
+      .map((p, i) => [i, p.ref.objectNumber, p.ref.generationNumber] as [number, number, number]);
+    return { ...args, pages: { count: refs.length, refs } };
+  } catch {
+    return args;
+  }
+}
+
 parentPort!.on('message', async (msg: { op: OpName; args: never; auto?: Auto; pick: number }) => {
   const { op, auto, pick } = msg;
   let args: never = msg.args;
@@ -135,6 +153,7 @@ parentPort!.on('message', async (msg: { op: OpName; args: never; auto?: Auto; pi
       }
       args = ready as never;
     }
+    if (op === 'edit') args = (await withPages(args as EditArgs)) as never;
     await runOp(op, args, ctx);
     result =
       auto === 'stale'

@@ -26,6 +26,7 @@ import { visualPage } from '../stamp.ts';
 import { CONTENT_LIMITS, type Run } from './interpreter.ts';
 import { MAX_CONTENT_BYTES, type PageText, decodeStream, readContent, sha256 } from './page.ts';
 import type { Removal } from './remove.ts';
+import { wrongGeneration } from './refs.ts';
 import { type Token, Tokenizer } from './tokenizer.ts';
 
 /** User space, [x1, y1, x2, y2]. */
@@ -84,8 +85,15 @@ export function allAnnotationRects(page: PDFPage): Rect[] | 'unreadable' {
     if (!(annots instanceof PDFArray)) return 'unreadable';
     const rects: Rect[] = [];
     for (let i = 0; i < annots.size(); i++) {
-      const annot = ctx.lookup(annots.get(i));
-      if (annot === undefined) continue; // a dangling reference is nothing
+      const entry = annots.get(i);
+      const annot = ctx.lookup(entry);
+      if (annot === undefined) {
+        // A reference with the wrong generation can be an annotation to pdf.js (see
+        // content/refs.ts), so the page can't be read the way a viewer may read it. (The edit
+        // op refuses such files for removal anyway; this lets the editor say so first.)
+        if (entry instanceof PDFRef && wrongGeneration(ctx, entry)) return 'unreadable';
+        continue; // a reference to no object at all is nothing to any reader
+      }
       if (!(annot instanceof PDFDict)) return 'unreadable';
       const rect = ctx.lookup(annot.get(PDFName.of('Rect')));
       if (!(rect instanceof PDFArray) || rect.size() !== 4) return 'unreadable';

@@ -30,6 +30,8 @@ export interface PageInfo {
 export async function openDocument(
   bytes: ArrayBuffer | Uint8Array,
   take = false,
+  /** Images arrive as bytes, not bitmaps, so the removal proof can compare them. */
+  exactImages = false,
 ): Promise<{ doc: PDFDocumentProxy; destroy: () => Promise<void> }> {
   const data = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
   const task = getDocument({
@@ -41,6 +43,7 @@ export async function openDocument(
     enableXfa: false,
     // Guard against image bombs: skip images above ~64 megapixels in previews.
     maxImageSize: 64_000_000,
+    ...(exactImages ? { isOffscreenCanvasSupported: false } : {}),
   });
   try {
     return { doc: await task.promise, destroy: () => task.destroy() };

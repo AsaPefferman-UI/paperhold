@@ -11,7 +11,7 @@ import {
 } from 'pdf-lib';
 import { describe, expect, it } from 'vitest';
 import { fixtureBuffer, readFixture } from '../fixtures/corpus.ts';
-import { runOp } from '../src/dispatch.ts';
+import { runOp } from './run-op.ts';
 import { EDIT_LIMITS, TEXT_ASCENT } from '../src/limits.ts';
 import type { EditItem, EditResult } from '../src/ops/edit.ts';
 import { isWinAnsi, unsupportedCharacters } from '../src/winansi.ts';

@@ -198,6 +198,373 @@ pdf.js shows is checked (another viewer reading a damaged file differently could
 else), other pages, bookmarks, attachments and metadata are not touched, and this is not
 certified redaction.
 
+### After release: readers that disagree on an object (1.6.1)
+
+pdf-lib, which core uses, and pdf.js, which the editor shows, can read a different object for
+the same number. pdf-lib resolves `N G R` only to `N G obj` and keeps the last definition of a
+number in the file. pdf.js follows the cross-reference table. For an object in an object
+stream it doesn't compare the generation, and it caches objects by number; for a plain object
+reached through a wrong generation it throws. In 1.6.0 a link listed with a wrong generation
+stayed under a text-only box with its address, and three files where the table and pdf-lib
+disagreed made core redact a copy of the page the user never saw, leaving the secret in the
+saved file (e2e tests in the real editor, Chromium and WebKit).
+
+1.6.1 refuses any removal from such a file (`invalid_input`); it does not try to read it the
+way pdf.js does. Core compares what pdf-lib parsed with the table before anything changes it
+(`readersDisagree`, `content/versions.ts`) and walks every reference the document reaches
+(`checkRefs`, `content/refs.ts`); the saved file passes both checks or no file is made. The
+"only what pdf.js shows is checked" limit above stands: this makes core and pdf.js agree, not
+every viewer. Files from producers with slightly-off or damaged tables are refused for removal
+and can be saved again in another app first.
+
+Core can't model every way pdf.js reads a damaged file. A second review found six files that
+passed both checks: pdf.js found a table core's reader gave up on, rebuilt a table by scanning
+(where plain objects win over packed ones), or counted offsets from a `%PDF-` that came after
+junk. So there are two gates:
+
+1. **Core's first gate** (`readersDisagree`) also refuses a file when anything comes before
+   `%PDF-`, when the table can't be read or its newest section has no /Root, and when an `obj`
+   keyword is not a header the scan counted (split by a comment, a number of six or more
+   digits). The code no longer assumes pdf.js rescans an unreadable table.
+2. **The removal proof** (`proofDifference`, core `proof.ts`; `proveRemoval`, web
+   `lib/proof.ts`). It runs before any download is offered. pdf.js reads the original the
+   preview opened and a proof copy: the same removals, boxes unpainted, an edited line removed
+   rather than rewritten, nothing added. The two must have the same page count, and every page
+   the same size and turn. Each page with removals must also have:
+   - the same text items, compared by text, origin and height (to 0.1 pt);
+   - the same annotations;
+   - nothing missing except the runs core reports it removed (by run id, at their positions
+     from `inspectText`), plus 1.5 pt around them.
+
+   An item that straddles a removed run may lose only characters inside it. Any extra text
+   fails, whatever its size or render mode. Those pages are also rendered, and may differ by at
+   most 4 pixels (a channel differing by more than 48) outside the removed runs. Core
+   publishes the step in `EditResult.proof` for any other caller. The proof checks that
+   nothing else changed. That the removed text is gone is the older check's job
+   (`checkRemoved`): it reads every page pdf.js shows and searches for copies of the removed
+   words.
+
+A third review found a page tree pdf.js and pdf-lib walk differently. pdf.js trusts each
+/Pages node's /Count and showed two pages; pdf-lib walked every kid and found a third, which
+kept the removed text. Every page the user saw matched, so the proof passed. Two checks close
+it:
+
+1. `pageTreeProblem` (in `readersDisagree`) refuses a /Count that differs from the leaves
+   under it, a kid that is not an indirect /Page or /Pages (pdf.js takes a dictionary without
+   /Kids as a page; pdf-lib skips it), a node reached twice (a cycle or a shared kid), and a
+   /Page with /Kids.
+2. For every removal, not only redaction boxes, the editor sends pdf.js's page count and every
+   page's object, and core refuses unless they are its own list (`checkPages`). Core requires
+   the list on every removing edit, covering every page once.
+
+The fourth review found a stream the two readers end in different places. Its /Length was an
+indirect object; pdf.js used it, while pdf-lib 1.17 ignores an indirect /Length and scans for
+`endstream`, counting a `%stream` comment as nesting. So pdf-lib kept a hidden line on a page
+the user never edited, and its full rewrite showed that line to pdf.js on the download.
+Three checks close the class:
+
+1. `lengthProblem` (in `readersDisagree`, on the original and the saved file) refuses a
+   reached stream whose /Length, direct or indirect, is not a non-negative integer equal to the
+   data pdf-lib read.
+2. The proof compares text and annotations on every page.
+3. `checkRemoved` searches all of the saved file's text on every page for the removed words,
+   not only text pdf.js had read there in the original. Text the user added is left out.
+
+The fifth review (code reading) found that pdf-lib 1.17 decodes object streams without
+`/DecodeParms` predictors, while pdf.js reverses PNG and TIFF predictors. `tableObject` decoded
+them with pdf-lib's own decoder, so the comparison was pdf-lib against pdf-lib. A file was
+built where pdf.js reads an ExtGState as `<</ca 0>>` and pdf-lib as `<</ca 1 /Z 0>>`. Removing
+a line on page 1 passed every gate, and the download showed a black box on page 2. The
+every-page proof can't see it, because graphics on unedited pages aren't compared. Now:
+
+- `decodeMismatch` (`content/page.ts`) names a stream pdf.js may decode differently from
+  pdf-lib and core: one with `/F` or `/DP` (pdf.js reads them before `/Filter` and
+  `/DecodeParms`), or a `/Predictor` other than 1 in its parameters, as a dictionary or an
+  array. `readersDisagree` refuses when an object's object stream has one. Core's own decoder
+  (content streams, font maps) refuses the same streams; before, it missed array parameters,
+  `/F` and `/DP`.
+- Core's xref-stream reader refuses `/F`, `/DP`, parameters it can't resolve, and colours or
+  bit depths its predictor code doesn't handle. A one-entry parameter array beside a
+  one-entry filter array is read.
+- pdf-lib copies every other stream (pictures, fonts, forms) as stored, so its parameters
+  reach the download unchanged. A filter name pdf-lib doesn't know (such as `/Fl`) leaves it
+  without the objects, which is already refused.
+
+The sixth review found two tokens pdf-lib reads differently from pdf.js and writes back in
+its own spelling: a name with a lowercase `#6a` escape (pdf-lib 1.17 decodes only uppercase,
+and writes `/G#236a`), and `[truefalse]` (pdf-lib matches keywords without a delimiter). On a
+page nobody edited, an ExtGState turned black, a form vanished and an image mask inverted;
+every gate passed. Reviews 5 and 6 both leaked through the same residual: graphics on
+unedited pages. So the class is closed in the proof, not token by token:
+
+1. `syntaxProblem` (in `readersDisagree`) reads each reached object's source as pdf.js's
+   lexer does and refuses those two shapes. It is the cheap first gate.
+2. The proof compares what every page without removals draws: `readDrawing` (core
+   `proof.ts`) turns pdf.js's operator list into one string per operation, with every font,
+   image, mask and pattern replaced by a SHA-256 digest of its content (ids name the document
+   and count in load order, so they can't be compared). Any reader mismatch that changes what
+   a page draws changes that list, without modelling tokens. Pages with removals keep the
+   render comparison. Images must arrive as bytes, so the proof opens both files with
+   `isOffscreenCanvasSupported: false`.
+
+A long decimal such as `0.30000000000000000000000001` is refused by (2): pdf-lib writes it
+back as `0.3`, and pdf.js's own number parsing is one rounding step away. Up to 15
+significant digits both read the same value.
+
+The seventh review found the gap in both: `[8 0 R0]` is `[8 0 R, 0]` to pdf-lib (it takes
+`R` without a delimiter) and `8`, `0` and an unknown word `R0` to pdf.js, and pdf-lib writes
+`[8 0 R 0]`. In a catalog's `/OCProperties /D /OFF`, that switched off an optional content
+group only in the download: a box on a page nobody edited vanished. The page's operator list
+was the same, because pdf.js decides optional content visibility when it renders, from the
+catalog, not in the list. Both halves are closed:
+
+1. **Lexical.** `syntaxProblem` no longer lists shapes. It reads each reached object's
+   source with a mirror of pdf.js 6.5's lexer and parser (`content/pdfjs-syntax.ts`, kept
+   line by line close to `pdf.worker.mjs` so a review can diff it), parses the same source
+   with pdf-lib, serializes what pdf-lib read as `save` would, reads that with the mirror too,
+   and refuses unless the two readings are the same (numbers within 1e-12 relative, since the
+   two readers round decimals differently; a stream's dictionary without /Length, which
+   `lengthProblem` checks). A token pdf-lib reads in a way that changes what pdf.js reads
+   after the rewrite is refused whatever its shape. That covers every object pdf-lib
+   re-serializes; streams' data, which pdf-lib copies, are covered by `lengthProblem`,
+   `decodeMismatch` and the proof. A bare `stream` inside a dictionary, and a nested
+   dictionary that pdf.js's parser ends early before `stream`, are read as pdf.js reads them.
+2. **What a render reads besides the operator list.** From pdf.js 6.5's render path
+   (`PDFPageProxy.render`, `CanvasGraphics`), and how each is covered:
+
+   | Input | Covered by |
+   | --- | --- |
+   | Operator list (`AnnotationMode.ENABLE`): content, annotation appearances, Hidden and NoView flags (applied in the worker), form appearances pdf.js generates for `/NeedAppearances` from `/V`, `/DA`, `/DR` | `readDrawing` |
+   | Fonts, images, masks, patterns, Type 3 glyphs, sent outside the list | `readDrawing`, by digest |
+   | Optional content config: `/OCProperties /D` (`/BaseState`, `/ON`, `/OFF`), each group's `/Usage /View /ViewState`, membership dictionaries (`/P`, `/VE`), for page content and annotations with `/OC` | `readDrawing`: each `OC` marker reads `oc:shown` or `oc:hidden` from `getOptionalContentConfig({ intent: 'display' })`, the object the canvas asks |
+   | Viewport: crop box, `/UserUnit`, `/Rotate` | `readDrawing`'s first entry; size and turn also in `proofDifference` |
+   | `transparency`, sent with StartRenderPage (`hasBlendModes`: the ExtGStates and forms the page's resources reach, its content streams' own /Resources merged in, name a blend mode, used or not, skipping any pdf.js can't fetch, and skipping any an earlier page's check cached as having none: not a property of the page alone, review 9). When set, pdf.js draws on a transparent canvas and composites it on white, so a blend mode drawn anywhere, a Type 3 glyph's own resources included, blends differently | `readDrawing`'s second entry: pdf.js's own flag, read by wrapping `PDFPageProxy._startRenderPage` (not public API; a page whose flag doesn't arrive is refused). Review 7 left it uncompared, reasoning that a blend mode that matters is in the list; review 8 showed an unused ExtGState flips the flag |
+   | The rest of StartRenderPage (`pageProxyId`, `cacheKey`) and the operator list chunks' `separateAnnots` | Internal ids; `separateAnnots` matters only with an `annotationCanvasMap` or the HTML form layer, which the preview doesn't use |
+   | pdf.js's renderer worker (`RenderFrame`, `InitializeGraphics`, `ExecuteOperatorList`), where the browser has one | Executes the same inputs elsewhere: the list, the flag, the optional content config and the objects above |
+   | Standard font and CMap data (`FetchBinaryData`), annotation storage | The app's own files, the same for both; the proof's documents are fresh, so their annotation storage is empty |
+   | Annotation fields the HTML layer uses (form values, links) | `proofDifference` compares annotations on every page; the preview doesn't use the HTML form layer |
+   | Render options (scale, background, page colours) | The app's, the same for both files |
+
+   Pages with removals are rendered, so all of these reach the pixel comparison there.
+
+The eighth review found four ways for pdf.js and pdf-lib to read a resource differently, each
+used to flip `transparency` through an ExtGState page 2 lists and never uses, while the
+operator list stayed the same (a Type 3 glyph filled white with blend mode Difference: black on
+the white page, white on the transparent one):
+
+1. pdf.js parses object stream member *i* only up to member *i + 1*'s offset
+   (`fetchCompressed`); pdf-lib reads on. `/Normal1` was `/Normal` to pdf.js.
+2. Offsets out of order make pdf.js throw for every member of the stream, and `hasBlendModes`
+   skips what it can't fetch; pdf-lib reads them.
+3. The last member of an object stream with no filter runs, in pdf.js, to the end of the file
+   (`makeSubStream` with no length): `/Normal` + `endstream` was one name.
+4. The gate read a classic trailer's `/Prev`, `/Root` and `/XRefStm` with regular
+   expressions, so `/Note (/Prev N)` counted.
+
+Fixed in the gate: object stream members are read as pdf.js bounds them, and `syntaxProblem`
+compares pdf.js's reading of those bytes (for the last member of an unfiltered stream, the file
+to its end) with pdf.js's reading of pdf-lib's rewrite; offsets that don't increase, and an
+object listed twice in one stream, are refused; object headers (an `obj.5` or `obj5` word is
+refused), classic tables with their trailers, and cross-reference stream dictionaries are read
+with the mirror (`pdfjsHeader`, `pdfjsXrefTable`, `pdfjsObjStmHeader`), and a /Prev,
+/XRefStm, /W, /Index, /Length or decode parameter that pdf.js would resolve as a reference is
+refused. And in the proof, independently: pdf.js's own `transparency` flag is compared on every
+page without removals, so each of the four is also refused by the proof alone.
+
+Text and annotations are compared on every page, and drawings on every page without
+removals. Cost of the proof (`perf:edit`, 2 runs): 500 pages 1.6–1.8 s in Chromium and
+5.7 s in WebKit; 1,000 pages 3.3–4.1 s and 10.5–10.8 s; the 200 MB file of 183 scanned pages
+2.2 s and 32.5 s. WebKit has no `ImageDecoder`, so pdf.js decodes every JPEG in JavaScript,
+twice per page. The renderer's peak on the 200 MB file in Chromium is 2,126–2,157 MB. Pages
+are read 8 at a time, which bounds decoded images in memory. Progress is shown.
+
+The ninth review found that pdf.js 6.5's `hasBlendModes` keeps one cache for the whole
+document (`nonBlendModesSet`): a page whose check finds no blend mode caches every object it
+walked as having none, and later pages skip those objects whatever role they play there. An
+ExtGState R with `/BM /Normal` that also carries an `/ExtGState` naming `/Difference` is cached
+from page 1's list; page 2 draws a form whose /Resources is R, and its flag is on when read
+alone, off after page 1. The proof read page 2 fresh in both files, so an edit that stopped page
+1 reaching R (a picture page, or a removal when R sat in page 1's content stream's own
+/Resources, which pdf.js merges and core drops) flipped page 2 for any viewer showing page 1
+first: a 22,500 px black square. Gate holes the proof caught: a hybrid file's `/XRefStm` was
+read before `/Prev` (pdf.js appends it), an object stream with generation 1 (pdf.js fetches
+generation 0), and `/First` plus the first offset below 0.
+
+Fixed: the first gate (`orderProblem`) refuses the shapes that make a per-document cache in
+pdf.js 6.5 depend on page order, and the proof reads every page's operator list, edited pages
+included, in order 1 to N in both documents (`inOrder`), so the transparency flags are
+computed as in a viewer opened at page 1, and compares flags and readings in that order. Only
+the flag is ordered: fonts, colour spaces and images of up to 8 pages load at once, so for the
+other caches the proof's order is a race; those are covered by the gate alone (review 10). A
+viewer opened at another page is covered by the gate, not the proof. The caches, from pdf.js
+6.5's worker (review 10 completed the list):
+
+| Cache (per document) | Order-dependent when | Covered by |
+| --- | --- | --- |
+| `nonBlendModesSet` (`hasBlendModes`) | an object is walked in two roles: an ExtGState (only its /BM read) and a resources dictionary (its /ExtGState and /XObject read) | `orderProblem` refuses an object that is both; the proof's in-order flags |
+| Content stream /Resources (`#getMergedResources`) | always: pdf.js merges them into the page's, core and pdf-lib ignore them, core's rewrite drops them | `orderProblem` refuses any page content stream with /Resources (none in the corpus) |
+| `fontAliases` on a /FontDescriptor, keyed by `preEvaluateFont`'s hash (leaves out /BaseFont and /Subtype) | two different fonts share a descriptor and a FirstChar-LastChar, and their /Encoding hashes alike (pdf.js hashes a name's text, a reference's `toString()`, a dictionary's values: `/WinAnsiEncoding` and `<< /BaseEncoding /WinAnsiEncoding >>` match) | `orderProblem` refuses two fonts sharing a descriptor and a range, whatever their /Encoding (review 11), and takes as a font whatever a font position names, /Type unread: a /Font map, an ExtGState's `/Font [ref size]`, a Type 0's /DescendantFonts as an array or not. Fonts whose range differs pass (pdfLaTeX and Chromium write them) |
+| `systemFontCache`, keyed by the name pdf.js settles on (subset prefix stripped) | two different fonts reach it under one name: the first to guess a fallback appends it to the cached CSS. pdf.js's class comes from the widths (all equal: monospace, whatever /Flags says), the flags and the name, and its name is /FontName or /BaseFont by rules of its own (review 11) | `orderProblem` refuses two different fonts that may reach it under one name, the class not modelled: no font file or an empty one, not one of pdf.js's standard names (`PDFJS_STANDARD_FONT_NAMES`, checked against the worker), /FontName and /BaseFont both counted. Standard fonts repeated across dictionaries and embedded fonts of one name pass |
+| `fontCache` by reference | not order-dependent: one object, one font | — |
+| Type 3 glyphs (`loadType3Data`, built once and kept in `fontCache`) | without /Resources: a glyph names a resource (the loading page's are used). With them: the glyphs are built with the first loader's circular-reference set (a form drawn by a glyph is skipped when the font was first met inside it) and `ignoreErrors: false` for the fonts they load (a broken one becomes an ErrorFont for the document; review 11) | `orderProblem` reads each glyph with the content tokenizer and refuses a resource named without /Resources, and with them a `Tf`, or a `Do`, `gs`, `scn`/`SCN` or `sh` whose object reaches a font. Images, paths, colours and fontless forms pass (pdfTeX's bitmap fonts, Chromium's colour emoji) |
+| `globalColorSpaceCache` by reference, nested spaces included (`#subParse`: an Indexed or Pattern base, a Separation or DeviceN alternate, an ICC /Alternate) | a reference anywhere inside a colour space leads to a name the page's resources resolve (`/A [/Indexed 30 0 R …]` with object 30 `/CSX`, review 10) | `orderProblem` walks every colour space (resource maps, images' /ColorSpace, shadings' /ColorSpace, groups' /CS) and refuses one whose reference leads to a non-device name |
+| `globalImageCache` by reference, and its `#decodeFailedSet` | an image's colour space depends on resources; otherwise an image decodes (or fails to) the same on any page | `orderProblem` refuses an image whose own /ColorSpace is a named (non-device) space |
+| Per-page image caches (`LocalImageCache`, `_regionalImageCache` on each page's evaluator), inline images | not document-wide | — |
+| `pageKidsCountCache`, `pageIndexCache` (page tree walks) | a tree that lists a node twice or miscounts | `pageTreeProblem` refuses such trees; `checkPages` compares pdf.js's page list |
+| `standardFontDataCache`, `builtInCMapCache`, by name | not order-dependent: the app's own font and CMap files | — |
+
+Cost of reading every page in order (`perf:edit`, 2 runs of 3, proof / save): Chromium is
+unchanged (500 pages 1.4–1.5 / 3.0 s, 1,000 pages 2.7 / 5.4 s, 200 MB 2.0–2.1 / 5.0–5.1 s,
+renderer peak 2,087–2,107 MB). WebKit is slower on many small pages, where each page now
+waits for the page before it to get its flag from the worker: 500 pages 8.2 s / 12.2–12.4 s
+(was 5.7–5.9 / 9.6–10.1 s), 1,000 pages 16.0 s / 23.1–23.9 s (was 10.5–11.0 / 18.2–18.7 s);
+the 200 MB file is unchanged (30.6–31.3 / 34.3–35.0 s). Only asking for the operator list is
+ordered; the lists, text and digests still load 8 pages at a time.
+
+The tenth review swept 105 real files (LibreOffice, the TeX engines, Chromium, Word, Google
+Docs, Illustrator, FOP, Ghostscript and Paperhold's own outputs): `orderProblem` refused none.
+It found four shapes it missed, each through the picture way on page 2 and a viewer that shows
+page 1 after it: fonts aliased through an ExtGState's `/Font` or a Type 0 whose
+/DescendantFonts is not an array (B1); a colour space nested in a direct array whose reference
+leads to `/CSX` (B2); two non-embedded `/Foo` fonts, one serif (B3, `systemFontCache`); and a
+content stream with /Resources that the walk met first as a form. Fixed in `orderProblem`: fonts
+are gathered from every dictionary the walk reaches, colour spaces are walked at any depth, the
+system-font rule is added, and each page's /Contents is checked directly. The reviewer proposed
+refusing any two fonts sharing a descriptor; the sweep found pdfLaTeX and Chromium files that do
+so with different character ranges (never aliased), so the key keeps the range and encoding.
+Also: the proof refused a removal under Paperhold's diagonal watermark ("text … changed where a
+run was removed"). The watermark's box crossed the removed title's and its middle lay inside
+it, so it was taken as what was left of the title. A piece of a split item must now keep its
+matrix and baseline.
+
+The eleventh review found the same family again, through the font caches: /Encoding spellings
+pdf.js hashes alike but the gate keyed apart, fonts whose /Type is not /Font, the system-font
+class (pdf.js derives it from the widths as well as the flags, and keys by a name of its own
+choosing), and Type 3 fonts with /Resources (circular references and `ignoreErrors` follow the
+first loader). The gate is now stricter rather than closer: the encoding is out of the alias
+key, any two fonts that may share a system-font name are refused, and a Type 3 glyph may not
+reach a font. The review 11 sweep (43 real files and Paperhold outputs) refuses none. The
+review also found the watermark fix refusing Paperhold's own OCR text: each OCR word has its own
+horizontal scale, and pdf.js gives a joined line the first word's. A piece of a split item now
+keeps the item's direction and vertical size, not its horizontal scale.
+
+The twelfth review found three more ways around the font caches: pdf.js's alias hash
+(MurmurHash3_64) can be steered with a 4-byte /ToUnicode block, so fonts with different ranges
+on one descriptor alias; a font file pdf.js can't parse falls back to a system font like a
+missing one; and a Type 3 glyph drawing a form with no /Resources draws it with the caller's
+resources, which the walk didn't follow. Modelling pdf.js more closely was dropped. For the
+picture way, strict rules now hold between each pictured page and the rest of the document
+(every other page, and whatever else the catalog reaches, such as the form fields' /DR), in
+`pictureProblem`:
+
+1. no font the pictured page reaches shares a /FontDescriptor with a different font the rest
+   reaches, whatever the ranges;
+2. none shares a name (/FontName or /BaseFont, the subset prefix stripped) with one, unless the
+   name is one of the standard 14 and neither has any font file;
+3. no Type 3 font the pictured page reaches has a glyph that loads a font, names a resource the
+   font lacks, or draws something that reaches a font or a form without /Resources.
+
+The same font object on both sides passes. The removal gate (`orderProblem`) keeps its rules;
+for B2 only, a font file now counts as embedded only when it starts as a font program pdf.js
+recognises (`fontFileKind`, after `getFontFileType`). That is a header check and no more: a
+file that starts right and then fails to parse falls back to a system font, so rule 2 reads no
+font file at all.
+
+The thirteenth review found two more ways in, both through the picture way: font names written
+as strings (pdf.js turns a string /FontName or /BaseFont into a name, and the rules read only
+names), and a widget on the pictured page with no appearance stream, which pdf.js draws from
+its /DA with a font from its field's /DR (inherited through /Parent) or the form's /DR, fonts
+the page's walk never reached. Both rules now read a string name as a name, and a page with a
+widget counts the form's /DR and its fields' /DR fonts as its own.
+
+The fourteenth review found two more:
+
+- **Where a stream's data starts.** pdf-lib 1.17 starts it after `stream` and SP CR LF, CR LF,
+  CR or LF if there, else right after the keyword; pdf.js (`Lexer.skipToNextLine`) after the
+  next line end, wherever it is. After `stream(`, each read a different zlib stream, and with
+  /Length equal to pdf-lib's length the gate passed: removing a line made the saved page draw
+  what only core had read. This was older than 1.6.1's other checks. `syntaxProblem` now
+  refuses any stream the two start at different bytes (`pdfLibStreamData`,
+  `content/pdfjs-syntax.ts`).
+- **String font names.** pdf.js keeps a string's bytes one per character, so `(Foo\240)` is
+  "Foo" once its name normalizing strips U+00A0; core had decoded it as PDFDocEncoding
+  ("Foo€"). Both rules now read string names byte for byte, and compare every key pdf.js may
+  cache a name under (subset prefix stripped or not).
+
+The test helper's proof model now renders pages with removals as the editor's proof does, so a
+core test can't pass where the app would refuse.
+
+The fifteenth review found the stream checks ran only on objects reached by reference. An object
+stream is reached through the table, and its container was read as pdf-lib reads it: with the
+same `stream(` trick on a Flate object stream, a page's /Contents was one object to core and
+another to pdf.js. Now every stream either reader parses goes through one check,
+`streamProblem` (`content/versions.ts`): every object header in the file, object streams and
+cross-reference streams included, reached or not. The two readers must start its data at the
+same byte, take the same length (an indirect /Length's object is compared too), find
+`endstream` right after it, and, for an object stream, decode it alike (`decodeMismatch` now
+also refuses one filter with an array of /DecodeParms, several filters with one dictionary, and
+an /EarlyChange other than 0 or 1). It also found hex-string font names read unlike pdf.js:
+pdf.js's lexer skips white space and other non-hex characters in `<...>` and pads an odd last
+digit, so `<46 6F 6F>` is Foo; `fontName` now reads them with the mirror of that lexer
+(`pdfjsHexString`).
+
+The sixteenth review found two ways past those checks:
+
+- **A header the scan missed.** `definitions` wanted white space before `obj`; pdf-lib and pdf.js
+  both read `10 0obj`, so an object stream with such a header escaped `streamProblem`. The
+  scan now takes `obj` right after the generation, and `streamProblem` also runs on every
+  object the cross-reference tables name (in-use entries, object streams' holders, the
+  cross-reference streams themselves), so what is checked no longer hinges on one scan.
+- **Decoding past a predictor.** Type 3 glyphs and font files were decoded with pdf-lib's
+  decoder, which applies no predictor: a /Predictor 10 glyph's row bytes split `Tf` for pdf-lib
+  while pdf.js read `/F 500 Tf`, hiding a font load from the Type 3 rules. Every decode core
+  does of file data now goes through `decodeStream` (page content, font maps, programs) or
+  `decodeChecked` (`content/page.ts`: `decodeMismatch` first, else nothing), so a stream pdf.js
+  may decode differently counts as unreadable: a glyph is refused, a font file counts as not
+  embedded.
+
+The seventeenth review found core reading Flate data pdf.js doesn't: `inflateCapped` fell back
+to raw deflate when the zlib header was invalid, where pdf.js's FlateStream throws on a bad
+method, FCHECK or FDICT and reads the stream as empty. A page whose content held raw deflate
+was blank in the preview and editable text to core; any edit rewrote it as proper zlib, so the
+download showed what the preview never did. This was live in 1.6.0. `inflateCapped` now
+inflates only what FlateStream accepts (a valid header; a missing or wrong checksum is still
+read, as pdf.js never reads it), so such a page is unreadable and nothing on it can be removed,
+and a cross-reference stream without a valid header makes the table unreadable (refused;
+pdf.js would rebuild its table instead).
+
+The eighteenth review found the decoder itself was the last place core read file data with a
+different implementation than pdf.js: a stored block whose NLEN doesn't match its LEN stops
+pdf.js's FlateStream (it catches its own FormatError and keeps what it has), while fflate
+ignores NLEN and reads on, so a red bar in a final stored block was invisible in the preview
+and in the download after removing a line. Rather than patch fflate's differences one at a
+time, core's Flate decoder is now pdf.js 6.5.438's FlateStream, ported (`content/flate.ts`,
+Apache-2.0, its header kept), with every error pdf.js would swallow turned into a refusal: a
+bad stored length or block header, a bad code, an unknown block type, input running out, and
+three cases where pdf.js reads on without an error into bytes the data doesn't define (a stored
+block cut short, distance codes 30 and 31, a distance before the start). One quirk of pdf.js's
+own makes it read a stream two ways: after a Huffman block it may hold whole input bytes in its
+bit buffer and drop them before a stored block's length, where zlib (which pdf.js uses for
+content streams of 1 KB or more, through DecompressionStream) reads them as the length; core
+refuses a stored block in that state. Every Flate decode of file data uses it: page content,
+fonts and CMaps (`decodeStream`), cross-reference streams (`readStream`), and object streams,
+glyphs and font files (`decodeChecked`, which until now used pdf-lib's port of an older
+FlateStream). The cross-reference stream reader also follows pdf.js's predictor reading: /BPC
+before /BitsPerComponent, and predictors above 15 refused. fflate stays for data that isn't
+from the file being edited (the user's PNGs and ICC profiles, the editor's picture) and for
+Compress. A differential test decodes 400 random and mutated deflate streams with both
+decoders, pdf.js's through a real document (`getAttachmentContent`), and requires core to
+return exactly pdf.js's bytes or refuse, and to refuse whenever pdf.js stops early; a test pins
+the pdf.js version the port came from.
+
+**The cost is plain: picturing is refused on many ordinary files.** In the reviewer's sweep of
+106 real files, 18 are refused: Chromium and Google Docs 7, TeX 4, Paperhold's merged outputs
+6, Word 2016 1, Microsoft Print to PDF 1. These producers share one font descriptor across
+fonts on different pages, or merge copies of one font under one name. In my sweep (78 files:
+the samples, the watermarked copies and the fixtures), every multi-page Chromium, pdfLaTeX,
+LuaLaTeX and XeLaTeX file is refused on every page. Refusing is safe: those files keep the
+text-only way, and the picture way for them is left for a later release.
+
 ### Picture way and shared resources (2026-12-16, 1.6.1)
 
 Found by the review of the LibreOffice false-refusal fix: in 1.6.0 the picture way kept the old

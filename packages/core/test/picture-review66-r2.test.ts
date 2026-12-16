@@ -16,7 +16,9 @@ import {
 } from 'pdf-lib';
 import { describe, expect, it } from 'vitest';
 import { readContent } from '../src/content/page.ts';
-import { runOp } from '../src/dispatch.ts';
+import { runOp } from './run-op.ts';
+import { loadPdf } from '../src/pdf.ts';
+import { READ_TWO_WAYS } from '../src/proof.ts';
 import type { EditResult } from '../src/ops/edit.ts';
 import type { InspectTextResult, PageTextInfo } from '../src/ops/inspect-text.ts';
 import { noopCtx, pageTexts, renderPage } from './helpers.ts';
@@ -87,7 +89,7 @@ async function attempt(
     return { refused: false, raw: await rawText(out.bytes), out: out.bytes };
   } catch (e) {
     expect(String(e)).toMatch(
-      /still in the file|can’t be turned into a picture|could not be verified/,
+      /still in the file|can’t be turned into a picture|could not be verified|can be read in more than one way|look like fonts on other pages/,
     );
     return { refused: true };
   }
@@ -232,6 +234,23 @@ async function accepted(bytes: Uint8Array): Promise<string> {
   if (r.refused) throw new Error('refused');
   expect(await samePage2(bytes, r.out)).toBe(0);
   return r.raw;
+}
+
+/**
+ * As `accepted`, unless the first gate refuses the file as order-dependent (since 1.6.1: a Type
+ * 3 font borrowing a page's resources, or a colour space whose reference leads to a named
+ * one, draws differently by page order in pdf.js). Then any removal is refused, before the
+ * picture way reads it, which is safe; the test checks that is why.
+ */
+async function acceptedOrGate(bytes: Uint8Array): Promise<void> {
+  let why: string | null = null;
+  await loadPdf(bytes.slice(), { onReaders: (w) => (why = w) });
+  if (why === null) {
+    await accepted(bytes);
+    return;
+  }
+  expect(why).toMatch(/Type 3|colour space/);
+  await expect(pictured(bytes)).rejects.toThrow(READ_TWO_WAYS);
 }
 
 describe('round 2: round-1 leaks flipped', () => {
@@ -403,7 +422,7 @@ describe('round 2: attacks on the Drawing walker', () => {
       );
       (ctx.lookup(fonts) as PDFDict).set(PDFName.of('T3'), t3);
     });
-    await accepted(bytes);
+    await acceptedOrGate(bytes);
   });
   it('page 2 shading pattern via scn, function stream', async () => {
     const bytes = await shape(`/Pattern cs /SP scn 50 50 300 300 re f ${P2TEXT}`, ({ doc, R }) => {
@@ -463,7 +482,7 @@ describe('round 2: FIXED blocker - named colour spaces inside colour space array
       );
       R.set(PDFName.of('ColorSpace'), ctx.register(ctx.obj({ CS0: cs0, CS1: cs1 })));
     });
-    await accepted(bytes);
+    await acceptedOrGate(bytes);
   });
 });
 
@@ -743,17 +762,17 @@ describe('round 2: the rest of the file and colour spaces, more shapes', () => {
     }) as unknown;
 
   it('Separation with a named alternate', async () => {
-    await accepted(
+    await acceptedOrGate(
       await spaces('/CS0 cs 1 sc 50 50 300 300 re f', (n) => ['Separation', 'Spot', n, tint(3)]),
     );
   });
   it('DeviceN with a named alternate', async () => {
-    await accepted(
+    await acceptedOrGate(
       await spaces('/CS0 cs 1 sc 50 50 300 300 re f', (n) => ['DeviceN', ['Spot'], n, tint(3)]),
     );
   });
   it('an uncoloured pattern over a named underlying space', async () => {
-    await accepted(
+    await acceptedOrGate(
       await spaces(
         '/CS0 cs 1 0 0 /P0 scn 50 50 300 300 re f',
         (n) => ['Pattern', n],
@@ -776,7 +795,7 @@ describe('round 2: the rest of the file and colour spaces, more shapes', () => {
     );
   });
   it('a shading whose /ColorSpace is a name', async () => {
-    await accepted(
+    await acceptedOrGate(
       await spaces(
         '/Sh0 sh',
         () => ['Indexed', 'CS1', 1, PDFString.of('\xff\x00\x00\x00\xff\x00')],

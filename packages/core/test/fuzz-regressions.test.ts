@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { runOp } from '../src/dispatch.ts';
+import { runOp } from './run-op.ts';
 import { declaredPixels } from '../src/images.ts';
 import { preflight } from '../src/pdf.ts';
 import { noopCtx } from './helpers.ts';
@@ -183,13 +183,17 @@ describe('fuzz-found removal and picture failures stay typed', () => {
     it(`${name}: removal is refused before saving, not by the verification`, async () => {
       const { page, runs } = await firstRemovable(name);
       const edits = [{ kind: 'removeText', page: page.index, hash: page.hash, runs }];
+      // (The junk-key file also names an object it doesn't have, which refuses any removal
+      // first, as invalid_input: see content/refs.ts.)
       await expect(
         runOp('edit', { file: file(name), images: [], edits } as never, ctx),
-      ).rejects.toMatchObject({ code: 'unsupported' });
+      ).rejects.toMatchObject({
+        code: name === 'remove-content-under-junk-key.pdf' ? 'invalid_input' : 'unsupported',
+      });
     });
   }
 
-  it('a page with no usable MediaBox is refused as damaged when turned into a picture', async () => {
+  it('a page with no usable MediaBox is refused (typed) when turned into a picture', async () => {
     const name = 'picture-no-mediabox.pdf';
     const out = await runOp('inspectText', { file: file(name), pages: [0] }, ctx);
     const hash = (out.data as { pages: { hash: string }[] }).pages[0]!.hash;
@@ -198,6 +202,7 @@ describe('fuzz-found removal and picture failures stay typed', () => {
     const edits = [{ kind: 'redactPage', page: 0, hash, image: 0, boxes: [box] }];
     await expect(
       runOp('edit', { file: file(name), images: [png.buffer], edits } as never, ctx),
-    ).rejects.toMatchObject({ code: 'damaged' });
+      // Its cross-reference table can't be read either, which refuses any removal first.
+    ).rejects.toMatchObject({ code: 'invalid_input' });
   });
 });

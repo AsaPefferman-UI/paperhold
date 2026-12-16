@@ -17,7 +17,7 @@ import {
   StandardFonts,
 } from 'pdf-lib';
 import { describe, expect, it } from 'vitest';
-import { runOp } from '../src/dispatch.ts';
+import { runOp } from './run-op.ts';
 import type { EditResult } from '../src/ops/edit.ts';
 import type { InspectTextResult, PageTextInfo } from '../src/ops/inspect-text.ts';
 import { noopCtx, pageTexts, renderPage } from './helpers.ts';
@@ -88,7 +88,7 @@ async function attempt(
     return { refused: false, raw: await rawText(out.bytes), out: out.bytes };
   } catch (e) {
     expect(String(e)).toMatch(
-      /still in the file|can’t be turned into a picture|could not be verified/,
+      /still in the file|can’t be turned into a picture|could not be verified|can be read in more than one way|look like fonts on other pages/,
     );
     return { refused: true };
   }

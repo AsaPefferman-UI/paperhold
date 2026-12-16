@@ -7,7 +7,7 @@ under `node_modules/<name>/` and are included in release artifacts.
 | Component | License | Used for |
 | --- | --- | --- |
 | [pdf-lib](https://github.com/Hopding/pdf-lib) | MIT | Creating and editing PDFs |
-| [pdf.js / pdfjs-dist](https://github.com/mozilla/pdf.js) | Apache-2.0 | Thumbnails; its fonts, CMaps, ICC profiles and image decoders (OpenJPEG BSD-2, JBIG2 Apache-2.0, qcms MIT) are copied from the package; the scripting engine is excluded |
+| [pdf.js / pdfjs-dist](https://github.com/mozilla/pdf.js) | Apache-2.0 | Thumbnails; its fonts, CMaps, ICC profiles and image decoders (OpenJPEG BSD-2, JBIG2 Apache-2.0, qcms MIT) are copied from the package; the scripting engine is excluded. Its FlateStream decoder (6.5.438) is ported into `packages/core/src/content/flate.ts`, with its license header and Paperhold's changes noted there |
 | [React, React DOM](https://github.com/facebook/react) | MIT | User interface |
 | [Lucide](https://github.com/lucide-icons/lucide) (lucide-react) | ISC | Tool icons on the home index |
 | [fflate](https://github.com/101arrowz/fflate) | MIT | Zip downloads for multi-file results |

@@ -8,6 +8,82 @@ All notable changes to this project are documented here. The format is based on
 
 ### Security
 
+- Edit PDF: **Redact area** and text removal could leave the secret in the saved file when
+  the file's parts can be read two ways. Edit PDF read one version of a page or link and the
+  preview showed another, so the box removed the wrong one. Examples: a page or link listed
+  under the wrong generation number (`5 3 R` for object `5 0`); an object written twice, once
+  packed in an object stream and once plainly; a cross-reference entry that points into
+  another object's data; a damaged table the preview rebuilds its own way. Edit PDF now
+  refuses to remove anything (redaction, either way, and text removal or editing) when one of
+  these is true:
+  - something comes before the `%PDF-` header;
+  - the cross-reference table can't be read, or its newest section names no catalog;
+  - an object number is written more than once, in any generation (this includes a freed
+    number reused by a later update);
+  - an object header can be read more than one way (split by a comment, or a number too long);
+  - the table points somewhere other than the object Edit PDF read;
+  - the page tree could list different pages to different readers (a page count that doesn't
+    match the pages under it, a page without its type, or the same page listed twice);
+  - a stream's stated length is missing, or differs from the data Edit PDF read (the two can
+    then end the stream in different places);
+  - a stream's data doesn't start on the line after the word `stream` (a space before the line
+    end, or no line end): the preview starts the data on the next line, Edit PDF's PDF library
+    right after the word, so the two could read different content. Every stream in the file is
+    checked this way, and for its length, including the compressed groups of objects and the
+    cross-reference streams;
+  - a Type 3 font's glyph is stored with decoding settings the preview applies and Edit PDF's
+    PDF library doesn't (a predictor), so the two would read different drawing instructions;
+  - (text on a page) the page's compressed content has no valid compression header: the
+    preview shows nothing there, while Edit PDF read the data anyway, so any edit made the
+    hidden content visible in the download. Such a page's text can't be edited now;
+  - (text on a page) the page's compressed content is damaged in a way the preview stops
+    reading at, while Edit PDF read on: Edit PDF now decompresses with the preview's own
+    method, and refuses wherever the preview would stop early;
+  - a compressed group of objects (an object stream) or the cross-reference table is stored
+    with decoding settings Edit PDF's PDF library doesn't apply but the preview does (a
+    predictor, or the short keys `/F` and `/DP`), so the two could read different objects;
+  - a reference names an object the file doesn't have;
+  - any part of the file that Edit PDF's PDF library would write back in a form the preview
+    reads differently: Edit PDF reads each part as the preview does, before and after its own
+    library writes it, and the two must match (for example a name like `/G#6a` with a lowercase
+    `#` code, `true`, `false` or `null` run into other letters, or `8 0 R0`, which only Edit
+    PDF's library reads as a link);
+  - an object stream whose objects the preview reads differently: offsets out of order, an
+    object listed twice, or an object the preview reads only up to the next one, or past the
+    stream's end;
+  - a cross-reference table, trailer or object header the preview reads differently (such as
+    `/Prev` inside a text string), or sections read in another order, or an object stream with
+    a generation other than 0;
+  - a structure that makes the preview draw a page differently depending on which pages it
+    drew before: a graphics state that is also used as a resource list, a page content stream
+    with its own resources, two fonts the preview could mistake for one, a Type 3 font or
+    colour space that borrows resources from whichever page loaded it first, a Type 3 font that
+    loads other fonts, or two different fonts of one name that aren't embedded (a font file
+    the preview can't read counts as not embedded).
+
+  Turning a page into a picture (Redact area) is also refused when that page's fonts could be
+  mistaken by the preview for fonts elsewhere in the file: a different font sharing its
+  description or its name (a widget's form fonts included), or a Type 3 font that loads fonts or
+  borrows resources. This refuses many ordinary files: 18 of 106 real files tested, from
+  Chrome and Google Docs, LaTeX, Paperhold's own Merge, Word 2016 and Microsoft Print to PDF.
+  Remove text with text-only boxes in them instead.
+
+  Edit PDF also checks that the preview's page list is its own: the same number of pages, each
+  the same page. Before it offers the download, the editor reads the original and a copy of the
+  result with the preview's own reader. Every page must keep its size and turn, and its text
+  and links, apart from the text Edit PDF removed. If anything else differs, nothing is saved.
+  Every page you didn't edit must also draw exactly the same things: the preview's list of
+  drawing operations, with fonts and pictures compared by their content, each layer (optional
+  content) shown or hidden as before, the same visible area of the page, and the same choice the
+  preview makes about drawing the page with transparency, with every page read in order, as
+  the preview does when it opens at page 1. These checks take time on large files: in Safari, a 1,000-page file takes about 24 s to save
+  with text removed, and a 200 MB file of scanned pages about 35 s, with progress shown. The editor then
+  checks the removed words are gone from all the text of every page of the saved file, apart
+  from text you added. Saving the file again in another PDF app usually fixes a refused file, including
+  one with a wrong page count, a page listed twice, a wrong stream length or an unusual object
+  stream. Adding text, images and shapes to such files works as
+  before.
+
 - Edit PDF: **Redact area**, turning a page into a picture, left parts of the old page in the
   file for LibreOffice Impress and Draw files with transparent objects or form fields and more
   than one page. The page showed clean, but its transparent shapes, with their text, and its
@@ -19,6 +95,8 @@ All notable changes to this project are documented here. The format is based on
 
 ### Fixed
 
+- Edit PDF: removing a title under a watermark made with the Watermark tool no longer fails the
+  check before download (the diagonal watermark was taken for what was left of the title).
 - Edit PDF: **Redact area** could not remove text from a one-page file watermarked with the
   Watermark tool, such as a LibreOffice document. Saving stopped with "an old copy of the page
   is still in the file", although nothing of the page was left: painting the box adds two tiny
@@ -34,7 +112,8 @@ All notable changes to this project are documented here. The format is based on
   the page would have been left. Anything of the old page that stays in the file still stops
   the save.
 - Edit PDF is faster on long and large files. In Safari (WebKit), saving a 500-page file with
-  text removed took about 30 s and now takes about 3 s, and Find across the document is faster
+  text removed took about 30 s and now takes about 10 s, including the new checks under
+  Security (about 3 s without them), and Find across the document is faster
   for the same reason. On a 200 MB file, showing a page's existing text takes about half as long, and
   the tab needs about 400 MB less memory while saving.
 - Edit PDF: a box dragged over the page right after showing its existing text, before that text

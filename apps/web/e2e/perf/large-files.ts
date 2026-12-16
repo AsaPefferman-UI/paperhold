@@ -1,6 +1,7 @@
 // Large PDFs for the /edit timing check (plan item C1). Generated when the check runs and
 // cached in this checkout's node_modules/.cache (gitignored), never committed: one is ~200 MB.
 //   - text-heavy: 500 pages, 50 lines of Helvetica each, every line its own BT..ET.
+//   - thousand-pages: the same, 1,000 pages.
 //   - image-heavy: ~200 MB of full-page 300 dpi JPEG "scans" (noise on a gradient, so they
 //     compress badly, like real scans do) with one caption line of real text per page.
 //   - shared-heavy: LibreOffice Impress's shape, large: 500 pages, one resources dictionary on
@@ -20,6 +21,7 @@ const DIR = join(import.meta.dirname, '../../../../node_modules/.cache/paperhold
 const MB = 1024 * 1024;
 
 export const TEXT_PAGES = 500;
+export const THOUSAND_PAGES = 1000;
 export const TEXT_LINES = 50;
 export const IMAGE_TARGET_BYTES = 200 * MB;
 
@@ -39,12 +41,12 @@ function line(seed: number): string {
   return out.join(' ');
 }
 
-async function textHeavy(): Promise<Uint8Array> {
+async function textHeavy(pages = TEXT_PAGES): Promise<Uint8Array> {
   const doc = await PDFDocument.create();
   doc.setCreationDate(new Date('2024-01-01T00:00:00Z'));
   doc.setModificationDate(new Date('2024-01-01T00:00:00Z'));
   const font = await doc.embedFont(StandardFonts.Helvetica);
-  for (let p = 1; p <= TEXT_PAGES; p++) {
+  for (let p = 1; p <= pages; p++) {
     const page = doc.addPage([612, 792]);
     page.drawText(`Page ${p} heading`, { x: 54, y: 750, size: 16, font });
     for (let l = 0; l < TEXT_LINES; l++) {
@@ -144,7 +146,8 @@ async function sharedHeavy(): Promise<Uint8Array> {
 }
 
 const MAKERS = {
-  'text-heavy': textHeavy,
+  'text-heavy': () => textHeavy(),
+  'thousand-pages': () => textHeavy(THOUSAND_PAGES),
   'image-heavy': imageHeavy,
   'shared-heavy': sharedHeavy,
 } as const;

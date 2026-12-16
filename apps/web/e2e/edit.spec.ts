@@ -1725,3 +1725,118 @@ test('edit: a redaction box repeated on another page does not turn that page int
   // Page 2's box has a drawing under it and its page is not a picture: Save waits.
   await expect(page.getByRole('button', { name: 'Save edited PDF' })).toBeDisabled();
 });
+
+/**
+ * Two pages, where the page tree names the first with the wrong generation (`N 3 R` for
+ * `N 0 obj`) and the open action names it exactly. pdf.js reads by object number and shows it
+ * first; pdf-lib, reading exactly, used to skip it.
+ */
+async function wrongGenerationKids(): Promise<Buffer> {
+  const { PDFArray, PDFDict, PDFName, PDFRef, StandardFonts } = await import('pdf-lib');
+  const doc = await PDFDocument.create();
+  const ctx = doc.context;
+  const font = await doc.embedFont(StandardFonts.Helvetica);
+  for (const text of [SECRET_LINE, 'BT /F1 14 Tf 72 500 Td (Second page) Tj ET']) {
+    const p = doc.addPage([612, 792]);
+    p.node.set(PDFName.of('Contents'), ctx.register(ctx.stream(new TextEncoder().encode(text))));
+    p.node.set(PDFName.of('Resources'), ctx.obj({ Font: { F1: font.ref } }));
+  }
+  const first = doc.getPages()[0]!.ref;
+  const pages = ctx.lookup(doc.catalog.get(PDFName.of('Pages')), PDFDict);
+  const kids = pages.lookup(PDFName.of('Kids'), PDFArray);
+  kids.set(0, PDFRef.of(first.objectNumber, 3));
+  doc.catalog.set(PDFName.of('OpenAction'), ctx.obj([first, PDFName.of('Fit')]));
+  return Buffer.from(await doc.save({ useObjectStreams: true }));
+}
+
+test('edit: a page the page tree names with a wrong generation is redacted where it is shown, or refused', async ({
+  page,
+}) => {
+  const bytes = await wrongGenerationKids();
+  expect(await pageText(bytes, 1)).toContain('SECRET 4711');
+  await page.goto('/edit');
+  await page
+    .getByLabel(PICK)
+    .setInputFiles({ name: 'g.pdf', mimeType: 'application/pdf', buffer: bytes });
+  await expect(page.getByRole('img', { name: 'Page 1 of 2' })).toBeVisible();
+  await drawRedaction(page, { x: 0.1, y: 0.085 }, { x: 0.32, y: 0.13 });
+  const settings = (await page.locator('#edit-properties').innerText()).replace(/\s+/g, ' ');
+  const save = page.getByRole('button', { name: 'Save edited PDF' });
+  let outcome: string;
+  if (!(await save.isEnabled())) {
+    outcome = `Save disabled. Settings: ${settings}`;
+  } else {
+    await save.click();
+    const done = page.getByText(DONE);
+    const alert = page.getByRole('alert').filter({ hasText: /\S/ });
+    await expect(done.or(alert).first()).toBeVisible({ timeout: 30_000 });
+    if (await done.isVisible()) {
+      const out = await download(page, /Download g-edited\.pdf/);
+      const first = await pageText(out, 1);
+      outcome = `Saved. Page 1 text: ${first}`;
+      expect(first).not.toContain('SECRET');
+    } else {
+      outcome = `Refused: ${(await alert.first().innerText()).replace(/\s+/g, ' ')}`;
+    }
+  }
+  test.info().annotations.push({ type: 'outcome', description: outcome });
+  process.stdout.write(`OUTCOME ${test.info().project.name}: ${outcome}\n`);
+});
+
+test('edit: a link the page names with a wrong generation goes with the text under the box, or the save is refused', async ({
+  page,
+}) => {
+  const { PDFName, PDFRef, PDFString, StandardFonts } = await import('pdf-lib');
+  const doc = await PDFDocument.create();
+  const ctx = doc.context;
+  const font = await doc.embedFont(StandardFonts.Helvetica);
+  const p = doc.addPage([612, 792]);
+  p.node.set(
+    PDFName.of('Contents'),
+    ctx.register(ctx.stream(new TextEncoder().encode(SECRET_LINE))),
+  );
+  p.node.set(PDFName.of('Resources'), ctx.obj({ Font: { F1: font.ref } }));
+  const link = ctx.register(
+    ctx.obj({
+      Type: 'Annot',
+      Subtype: 'Link',
+      Rect: [80, 695, 150, 710],
+      A: { S: 'URI', URI: PDFString.of('https://example.invalid/LINKSECRET') },
+    }),
+  );
+  // pdf.js shows the link (it reads by object number); an exact name elsewhere keeps the object.
+  p.node.set(PDFName.of('Annots'), ctx.obj([PDFRef.of(link.objectNumber, 3)]));
+  doc.catalog.set(PDFName.of('Keep'), link);
+  const bytes = Buffer.from(await doc.save({ useObjectStreams: true }));
+
+  await page.goto('/edit');
+  await page
+    .getByLabel(PICK)
+    .setInputFiles({ name: 'l.pdf', mimeType: 'application/pdf', buffer: bytes });
+  await expect(page.getByRole('img', { name: 'Page 1 of 1' })).toBeVisible();
+  await drawRedaction(page, { x: 0.1, y: 0.085 }, { x: 0.32, y: 0.13 });
+  const settings = (await page.locator('#edit-properties').innerText()).replace(/\s+/g, ' ');
+  const save = page.getByRole('button', { name: 'Save edited PDF' });
+  let outcome: string;
+  if (!(await save.isEnabled())) {
+    outcome = `Save disabled. Settings: ${settings}`;
+  } else {
+    await save.click();
+    const done = page.getByText(DONE);
+    const alert = page.getByRole('alert').filter({ hasText: /\S/ });
+    await expect(done.or(alert).first()).toBeVisible({ timeout: 30_000 });
+    if (await done.isVisible()) {
+      const out = await download(page, /Download l-edited\.pdf/);
+      const task = getDocument({ data: new Uint8Array(out), verbosity: 0 });
+      const links = await (await (await task.promise).getPage(1)).getAnnotations();
+      await task.destroy();
+      const urls = links.map((a: { url?: string; unsafeUrl?: string }) => a.unsafeUrl ?? a.url);
+      outcome = `Saved. Links on page 1: ${JSON.stringify(urls)}; bytes hold the address: ${out.includes('LINKSECRET')}`;
+      expect(urls.join(' ')).not.toContain('LINKSECRET');
+    } else {
+      outcome = `Refused: ${(await alert.first().innerText()).replace(/\s+/g, ' ')}`;
+    }
+  }
+  test.info().annotations.push({ type: 'outcome', description: outcome });
+  process.stdout.write(`OUTCOME ${test.info().project.name}: ${outcome}\n`);
+});

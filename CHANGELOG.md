@@ -6,6 +6,16 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Security
+
+- Edit PDF: a **Redact area** box could leave a link under it in the saved file, with its web
+  address, when the page listed the link under the wrong generation number (`5 3 R` for object
+  `5 0`). The preview showed the link, but the redaction didn't see it, so it neither blocked
+  the text-only way nor took the link out. Edit PDF now reads such references by object
+  number, as the preview does, so the link is handled like any other annotation under a box. The same applies to pages, page content, fonts and images named this way. A file that
+  uses one object number for two different parts is refused for removal and redaction, and the
+  saved file is checked to name every part exactly.
+
 ### Changed
 
 - Edit PDF: a **Redact area** box over a link or a simple comment no longer needs its page
@@ -16,14 +26,6 @@ All notable changes to this project are documented here. The format is based on
   or replies (most sticky notes and highlights made in Acrobat have one), attachments and other
   annotations under a box still need the page turned into a picture. A **Cover** box still only
   hides: links and fields under it keep working, and the warning now points to Redact area.
-
-### Fixed
-
-- Edit PDF: a file that names one of its parts with the wrong generation number is now read
-  the way the viewer shows it. Before, Edit PDF could miss a page or link there that the preview
-  showed, and a removal or redaction on such a file could apply to the wrong page. The save
-  checks in the editor would have refused that redaction. A file that uses one object number
-  for two different parts is now refused for removal and redaction.
 
 ## [1.6.0] - 2026-12-14
 

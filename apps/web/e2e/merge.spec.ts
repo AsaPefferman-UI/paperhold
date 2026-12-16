@@ -35,6 +35,13 @@ test.describe('merge', () => {
       .setInputFiles([fixture('simple.pdf'), fixture('not-a-pdf.pdf')]);
     await page.getByRole('button', { name: 'Merge 2 PDFs' }).click();
     await expect(page.getByRole('alert')).toContainText('not-a-pdf.pdf: This file is not a PDF.');
+    // The message says what to do, and the file's own row says why, the other row nothing.
+    await expect(page.getByRole('alert')).toContainText('Remove it, or replace it');
+    const rows = page.getByRole('list', { name: 'Files to merge, in order' }).getByRole('listitem');
+    await expect(rows.filter({ hasText: 'not-a-pdf.pdf' })).toContainText(
+      'This file is not a PDF.',
+    );
+    await expect(rows.filter({ hasText: 'simple.pdf' })).not.toContainText('not a PDF');
     await page.getByRole('button', { name: 'Remove not-a-pdf.pdf' }).click();
     await page.getByLabel('Choose PDFs or drop them here').setInputFiles([fixture('pdf-1.4.pdf')]);
     await page.getByRole('button', { name: 'Merge 2 PDFs' }).click();

@@ -25,9 +25,10 @@
 //   reads without an error into bytes nobody wrote, throw here;
 // - a stored block whose length pdf.js reads from the wrong place throws: after a Huffman block
 //   pdf.js may hold whole bytes of input in its bit buffer, which it drops before reading the
-//   length from the input, where zlib reads them as the length. On 1 KB or more pdf.js reads
-//   page content with the browser's zlib, and object streams and fonts with this decoder, so it
-//   would read the stream two ways;
+//   length from the input, where zlib reads them as the length. On 1 KB or more of compressed
+//   data pdf.js reads page content, font files and CMaps with the browser's zlib (falling back
+//   to this decoder when zlib fails), and object streams and cross-reference streams with this
+//   decoder, so it would read the stream two ways;
 // - output past `cap` throws.
 // What is not an error in pdf.js is kept as it is: the header check, the checksum never read,
 // data after the final block ignored, Huffman tables built as pdf.js builds them (incomplete or

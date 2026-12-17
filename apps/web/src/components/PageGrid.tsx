@@ -80,7 +80,9 @@ export function PageGrid({ items, urls, label, onChange }: Props) {
                 )}
               </div>
               <span className="page-label">
-                <span className="tab" data-tone={item.index % 4} aria-hidden="true">
+                {/* All pages come from the one file chosen above: they take its tab colour
+                    (SingleFile's tone 2); the number already gives the order. */}
+                <span className="tab" data-tone="2" aria-hidden="true">
                   {item.index + 1}
                 </span>
                 <span className="visually-hidden">
@@ -118,15 +120,6 @@ export function PageGrid({ items, urls, label, onChange }: Props) {
                   <button
                     type="button"
                     className="icon-button"
-                    aria-label={`Delete ${name}`}
-                    aria-disabled={items.length === 1}
-                    onClick={() => items.length > 1 && remove(i)}
-                  >
-                    <Icon name="trash" />
-                  </button>
-                  <button
-                    type="button"
-                    className="icon-button"
                     aria-label={`Move ${name} later`}
                     aria-disabled={i === items.length - 1}
                     onClick={() => move(i, i + 1)}
@@ -134,6 +127,19 @@ export function PageGrid({ items, urls, label, onChange }: Props) {
                     <Icon name="right" />
                   </button>
                 </span>
+              )}
+              {editable && (
+                // Apart from the routine actions, in the tile's corner, so a slip on "move" or
+                // "rotate" can't delete. Last in the tab order; "Undo all changes" brings it back.
+                <button
+                  type="button"
+                  className="icon-button page-delete"
+                  aria-label={`Delete ${name}`}
+                  aria-disabled={items.length === 1}
+                  onClick={() => items.length > 1 && remove(i)}
+                >
+                  <Icon name="trash" />
+                </button>
               )}
             </li>
           );

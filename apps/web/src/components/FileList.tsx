@@ -8,13 +8,15 @@ interface Props {
   files: PickedFile[];
   label: string;
   onChange: (files: PickedFile[]) => void;
+  /** The file the last run failed on, and why, shown on its row. */
+  failed?: { id: string; reason: string } | undefined;
 }
 
 /** Stable colour per file (not per position) so a file is recognisable as it moves. */
 const tone = (id: string) => Number(id.replace(/\D/g, '')) % 4;
 
 /** Ordered list of files as tabbed sheets: drag to reorder, or use the buttons (keyboard). */
-export function FileList({ files, label, onChange }: Props) {
+export function FileList({ files, label, onChange, failed }: Props) {
   const [dragFrom, setDragFrom] = useState<number | null>(null);
   const [announce, setAnnounce] = useState('');
 
@@ -40,6 +42,8 @@ export function FileList({ files, label, onChange }: Props) {
           <li
             key={f.id}
             className="sheet-row"
+            data-failed={failed?.id === f.id || undefined}
+            aria-describedby={failed?.id === f.id ? `${f.id}-failed` : undefined}
             draggable
             data-dragging={dragFrom === i || undefined}
             onDragStart={(e) => {
@@ -57,6 +61,11 @@ export function FileList({ files, label, onChange }: Props) {
             <span className="sheet-meta">
               {formatBytes(f.file.size)}
               {f.size === 'warn' && <span className="note">Large file, may be slow</span>}
+              {failed?.id === f.id && (
+                <span className="note note-failed" id={`${f.id}-failed`}>
+                  <Icon name="alert" size={16} /> {failed.reason}
+                </span>
+              )}
             </span>
             <span className="row-actions">
               <button
@@ -81,6 +90,7 @@ export function FileList({ files, label, onChange }: Props) {
                 type="button"
                 className="icon-button"
                 aria-label={`Remove ${f.file.name}`}
+                aria-describedby={failed?.id === f.id ? `${f.id}-failed` : undefined}
                 onClick={() => remove(i)}
               >
                 <Icon name="remove" />

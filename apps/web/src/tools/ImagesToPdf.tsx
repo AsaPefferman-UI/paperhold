@@ -5,7 +5,7 @@ import { FileList } from '../components/FileList.tsx';
 import { RunPanel } from '../components/RunPanel.tsx';
 import { ToolPage } from '../components/ToolPage.tsx';
 import { urlParam } from '../lib/params.ts';
-import { isImage, pickFiles, type PickedFile } from '../lib/files.ts';
+import { failedFile, isImage, pickFiles, type PickedFile } from '../lib/files.ts';
 import { useOperation } from '../lib/useOperation.ts';
 import type { ToolMeta } from '../tools.ts';
 
@@ -23,6 +23,7 @@ export default function ImagesToPdf({ tool }: { tool: ToolMeta }) {
   );
   const [margin, setMargin] = useState(() => urlParam(tool, 'margin') !== 'no');
   const { state, run, cancel, reset } = useOperation('imagesToPdf');
+  const failed = state.status === 'error' ? failedFile(files, state.error.message) : undefined;
 
   const add = (list: File[]) => {
     const result = pickFiles(list, isImage);
@@ -69,6 +70,7 @@ export default function ImagesToPdf({ tool }: { tool: ToolMeta }) {
           <FileList
             files={files}
             label="Images, in page order"
+            failed={failed}
             onChange={(next) => {
               setFiles(next);
               if (state.status !== 'running') reset();
@@ -103,7 +105,13 @@ export default function ImagesToPdf({ tool }: { tool: ToolMeta }) {
             </label>
           )}
         </div>
-        <RunPanel state={state} busyLabel="Converting" onCancel={cancel} onReset={reset}>
+        <RunPanel
+          state={state}
+          busyLabel="Converting"
+          onCancel={cancel}
+          onReset={reset}
+          errorHelp={failed && 'Remove it, or replace it, to convert the others.'}
+        >
           <button
             type="button"
             className="button button-primary button-wide"

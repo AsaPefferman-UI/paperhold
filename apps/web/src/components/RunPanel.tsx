@@ -46,10 +46,20 @@ export function RunPanel({
   errorHelp,
   children,
 }: Props) {
+  // One live region, always rendered, whose text changes: a region that mounts with its text
+  // already in it is often not read out. The panels below have no live role of their own, so
+  // the results' alert (the copies warning in Edit PDF) is never inside another live region.
+  const live =
+    state.status === 'running'
+      ? `${busyLabel}…`
+      : state.status === 'done'
+        ? 'Done. Nothing was uploaded. The download is ready below.'
+        : '';
+  let panel: ReactNode;
   if (state.status === 'running') {
     const pct = state.progress === null ? null : Math.round(state.progress * 100);
-    return (
-      <div className="run stack" role="status">
+    panel = (
+      <div className="run stack">
         <div className="run-line">
           <span>
             {busyLabel}
@@ -68,10 +78,9 @@ export function RunPanel({
         </progress>
       </div>
     );
-  }
-  if (state.status === 'done') {
-    return (
-      <div className="run run-done stack" role="status">
+  } else if (state.status === 'done') {
+    panel = (
+      <div className="run run-done stack">
         <p className="stamp stamp-done">
           <Icon name="check" /> Done on this device. Nothing was uploaded.
         </p>
@@ -95,19 +104,28 @@ export function RunPanel({
         <Feedback />
       </div>
     );
+  } else {
+    panel = (
+      <div className="run stack">
+        {state.status === 'error' && (
+          <p className="stamp stamp-error" role="alert">
+            <Icon name="alert" />
+            <span>
+              {state.error.message} {errorHelp ?? NEXT_STEP[state.error.code]}
+            </span>
+          </p>
+        )}
+        {children}
+        {state.status === 'error' && <Feedback error={state.error.code} />}
+      </div>
+    );
   }
   return (
-    <div className="run stack">
-      {state.status === 'error' && (
-        <p className="stamp stamp-error" role="alert">
-          <Icon name="alert" />
-          <span>
-            {state.error.message} {errorHelp ?? NEXT_STEP[state.error.code]}
-          </span>
-        </p>
-      )}
-      {children}
-      {state.status === 'error' && <Feedback error={state.error.code} />}
-    </div>
+    <>
+      <p className="visually-hidden" role="status">
+        {live}
+      </p>
+      {panel}
+    </>
   );
 }

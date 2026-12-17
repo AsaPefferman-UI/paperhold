@@ -38,6 +38,24 @@ test('no axe violations on merge with files and a result', async ({ page }) => {
   await expectNoAxeViolations(page);
 });
 
+test('the run panel announces Done through one live region that was there all along', async ({
+  page,
+}) => {
+  await page.goto('/merge');
+  await page
+    .getByLabel('Choose PDFs or drop them here')
+    .setInputFiles([fixture('simple.pdf'), fixture('pdf-1.4.pdf')]);
+  // Present and empty before the run: a region that mounts with its text is often not read.
+  const live = page.locator('p.visually-hidden[role="status"]');
+  await expect(live).toHaveCount(1);
+  await expect(live).toHaveText('');
+  const handle = await live.elementHandle();
+  await page.getByRole('button', { name: 'Merge 2 PDFs' }).click();
+  await expect(live).toHaveText('Done. Nothing was uploaded. The download is ready below.');
+  // The same element, its text changed: not a new one.
+  expect(await handle!.evaluate((el) => el.isConnected)).toBe(true);
+});
+
 test('no axe violations on organize with thumbnails', async ({ page }) => {
   await page.goto('/organize');
   await page.getByLabel('Choose a PDF or drop it here').setInputFiles(fixture('simple.pdf'));

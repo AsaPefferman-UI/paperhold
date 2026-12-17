@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+## [1.6.2] - 2026-12-17
+
 ### Security
 
 - Edit PDF: **Redact area** checks more strictly what else in the file names a link or comment
@@ -30,6 +32,27 @@ All notable changes to this project are documented here. The format is based on
 - Edit PDF: after saving, what the checks of the saved file found now comes straight after
   "Done", before the download button. The warning that the same words can still be read
   elsewhere comes first, styled as a warning, and the feedback buttons come last.
+- Edit PDF: the tools are in three groups (add, fill in, hide or remove) with an icon each, and
+  fit one row on a laptop, so the bar that stays at the top while scrolling is about a third
+  shorter. Rectangle, Ellipse, Line, Highlight, Tick and Cross show only their icon; their
+  names are unchanged for screen readers and show as a tooltip. On narrow screens each group
+  has its own row, with a line between them.
+- Every tool now says "Done" to screen readers through one live region that is always on the
+  page, so it is read out reliably; the Edit PDF warning about copies left elsewhere is a
+  separate alert.
+- Edit PDF: the warning at the top is short: removing text takes it out of the page itself, not
+  copies elsewhere in the file, form fields, comments, bookmarks, attachments or properties; a
+  cover only hides what is under it; neither is certified redaction. The full list of what
+  removal does and does not reach is one click away under it, and choosing "Existing text"
+  shows what removal does not reach in the settings beside the page.
+- Edit PDF: when the settings beside the page are taller than the screen, a fade at their
+  bottom edge shows there is more to scroll; a control reached with the keyboard is scrolled
+  clear of it.
+- Buttons without a colour of their own (the Edit PDF tools, Find, Remove, Restore edits) use
+  the folder's colours instead of the browser's grey, also in dark mode, and disabled buttons
+  such as Undo with nothing to undo now look disabled (no fill and a dashed edge). A button
+  that becomes usable changes colour at once instead of fading, so its text never passes
+  through too little contrast.
 - Merge PDFs and Images to PDF: when one file stops the run, its row is marked with the reason,
   and the message says what to do next (remove or replace it); if two files share that name,
   neither is marked. Other errors also say what to try next, such as another copy of a damaged
@@ -538,7 +561,8 @@ First public release.
 - Landing hero screenshot regenerated with the new header, now `merge-tool.webp` (67 KB; the
   grain made the PNG 323 KB).
 
-[Unreleased]: https://github.com/AsaPefferman-UI/paperhold/compare/v1.6.1...HEAD
+[Unreleased]: https://github.com/AsaPefferman-UI/paperhold/compare/v1.6.2...HEAD
+[1.6.2]: https://github.com/AsaPefferman-UI/paperhold/compare/v1.6.1...v1.6.2
 [1.6.1]: https://github.com/AsaPefferman-UI/paperhold/compare/v1.6.0...v1.6.1
 [1.6.0]: https://github.com/AsaPefferman-UI/paperhold/compare/v1.5.0...v1.6.0
 [1.5.0]: https://github.com/AsaPefferman-UI/paperhold/compare/v1.4.0...v1.5.0

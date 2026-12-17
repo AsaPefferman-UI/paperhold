@@ -6,6 +6,10 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Changed
+
+- The header's **Edit** tab goes straight to Edit PDF instead of opening a menu with one item.
+
 ## [1.6.2] - 2026-12-17
 
 ### Security

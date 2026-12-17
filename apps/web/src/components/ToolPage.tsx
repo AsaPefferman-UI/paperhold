@@ -27,9 +27,10 @@ export function ToolPage({
           <Icon name="lock" size={18} /> Your files stay on this device. Nothing is uploaded.
         </p>
         {notice && (
-          <p className="notice" role="note">
-            <Icon name="alert" size={18} /> {notice}
-          </p>
+          <div className="notice notice-with-icon" role="note">
+            <Icon name="alert" size={18} />
+            <div className="notice-body">{notice}</div>
+          </div>
         )}
       </div>
       <div className="tool-body">

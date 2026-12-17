@@ -622,6 +622,10 @@ test('edit: warns when the removed words can still be read elsewhere', async ({ 
   await expect(page.getByRole('alert')).toContainText(
     'The same words can still be read elsewhere in the saved file: page 1, page 2.',
   );
+  // The warning comes before the download, so nobody downloads past it.
+  const warning = (await page.getByRole('alert').boundingBox())!;
+  const link = (await page.getByRole('link', { name: /Download ocr-edited\.pdf/ }).boundingBox())!;
+  expect(warning.y).toBeLessThan(link.y);
   // A page in the notice goes back to editing there, with the copy picked.
   await page.getByRole('alert').getByRole('button', { name: 'page 2' }).click();
   await expect(page.getByLabel('Page', { exact: true })).toHaveValue('2');

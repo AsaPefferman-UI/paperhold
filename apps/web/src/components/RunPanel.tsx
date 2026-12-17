@@ -15,6 +15,11 @@ interface Props {
   resetLabel?: string;
   /** More actions shown with the result. */
   doneActions?: ReactNode;
+  /**
+   * What the checks of the result found, shown straight after the stamp and before the
+   * downloads, so nobody downloads without passing them.
+   */
+  results?: ReactNode;
   /** What to do next after an error, when the tool knows better than the default for its code. */
   errorHelp?: ReactNode;
   /** The primary action, shown when idle or after an error. */
@@ -37,6 +42,7 @@ export function RunPanel({
   onReset,
   resetLabel = 'Start over',
   doneActions,
+  results,
   errorHelp,
   children,
 }: Props) {
@@ -69,6 +75,7 @@ export function RunPanel({
         <p className="stamp stamp-done">
           <Icon name="check" /> Done on this device. Nothing was uploaded.
         </p>
+        {results}
         <ul className="downloads stack">
           {state.files.map((f) => (
             <li key={f.url} className="cluster">

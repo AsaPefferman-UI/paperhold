@@ -528,6 +528,15 @@
   }
 
   /* A button that reads as a link inside a sentence (a page in the "copies remain" notice). */
+  /* A page link inside a result stamp takes the stamp's colour; the underline marks it. */
+  .stamp .edit-link {
+    color: inherit;
+  }
+
+  .edit-nowrap {
+    white-space: nowrap;
+  }
+
   .edit-link {
     display: inline;
     min-height: 24px;

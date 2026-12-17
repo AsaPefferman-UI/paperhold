@@ -35,8 +35,12 @@ as security-sensitive so they are reviewed and shipped quickly.
 ## Amendment (December 2026): pnpm 12
 
 pnpm 10 was chosen because it documented the build-script controls SPEC.md asks for. pnpm 11
-replaced `onlyBuiltDependencies` with `allowBuilds` and made blocking unapproved build scripts
-the default, with `strictDepBuilds` failing the install, so the control is the same or stricter.
-pnpm 11 also stopped reading settings other than auth and registry from `.npmrc`: its only
-setting, `engine-strict`, moved to `engineStrict` in `pnpm-workspace.yaml`, and `.npmrc` is
-gone. `minimumReleaseAge` and `overrides` are unchanged.
+replaced `onlyBuiltDependencies` with `allowBuilds` (an empty map: nothing may build) and made
+`strictDepBuilds` the default, so an unapproved build script still fails the install. pnpm 11
+also stopped reading `.npmrc` except for auth, registry and network settings: its only setting,
+`engine-strict`, moved to `engineStrict` in `pnpm-workspace.yaml`, and `.npmrc` is gone.
+`minimumReleaseAge` and `overrides` are unchanged; setting `minimumReleaseAge` now also makes
+resolution fail when no version is old enough (`minimumReleaseAgeStrict`), and transitive git or
+tarball sources are blocked by default. No control is weaker than in pnpm 10. The self-host
+image still installs pnpm itself with `npm install -g`, which runs pnpm's own install script and
+skips the lockfile and the age gate for pnpm, as it did with pnpm 10.

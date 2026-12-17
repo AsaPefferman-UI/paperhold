@@ -62,6 +62,7 @@ export function Layout({ path, children }: { path: string; children: ReactNode }
                         href={only.path}
                         aria-current={current ? 'page' : undefined}
                         data-current={current || undefined}
+                        onClick={() => setOpen(null)}
                       >
                         <TabLabel text={g.tab} />
                       </Link>

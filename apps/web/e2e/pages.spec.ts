@@ -44,6 +44,23 @@ test('the header links straight to Edit and opens a menu for the other groups', 
   await nav.getByRole('link', { name: 'Merge PDFs' }).click();
   await expect(page).toHaveURL(/\/merge$/);
   await expect(edit).not.toHaveAttribute('aria-current');
+
+  // Going to Edit closes another group's open menu, by pointer and by keyboard.
+  await arrange.click();
+  await expect(arrange).toHaveAttribute('aria-expanded', 'true');
+  await edit.click();
+  await expect(page).toHaveURL(/\/edit$/);
+  await expect(arrange).toHaveAttribute('aria-expanded', 'false');
+  await expect(nav.locator('#menu-1')).toBeHidden();
+
+  // WebKit's default Tab order skips links (as Safari does), so move focus to Edit directly.
+  await arrange.click();
+  await edit.focus();
+  await expect(edit).toBeFocused();
+  await expect(arrange).toHaveAttribute('aria-expanded', 'true');
+  await page.keyboard.press('Enter');
+  await expect(arrange).toHaveAttribute('aria-expanded', 'false');
+  await expect(nav.locator('#menu-1')).toBeHidden();
 });
 
 test('privacy page shows exactly the policy the server sends', async ({ page, request }) => {

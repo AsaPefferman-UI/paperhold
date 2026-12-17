@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { isPdf, moveItem, pickFiles } from './files.ts';
+import { failedFile, isPdf, moveItem, pickFiles } from './files.ts';
 
 const fakeFile = (name: string, size: number, type = 'application/pdf') =>
   ({ name, size, type }) as File;
@@ -37,5 +37,39 @@ describe('moveItem', () => {
     expect(moveItem(['a', 'b', 'c'], 2, 0)).toEqual(['c', 'a', 'b']);
     expect(moveItem(['a', 'b'], 0, -1)).toEqual(['a', 'b']);
     expect(moveItem(['a', 'b'], 1, 2)).toEqual(['a', 'b']);
+  });
+});
+
+describe('failedFile', () => {
+  const { picked } = pickFiles(
+    [fakeFile('a.pdf', 1), fakeFile('data.pdf', 1), fakeFile('my a.pdf', 1)],
+    isPdf,
+  );
+
+  it('finds the file an error starts with, and the reason after its name', () => {
+    expect(failedFile(picked, 'data.pdf: This file is not a PDF.')).toEqual({
+      id: picked[1]!.id,
+      reason: 'This file is not a PDF.',
+    });
+  });
+
+  it('prefers the longest name, and ignores a name that is only part of another', () => {
+    expect(failedFile(picked, 'my a.pdf: Damaged.')?.id).toBe(picked[2]!.id);
+    expect(failedFile(picked, 'ta.pdf: Damaged.')).toBeUndefined();
+  });
+
+  it('marks nothing when two picked files share the name the error starts with', () => {
+    const dup = pickFiles(
+      [fakeFile('scan.pdf', 1), fakeFile('scan.pdf', 1, ''), fakeFile('other.pdf', 1)],
+      isPdf,
+    ).picked;
+    expect(dup).toHaveLength(3);
+    expect(failedFile(dup, 'scan.pdf: This file is not a PDF.')).toBeUndefined();
+    // A unique name in the same list is still marked.
+    expect(failedFile(dup, 'other.pdf: Damaged.')?.id).toBe(dup[2]!.id);
+  });
+
+  it('is undefined when the error names no file', () => {
+    expect(failedFile(picked, 'Something went wrong while processing this file.')).toBeUndefined();
   });
 });

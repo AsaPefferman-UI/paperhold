@@ -3,7 +3,7 @@ import { FileDrop } from '../components/FileDrop.tsx';
 import { FileList } from '../components/FileList.tsx';
 import { RunPanel } from '../components/RunPanel.tsx';
 import { ToolPage } from '../components/ToolPage.tsx';
-import { isPdf, pickFiles, type PickedFile } from '../lib/files.ts';
+import { failedFile, isPdf, pickFiles, type PickedFile } from '../lib/files.ts';
 import { useOperation } from '../lib/useOperation.ts';
 import type { ToolMeta } from '../tools.ts';
 
@@ -11,6 +11,7 @@ export default function Merge({ tool }: { tool: ToolMeta }) {
   const [files, setFiles] = useState<PickedFile[]>([]);
   const [refused, setRefused] = useState<string[]>([]);
   const { state, run, cancel, reset } = useOperation('merge');
+  const failed = state.status === 'error' ? failedFile(files, state.error.message) : undefined;
 
   const add = (list: File[]) => {
     const result = pickFiles(list, isPdf);
@@ -49,6 +50,7 @@ export default function Merge({ tool }: { tool: ToolMeta }) {
           <FileList
             files={files}
             label="Files to merge, in order"
+            failed={failed}
             onChange={(next) => {
               setFiles(next);
               if (state.status !== 'running') reset();
@@ -58,7 +60,13 @@ export default function Merge({ tool }: { tool: ToolMeta }) {
       </section>
       <section className="sheet" aria-labelledby="step-run">
         <h2 id="step-run">2. Merge</h2>
-        <RunPanel state={state} busyLabel="Merging" onCancel={cancel} onReset={reset}>
+        <RunPanel
+          state={state}
+          busyLabel="Merging"
+          onCancel={cancel}
+          onReset={reset}
+          errorHelp={failed && 'Remove it, or replace it, to merge the others.'}
+        >
           <button
             type="button"
             className="button button-primary button-wide"

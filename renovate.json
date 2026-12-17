@@ -4,6 +4,7 @@
   "schedule": ["before 6am on monday"],
   "minimumReleaseAge": "7 days",
   "rangeStrategy": "pin",
+  "postUpdateOptions": ["pnpmDedupe"],
   "dependencyDashboard": {
     "enabled": true
   },
@@ -17,6 +18,16 @@
       "matchPackageNames": ["pdfjs-dist"],
       "groupName": "pdf.js (security-sensitive, review release notes)",
       "minimumReleaseAge": "3 days"
+    },
+    {
+      "description": "Keep the Node engines range a range: pinning it to one patch refuses every other 26.x install and opens a PR for each Node patch.",
+      "matchDepTypes": ["engines"],
+      "rangeStrategy": "replace"
+    },
+    {
+      "description": "Same for .nvmrc, which has no depType.",
+      "matchManagers": ["nvm"],
+      "rangeStrategy": "replace"
     }
   ],
   "vulnerabilityAlerts": { "labels": ["security"], "minimumReleaseAge": null }

@@ -4,6 +4,7 @@
   "schedule": ["before 6am on monday"],
   "minimumReleaseAge": "7 days",
   "rangeStrategy": "pin",
+  "postUpdateOptions": ["pnpmDedupe"],
   "dependencyDashboard": {
     "enabled": true
   },
@@ -19,13 +20,13 @@
       "minimumReleaseAge": "3 days"
     },
     {
-      "description": "pdfjs-dist depends on one exact @napi-rs/canvas version and a second copy breaks the core tests, so canvas moves with pdf.js, in that group, not in the non-major batch.",
-      "matchPackageNames": ["@napi-rs/canvas"],
-      "groupName": "pdf.js (security-sensitive, review release notes)"
+      "description": "Keep the Node engines range a range: pinning it to one patch refuses every other 26.x install and opens a PR for each Node patch.",
+      "matchDepTypes": ["engines"],
+      "rangeStrategy": "replace"
     },
     {
-      "description": "Keep the Node engines range a range: pinning it to one patch refuses every other 26.x install.",
-      "matchDepTypes": ["engines"],
+      "description": "Same for .nvmrc, which has no depType.",
+      "matchManagers": ["nvm"],
       "rangeStrategy": "replace"
     }
   ],

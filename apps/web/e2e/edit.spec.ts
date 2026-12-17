@@ -86,7 +86,8 @@ test('edit: choosing Existing text shows what removal does not reach, in the set
   await expect(caveat).toBeVisible();
   for (const part of [
     'Copies of the same words elsewhere in the file',
-    'words in pictures, form fields, comments, bookmarks, attachments or the document’s properties',
+    'words in pictures, embedded graphics, form fields, comments, bookmarks, attachments, the document’s properties or hidden application data',
+    'the text of the first 2,000 pages is searched for other copies',
     'It is not certified redaction.',
   ]) {
     await expect(caveat).toContainText(part);

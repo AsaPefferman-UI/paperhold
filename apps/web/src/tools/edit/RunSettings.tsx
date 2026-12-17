@@ -1,6 +1,6 @@
 // Settings for a piece of text already on the page: remove it, edit it, or why it can't be.
 import type { TextRun } from '@pdf-tools/core';
-import type { LabeledRun } from '../../lib/existingText.ts';
+import { SEARCH_PAGES, type LabeledRun } from '../../lib/existingText.ts';
 import { REASONS, type RemovalItem } from './model.ts';
 
 export function RunSettings({
@@ -99,9 +99,10 @@ export function RemovalCaveat() {
   return (
     <p className="hint edit-caveat">
       Removing takes text out of this page only. Copies of the same words elsewhere in the file, and
-      words in pictures, form fields, comments, bookmarks, attachments or the document’s properties,
-      stay; the file’s fonts may still hold the letter shapes. After saving, the pages’ text is
-      searched for other copies. It is not certified redaction.
+      words in pictures, embedded graphics, form fields, comments, bookmarks, attachments, the
+      document’s properties or hidden application data, stay; the file’s fonts may still hold the
+      letter shapes. After saving, the text of the first {SEARCH_PAGES.toLocaleString('en')} pages
+      is searched for other copies. It is not certified redaction.
     </p>
   );
 }

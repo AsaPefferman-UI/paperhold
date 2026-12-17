@@ -1831,7 +1831,7 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
         type="button"
         className={iconOnly ? 'button edit-tool-icon' : 'button'}
         aria-label={iconOnly ? label : undefined}
-        data-tip={iconOnly ? label : undefined}
+        title={iconOnly ? label : undefined}
         aria-pressed={kind === 'image' ? undefined : armed === kind}
         onClick={(e) => {
           if (kind === 'image') {
@@ -1932,9 +1932,12 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
             <div className="edit-bar cluster">
               <div role="group" aria-label="Add to this page" className="edit-add">
                 <div role="group" aria-label="Add" className="edit-tools cluster">
-                  {(['text', 'image', 'rectangle', 'ellipse', 'line', 'highlight'] as const).map(
-                    toolButton,
-                  )}
+                  {toolButton('text')}
+                  {toolButton('image')}
+                  {/* The four shape icons wrap as one, so none is left alone on a row. */}
+                  <span className="edit-shapes cluster">
+                    {(['rectangle', 'ellipse', 'line', 'highlight'] as const).map(toolButton)}
+                  </span>
                 </div>
                 <div role="group" aria-label="Fill in" className="edit-tools cluster">
                   {toolButton('tick')}

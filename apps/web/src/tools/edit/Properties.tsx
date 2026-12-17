@@ -257,7 +257,8 @@ export function Properties({
             {item.kind === 'cover' && (
               <p className="hint field-wide">
                 A cover hides page content under it when viewed or printed, but not form fields,
-                comments or links, which show on top. The covered content stays in the file.
+                comments or links, which show on top. The covered content stays in the file: its
+                text can still be selected, copied or found by search.
               </p>
             )}
             {covering && (

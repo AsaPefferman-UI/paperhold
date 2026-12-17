@@ -30,8 +30,11 @@ All notable changes to this project are documented here. The format is based on
 - Edit PDF: the tools are in three groups (add, fill in, hide or remove) with an icon each, and
   fit one row on a laptop, so the bar that stays at the top while scrolling is about a third
   shorter. Rectangle, Ellipse, Line, Highlight, Tick and Cross show only their icon; their
-  names are unchanged for screen readers and show as a tooltip on hover and on keyboard
-  focus. On narrow screens each group has its own row, with a line between them.
+  names are unchanged for screen readers and show as a tooltip. On narrow screens each group
+  has its own row, with a line between them.
+- Every tool now says "Done" to screen readers through one live region that is always on the
+  page, so it is read out reliably; the Edit PDF warning about copies left elsewhere is a
+  separate alert.
 - Edit PDF: the warning at the top is short: removing text takes it out of the page itself, not
   copies elsewhere in the file, form fields, comments, bookmarks, attachments or properties; a
   cover only hides what is under it; neither is certified redaction. The full list of what

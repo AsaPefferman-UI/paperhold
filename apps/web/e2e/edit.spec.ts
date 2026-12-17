@@ -59,14 +59,43 @@ test('edit: the notice gives the main caveats, and the full list one click away'
 }) => {
   await page.goto('/edit');
   const note = page.getByRole('note').first();
+  // The visible line alone must be accurate: out of the page, not the rest of the file.
   await expect(note).toContainText(
-    'Removing text takes it out of the file. A cover box only hides what is under it. Neither is certified redaction.',
+    'Removing text takes it out of the page itself, not copies elsewhere in the file, form fields, comments, bookmarks, attachments or properties. A cover box only hides what is under it. Neither is certified redaction.',
   );
   const list = note.getByText(/It does not reach words in pictures \(such as scans\)/);
   await expect(list).toBeHidden();
   await note.getByText('What removal does and does not reach').click();
   await expect(list).toBeVisible();
-  await expect(list).toContainText('covered text can still be selected, copied or found by search');
+  await expect(list).toContainText(
+    'Text under a cover box can still be selected, copied or found by search',
+  );
+});
+
+test('edit: choosing Existing text shows what removal does not reach, in the settings', async ({
+  page,
+}) => {
+  await page.goto('/edit');
+  await page.getByLabel(PICK).setInputFiles(fixture('simple.pdf'));
+  await expect(page.getByRole('img', { name: 'Page 1 of 3' })).toBeVisible();
+  const caveat = page
+    .locator('#edit-properties')
+    .getByText(/^Removing takes text out of this page only\./);
+  await expect(caveat).toHaveCount(0);
+  await page.getByRole('button', { name: 'Existing text', exact: true }).click();
+  await expect(caveat).toBeVisible();
+  for (const part of [
+    'Copies of the same words elsewhere in the file',
+    'words in pictures, form fields, comments, bookmarks, attachments or the document’s properties',
+    'It is not certified redaction.',
+  ]) {
+    await expect(caveat).toContainText(part);
+  }
+  // Still there once a piece of text is picked.
+  await page.getByRole('button', { name: /^Existing text “Hello from page 1”/ }).click();
+  await expect(caveat).toBeVisible();
+  await page.getByRole('button', { name: 'Existing text', exact: true }).click();
+  await expect(caveat).toHaveCount(0);
 });
 
 test('edit: the tools are grouped, and every tool keeps its name', async ({ page }) => {

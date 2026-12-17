@@ -60,8 +60,10 @@ export function RunPanel({
   }
   if (state.status === 'done') {
     return (
-      <div className="run run-done stack" role="status">
-        <p className="stamp stamp-done">
+      // Only the stamp is a live region: results may hold their own alert, and live regions
+      // inside one another can be read twice.
+      <div className="run run-done stack">
+        <p className="stamp stamp-done" role="status">
           <Icon name="check" /> Done on this device. Nothing was uploaded.
         </p>
         {results}

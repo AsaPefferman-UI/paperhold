@@ -11,7 +11,10 @@ export function ToolPage({
   children,
 }: {
   tool: ToolMeta;
-  /** An always-visible caveat shown under the title (e.g. what a visual signature is not). */
+  /**
+   * A caveat shown under the title, always visible (e.g. what a visual signature is not). It
+   * may end in a disclosure with the details, as long as the visible part is accurate alone.
+   */
   notice?: ReactNode;
   children: ReactNode;
 }) {

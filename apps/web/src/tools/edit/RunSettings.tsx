@@ -94,6 +94,18 @@ export function RunSettings({
   );
 }
 
+/** What removing existing text does not reach: shown whenever “Existing text” is chosen. */
+export function RemovalCaveat() {
+  return (
+    <p className="hint edit-caveat">
+      Removing takes text out of this page only. Copies of the same words elsewhere in the file, and
+      words in pictures, form fields, comments, bookmarks, attachments or the document’s properties,
+      stay; the file’s fonts may still hold the letter shapes. After saving, the pages’ text is
+      searched for other copies. It is not certified redaction.
+    </p>
+  );
+}
+
 /** Why a picked run can't be removed now, or null when it can. */
 export type RunProblem = 'removed' | 'locked' | null;
 

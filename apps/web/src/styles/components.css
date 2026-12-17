@@ -93,11 +93,13 @@
       background: color-mix(in oklab, var(--manila) 35%, var(--manila-ground));
     }
 
-    /* Disabled looks it (a quiet Undo with nothing to undo looked the same as one that works). */
+    /* Disabled looks it, and not by colour alone: no fill and a dashed edge (a quiet Undo with
+       nothing to undo looked the same as one that works). */
     &:disabled {
       cursor: not-allowed;
-      background: var(--paper);
-      border-color: color-mix(in oklab, var(--paper-edge) 55%, var(--paper));
+      background: transparent;
+      border-style: dashed;
+      border-color: var(--paper-edge);
       color: var(--ink-soft);
     }
   }
@@ -122,6 +124,7 @@
 
     &:disabled {
       cursor: not-allowed;
+      border-color: transparent;
       background: color-mix(in srgb, var(--ink-soft) 30%, var(--paper));
       color: var(--ink-soft);
       transform: none;

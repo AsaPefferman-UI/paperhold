@@ -100,7 +100,7 @@ import {
 import { Properties } from './edit/Properties.tsx';
 import { RedactSettings } from './edit/RedactSettings.tsx';
 import { annotationWords, underBox, type Under } from './edit/redact.ts';
-import { RunSettings, RunsSettings } from './edit/RunSettings.tsx';
+import { RemovalCaveat, RunSettings, RunsSettings } from './edit/RunSettings.tsx';
 import { SignatureDialog } from './edit/SignatureDialog.tsx';
 import { SelectionActions } from './edit/SelectionActions.tsx';
 import { usePage } from './edit/usePage.ts';
@@ -1831,7 +1831,7 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
         type="button"
         className={iconOnly ? 'button edit-tool-icon' : 'button'}
         aria-label={iconOnly ? label : undefined}
-        title={iconOnly ? label : undefined}
+        data-tip={iconOnly ? label : undefined}
         aria-pressed={kind === 'image' ? undefined : armed === kind}
         onClick={(e) => {
           if (kind === 'image') {
@@ -1856,12 +1856,14 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
     <ToolPage
       tool={tool}
       notice={
-        // Short enough to read before choosing a file; every caveat stays one click away (and
-        // the settings repeat the ones for Cover, Redact area and Existing text when used).
+        // A short, accurate summary first; the full list is one click away, in the page. The
+        // settings panel repeats the caveat for each mode when it is in use: Cover (Properties),
+        // Redact area (RedactSettings) and Existing text (RemovalCaveat).
         <>
           <p className="notice-lead">
-            Removing text takes it out of the file. A cover box only hides what is under it. Neither
-            is certified redaction.
+            Removing text takes it out of the page itself, not copies elsewhere in the file, form
+            fields, comments, bookmarks, attachments or properties. A cover box only hides what is
+            under it. Neither is certified redaction.
           </p>
           <details className="notice-more">
             <summary>What removal does and does not reach</summary>
@@ -1870,9 +1872,8 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
               read back to check it is gone and to look for other copies of the same words in the
               pages’ text. It does not reach words in pictures (such as scans), embedded graphics,
               form fields, comments, bookmarks, attachments, the document’s properties or hidden
-              application data, and the file’s fonts may still hold the letter shapes they used. A
-              cover box only hides what is under it: covered text can still be selected, copied or
-              found by search. Neither is a certified redaction tool.
+              application data, and the file’s fonts may still hold the letter shapes they used.
+              Text under a cover box can still be selected, copied or found by search.
             </p>
           </details>
         </>
@@ -2439,12 +2440,17 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
                       />
                     )}
                   </>
+                ) : textMode ? (
+                  <p className="hint">
+                    Pick text on the page, or in “Text on this page”, to remove or edit it.
+                  </p>
                 ) : (
                   <p className="hint">
                     Add something with the buttons above, or select an item to change it. To remove
                     or edit text already on the page, choose “Existing text”.
                   </p>
                 )}
+                {textMode && <RemovalCaveat />}
               </div>
               <div className="edit-panel">
                 <h3 id="edit-items">Items on this page</h3>

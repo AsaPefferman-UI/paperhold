@@ -84,10 +84,21 @@
   }
 
   /* The hairline between groups only where they share a row; on a phone they wrap. */
+  /* The groups are told apart by a hairline: beside each other on wide screens, and on
+     narrow ones (where they wrap anyway) each on its own row with the line above. */
   @container (min-width: 46rem) {
     .edit-tools + .edit-tools {
       padding-inline-start: var(--space-3);
       border-inline-start: 1px solid var(--paper-edge);
+    }
+  }
+  @container (width < 46rem) {
+    .edit-tools {
+      flex-basis: 100%;
+    }
+    .edit-tools + .edit-tools {
+      padding-top: var(--space-2);
+      border-top: 1px solid var(--paper-edge);
     }
   }
 
@@ -97,9 +108,49 @@
     font-size: 0.9375rem;
   }
 
+  /* The caveat for the mode in use, apart from the hint above it. */
+  .edit-caveat {
+    margin-top: var(--space-3);
+  }
+
   .edit-add .edit-tool-icon {
+    position: relative;
     width: 2.75rem;
     padding-inline: 0;
+
+    /* The name on hover and on keyboard focus (a title attribute shows on hover only). The
+       button's accessible name is its aria-label, so this is hidden from screen readers. */
+    &::after {
+      content: attr(data-tip);
+      position: absolute;
+      top: calc(100% + var(--space-1));
+      left: 50%;
+      z-index: 5;
+      translate: -50% 0;
+      padding: var(--space-1) var(--space-2);
+      border-radius: var(--radius);
+      background: var(--ink);
+      color: var(--paper);
+      font-size: 0.8125rem;
+      font-weight: 600;
+      white-space: nowrap;
+      pointer-events: none;
+      opacity: 0;
+      visibility: hidden;
+      transition: opacity 120ms var(--ease-out);
+    }
+
+    &:hover::after,
+    &:focus-visible::after {
+      opacity: 1;
+      visibility: visible;
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      &::after {
+        transition: none;
+      }
+    }
   }
 
   /* "Existing text" is a toggle: show when it is on. */
@@ -406,6 +457,8 @@
       max-height: calc(100vh - var(--edit-bar-height, 0px) - var(--space-5));
       overflow-y: auto;
       overscroll-behavior: contain;
+      /* Keyboard focus scrolls a control clear of the fade below, focus ring included. */
+      scroll-padding-bottom: calc(var(--space-7) + var(--space-2));
 
       /* A fade at the panel's bottom edge while there is more below, so settings cut off by
          the edge read as "scroll for more". It ends the panel, so once scrolled to the end it
@@ -567,16 +620,17 @@
     overflow-y: auto;
   }
 
-  /* A button that reads as a link inside a sentence (a page in the "copies remain" notice). */
   /* A page link inside a result stamp takes the stamp's colour; the underline marks it. */
   .stamp .edit-link {
     color: inherit;
   }
 
+  /* Keeps "page N," together when the list of pages wraps. */
   .edit-nowrap {
     white-space: nowrap;
   }
 
+  /* A button that reads as a link inside a sentence (a page in the "copies remain" notice). */
   .edit-link {
     display: inline;
     min-height: 24px;

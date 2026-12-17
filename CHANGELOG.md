@@ -30,15 +30,19 @@ All notable changes to this project are documented here. The format is based on
 - Edit PDF: the tools are in three groups (add, fill in, hide or remove) with an icon each, and
   fit one row on a laptop, so the bar that stays at the top while scrolling is about a third
   shorter. Rectangle, Ellipse, Line, Highlight, Tick and Cross show only their icon; their
-  names are unchanged for screen readers and show as a tooltip.
-- Edit PDF: the warning at the top is one line (removing text takes it out, a cover only hides
-  it, neither is certified redaction). The full list of what removal does and does not reach
-  is one click away under it.
+  names are unchanged for screen readers and show as a tooltip on hover and on keyboard
+  focus. On narrow screens each group has its own row, with a line between them.
+- Edit PDF: the warning at the top is short: removing text takes it out of the page itself, not
+  copies elsewhere in the file, form fields, comments, bookmarks, attachments or properties; a
+  cover only hides what is under it; neither is certified redaction. The full list of what
+  removal does and does not reach is one click away under it, and choosing "Existing text"
+  shows what removal does not reach in the settings beside the page.
 - Edit PDF: when the settings beside the page are taller than the screen, a fade at their
-  bottom edge shows there is more to scroll.
+  bottom edge shows there is more to scroll; a control reached with the keyboard is scrolled
+  clear of it.
 - Buttons without a colour of their own (the Edit PDF tools, Find, Remove, Restore edits) use
   the folder's colours instead of the browser's grey, also in dark mode, and disabled buttons
-  such as Undo with nothing to undo now look disabled.
+  such as Undo with nothing to undo now look disabled (no fill and a dashed edge).
 
 ## [1.6.1] - 2026-12-16
 

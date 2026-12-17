@@ -259,7 +259,8 @@ UI only: no change to the edit op, the removal checks or the limits, and no new 
   redraws the page wider, up to 2,400 CSS pixels; the last 12 drawn pages are kept. Existing
   text gets a pointer target at least 24 px tall.
 - **Kept as it was.** The permanent notice, word for word (the threat model's answer to a
-  cover box being mistaken for redaction).
+  cover box being mistaken for redaction). Changed later: see "Amendment: the notice as a
+  summary" below.
 
 ### Release 4 (1.5): existing text at scale
 
@@ -296,6 +297,23 @@ UI-safe so pdf-lib stays out of the page bundle).
 - **Signature** reuses Sign's maker in a dialog and adds the result as an image item. A
   signature saved in Sign can be used; nothing is saved from Edit. It is a picture, stated as
   not being a certified digital signature, as in Sign.
+
+### Amendment (December 2026): the notice as a summary
+
+The permanent notice had grown to a paragraph that pushed the editor below the fold, so it is
+now in three parts, each always reachable without leaving the page:
+
+- **A short line, always visible** under the title: removing text takes it out of the page
+  itself, not copies elsewhere in the file, form fields, comments, bookmarks, attachments or
+  properties; a cover box only hides what is under it; neither is certified redaction.
+- **"What removal does and does not reach"**, a disclosure in the notice (one click open), with
+  the full list from the threat model: pictures of text, embedded graphics, form fields,
+  comments, bookmarks, attachments, properties, hidden application data and glyphs in
+  embedded fonts, and that covered text can still be selected, copied or found.
+- **A caveat for each mode in the settings panel while it is in use**: Cover (the cover's
+  properties), Redact area (its settings) and Existing text (shown whenever "Existing text" is
+  chosen). After a save, the warning that the same words can still be read elsewhere comes
+  straight after "Done", before the download, page by page as before.
 
 ## Alternatives rejected
 

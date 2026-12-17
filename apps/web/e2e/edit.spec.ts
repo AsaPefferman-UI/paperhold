@@ -54,6 +54,70 @@ async function stageBox(page: Page) {
   return (await stage.boundingBox())!;
 }
 
+test('edit: the notice gives the main caveats, and the full list one click away', async ({
+  page,
+}) => {
+  await page.goto('/edit');
+  const note = page.getByRole('note').first();
+  // The visible line alone must be accurate: out of the page, not the rest of the file.
+  await expect(note).toContainText(
+    'Removing text takes it out of the page itself, not copies elsewhere in the file, form fields, comments, bookmarks, attachments or properties. A cover box only hides what is under it. Neither is certified redaction.',
+  );
+  const list = note.getByText(/It does not reach words in pictures \(such as scans\)/);
+  await expect(list).toBeHidden();
+  await note.getByText('What removal does and does not reach').click();
+  await expect(list).toBeVisible();
+  await expect(list).toContainText(
+    'Text under a cover box can still be selected, copied or found by search',
+  );
+});
+
+test('edit: choosing Existing text shows what removal does not reach, in the settings', async ({
+  page,
+}) => {
+  await page.goto('/edit');
+  await page.getByLabel(PICK).setInputFiles(fixture('simple.pdf'));
+  await expect(page.getByRole('img', { name: 'Page 1 of 3' })).toBeVisible();
+  const caveat = page
+    .locator('#edit-properties')
+    .getByText(/^Removing takes text out of this page only\./);
+  await expect(caveat).toHaveCount(0);
+  await page.getByRole('button', { name: 'Existing text', exact: true }).click();
+  await expect(caveat).toBeVisible();
+  for (const part of [
+    'Copies of the same words elsewhere in the file',
+    'words in pictures, embedded graphics, form fields, comments, bookmarks, attachments, the document’s properties or hidden application data',
+    'the text of the first 2,000 pages is searched for other copies',
+    'It is not certified redaction.',
+  ]) {
+    await expect(caveat).toContainText(part);
+  }
+  // Still there once a piece of text is picked.
+  await page.getByRole('button', { name: /^Existing text “Hello from page 1”/ }).click();
+  await expect(caveat).toBeVisible();
+  await page.getByRole('button', { name: 'Existing text', exact: true }).click();
+  await expect(caveat).toHaveCount(0);
+});
+
+test('edit: the tools are grouped, and every tool keeps its name', async ({ page }) => {
+  await page.goto('/edit');
+  await page.getByLabel(PICK).setInputFiles(fixture('simple.pdf'));
+  await expect(page.getByRole('img', { name: 'Page 1 of 3' })).toBeVisible();
+  const add = page.getByRole('group', { name: 'Add to this page' });
+  const groups = {
+    Add: ['Text', 'Image', 'Rectangle', 'Ellipse', 'Line', 'Highlight'],
+    'Fill in': ['Tick', 'Cross', 'Today’s date', 'Signature'],
+    'Hide or remove': ['Cover', 'Redact area', 'Existing text'],
+  };
+  for (const [group, names] of Object.entries(groups)) {
+    for (const name of names) {
+      await expect(
+        add.getByRole('group', { name: group }).getByRole('button', { name, exact: true }),
+      ).toBeVisible();
+    }
+  }
+});
+
 test('edit: add text, image, rectangle and highlight, then save', async ({ page }) => {
   await page.goto('/edit');
   await page.getByLabel(PICK).setInputFiles(fixture('simple.pdf'));

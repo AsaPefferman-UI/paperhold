@@ -1,4 +1,4 @@
-import type { SplitMode } from '@pdf-tools/core';
+import type { ErrorCode, SplitMode } from '@pdf-tools/core';
 import { useState } from 'react';
 import { PageGrid } from '../components/PageGrid.tsx';
 import { RunPanel } from '../components/RunPanel.tsx';
@@ -22,6 +22,13 @@ const KINDS: { kind: Kind; label: string; hint: string }[] = [
   },
   { kind: 'every', label: 'Split every N pages', hint: 'Consecutive files of the same length' },
 ];
+
+/** The general advice for these codes points to Split PDF, which is this page. */
+const SPLIT_HELP: Partial<Record<ErrorCode, string>> = {
+  timeout: 'Try again, or split it into fewer parts at a time.',
+  too_many_pages:
+    'A file this size is past what the browser can open; a desktop PDF app can split it.',
+};
 
 export default function Split({ tool }: { tool: ToolMeta }) {
   const [file, setFile] = useState<PickedFile | null>(null);
@@ -117,7 +124,13 @@ export default function Split({ tool }: { tool: ToolMeta }) {
             />
           </label>
         )}
-        <RunPanel state={state} busyLabel="Splitting" onCancel={cancel} onReset={reset}>
+        <RunPanel
+          state={state}
+          busyLabel="Splitting"
+          onCancel={cancel}
+          onReset={reset}
+          errorHelp={state.status === 'error' ? SPLIT_HELP[state.error.code] : undefined}
+        >
           <button
             type="button"
             className="button button-primary button-wide"

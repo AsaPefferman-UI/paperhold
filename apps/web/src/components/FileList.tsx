@@ -43,6 +43,7 @@ export function FileList({ files, label, onChange, failed }: Props) {
             key={f.id}
             className="sheet-row"
             data-failed={failed?.id === f.id || undefined}
+            aria-describedby={failed?.id === f.id ? `${f.id}-failed` : undefined}
             draggable
             data-dragging={dragFrom === i || undefined}
             onDragStart={(e) => {
@@ -61,7 +62,7 @@ export function FileList({ files, label, onChange, failed }: Props) {
               {formatBytes(f.file.size)}
               {f.size === 'warn' && <span className="note">Large file, may be slow</span>}
               {failed?.id === f.id && (
-                <span className="note note-failed">
+                <span className="note note-failed" id={`${f.id}-failed`}>
                   <Icon name="alert" size={16} /> {failed.reason}
                 </span>
               )}
@@ -89,6 +90,7 @@ export function FileList({ files, label, onChange, failed }: Props) {
                 type="button"
                 className="icon-button"
                 aria-label={`Remove ${f.file.name}`}
+                aria-describedby={failed?.id === f.id ? `${f.id}-failed` : undefined}
                 onClick={() => remove(i)}
               >
                 <Icon name="remove" />

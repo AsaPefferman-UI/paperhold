@@ -51,20 +51,27 @@ export const isImage = (f: File) =>
 /**
  * The file an error names: ops that take several files start their message with the file's
  * name ("scan.pdf: This file is not a PDF."). The longest matching name wins, so "a.pdf" doesn't
- * claim an error about "data.pdf". Undefined when no file is named.
+ * claim an error about "data.pdf". Undefined when no file is named, or when two picked files
+ * share that name: the message can't say which one it means, so marking either could send the
+ * user to remove the good one.
  */
 export function failedFile(
   files: readonly PickedFile[],
   message: string,
 ): { id: string; reason: string } | undefined {
   let best: PickedFile | undefined;
+  let tied = false;
   for (const f of files) {
-    if (
-      message.startsWith(`${f.file.name}: `) &&
-      f.file.name.length > (best?.file.name.length ?? -1)
-    ) {
+    if (!message.startsWith(`${f.file.name}: `)) continue;
+    const len = f.file.name.length;
+    const bestLen = best?.file.name.length ?? -1;
+    if (len > bestLen) {
       best = f;
+      tied = false;
+    } else if (len === bestLen) {
+      tied = true;
     }
   }
-  return best && { id: best.id, reason: message.slice(best.file.name.length + 2) };
+  if (!best || tied) return undefined;
+  return { id: best.id, reason: message.slice(best.file.name.length + 2) };
 }

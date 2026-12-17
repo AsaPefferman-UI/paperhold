@@ -20,15 +20,18 @@ All notable changes to this project are documented here. The format is based on
 - Edit PDF: **Redact area** no longer refuses to save a page that shares its fonts with the rest
   of the document while another page has its own.
 - On narrow phones the fourth tool tab in the header ("Sign & secure") was cut off at the
-  screen edge. It now shows as "Sign" there, and its full name is still read out.
+  screen edge. It now shows as "Sign" there, its full name is still read out, and the tabs
+  sit closer together so all four fit down to 320px wide.
 
 ### Changed
 
 - Merge PDFs and Images to PDF: when one file stops the run, its row is marked with the reason,
-  and the message says what to do next (remove or replace it). Other errors also say what to
-  try next, such as another copy of a damaged file.
+  and the message says what to do next (remove or replace it); if two files share that name,
+  neither is marked. Other errors also say what to try next, such as another copy of a damaged
+  file.
 - Organize pages: bigger thumbnails, and Delete sits apart in each page's corner, away from
-  move and rotate. Page number tabs take the file's colour.
+  move and rotate. On phones the move and rotate buttons go two by two, each full size. Page
+  number tabs take the file's colour.
 - The footer no longer repeats the privacy promise already shown under every tool's name; it
   links to how to check it. The feedback box says "we", like the rest of the site.
 

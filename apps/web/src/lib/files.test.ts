@@ -58,6 +58,17 @@ describe('failedFile', () => {
     expect(failedFile(picked, 'ta.pdf: Damaged.')).toBeUndefined();
   });
 
+  it('marks nothing when two picked files share the name the error starts with', () => {
+    const dup = pickFiles(
+      [fakeFile('scan.pdf', 1), fakeFile('scan.pdf', 1, ''), fakeFile('other.pdf', 1)],
+      isPdf,
+    ).picked;
+    expect(dup).toHaveLength(3);
+    expect(failedFile(dup, 'scan.pdf: This file is not a PDF.')).toBeUndefined();
+    // A unique name in the same list is still marked.
+    expect(failedFile(dup, 'other.pdf: Damaged.')?.id).toBe(dup[2]!.id);
+  });
+
   it('is undefined when the error names no file', () => {
     expect(failedFile(picked, 'Something went wrong while processing this file.')).toBeUndefined();
   });

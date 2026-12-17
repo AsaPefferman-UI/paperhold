@@ -188,6 +188,14 @@
       padding-inline: var(--space-2);
     }
 
+    /* The narrowest phones: tighter still, so all four tabs fit the row down to 320px. */
+    @media (max-width: 22.5rem) {
+      padding-inline: var(--space-1);
+    }
+    @media (max-width: 21rem) {
+      gap: 0;
+    }
+
     & .icon {
       transition: transform 160ms var(--ease-out);
     }

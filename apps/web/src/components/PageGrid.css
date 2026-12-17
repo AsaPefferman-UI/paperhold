@@ -5,8 +5,13 @@
     margin: var(--space-3) 0 0;
     padding: 0;
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(min(11rem, 45%), 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(min(8rem, 45%), 1fr));
     gap: var(--space-4);
+
+    /* Editable grids (Organize): room for the four 44px actions in one row (11rem of content). */
+    &:has(.page-delete) {
+      grid-template-columns: repeat(auto-fill, minmax(min(11.75rem, 45%), 1fr));
+    }
   }
 
   .page-tile {
@@ -32,6 +37,7 @@
     &:has(.page-delete) {
       container-type: inline-size;
       padding-top: calc(2.75rem + var(--space-1));
+      padding-inline: var(--space-1);
     }
   }
 
@@ -86,11 +92,10 @@
       height: 2.75rem;
     }
 
-    /* Two tiles a row on a phone: narrower buttons keep the four in one row (still 44px tall). */
-    @container (max-width: 12rem) {
-      & .icon-button {
-        width: 2rem;
-      }
+    /* Where four 44px buttons don't fit (two tiles a row on a phone): two by two instead. */
+    @container (width < 11rem) {
+      display: grid;
+      grid-template-columns: repeat(2, 2.75rem);
     }
   }
 

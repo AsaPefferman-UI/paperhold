@@ -1,6 +1,5 @@
-import { formatBytes } from '@pdf-tools/core';
+import { formatBytes, type ErrorCode } from '@pdf-tools/core';
 import type { ReactNode } from 'react';
-import type { ErrorCode } from '@pdf-tools/core';
 import type { OperationState } from '../lib/useOperation.ts';
 import { Feedback } from './Feedback.tsx';
 import { Icon } from './Icon.tsx';

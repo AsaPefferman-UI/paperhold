@@ -48,7 +48,9 @@ All notable changes to this project are documented here. The format is based on
   clear of it.
 - Buttons without a colour of their own (the Edit PDF tools, Find, Remove, Restore edits) use
   the folder's colours instead of the browser's grey, also in dark mode, and disabled buttons
-  such as Undo with nothing to undo now look disabled (no fill and a dashed edge).
+  such as Undo with nothing to undo now look disabled (no fill and a dashed edge). A button
+  that becomes usable changes colour at once instead of fading, so its text never passes
+  through too little contrast.
 - Merge PDFs and Images to PDF: when one file stops the run, its row is marked with the reason,
   and the message says what to do next (remove or replace it); if two files share that name,
   neither is marked. Other errors also say what to try next, such as another copy of a damaged

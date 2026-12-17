@@ -69,6 +69,12 @@
     font: inherit;
     cursor: pointer;
     border-radius: var(--radius);
+  }
+
+  /* Colour changes on .button are instant. A transition can't tell hover from a button turning
+     enabled (it takes its timing from the new state), and fading from the disabled colours
+     passes through frames with too little text contrast. Icon buttons have no text. */
+  .icon-button {
     transition:
       background-color 140ms var(--ease-out),
       color 140ms var(--ease-out),

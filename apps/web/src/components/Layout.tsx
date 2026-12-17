@@ -10,8 +10,8 @@ import './Layout.css';
 
 /**
  * Manila band with one folder tab per tool group. Each tab opens a menu of its tools (the
- * disclosure pattern: a button and a list of links); the current tool's group tab joins the
- * sheet below it.
+ * disclosure pattern: a button and a list of links); a group of one tool is a plain link to it,
+ * with no menu. The current tool's group tab joins the sheet below it.
  */
 export function Layout({ path, children }: { path: string; children: ReactNode }) {
   const nav = useRef<HTMLElement>(null);
@@ -53,6 +53,22 @@ export function Layout({ path, children }: { path: string; children: ReactNode }
                 const id = `menu-${i}`;
                 const expanded = open === String(i);
                 const current = g.tools.some((t) => t.path === path);
+                const [only] = g.tools;
+                if (g.tools.length === 1 && only) {
+                  return (
+                    <li key={g.title} className="tab-group">
+                      <Link
+                        className="tab-link"
+                        href={only.path}
+                        aria-current={current ? 'page' : undefined}
+                        data-current={current || undefined}
+                        onClick={() => setOpen(null)}
+                      >
+                        <TabLabel text={g.tab} />
+                      </Link>
+                    </li>
+                  );
+                }
                 return (
                   <li key={g.title} className="tab-group">
                     <button

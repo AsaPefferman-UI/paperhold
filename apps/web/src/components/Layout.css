@@ -182,6 +182,7 @@
     font-weight: 600;
     font-size: 0.9375rem;
     white-space: nowrap;
+    text-decoration: none;
     cursor: pointer;
 
     @media (max-width: 40rem) {

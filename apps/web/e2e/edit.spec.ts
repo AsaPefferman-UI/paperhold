@@ -1666,7 +1666,8 @@ test('edit: redacting an area with only text under it removes the text', async (
   await expect(page.locator('.edit-redact')).toHaveCount(1);
   await expect(page.getByText('One piece of text is under the box.')).toBeVisible();
   await page.getByRole('button', { name: 'Save edited PDF' }).click();
-  await expect(page.getByText(DONE)).toBeVisible();
+  // The save renders and compares the page (ADR 0009), like the other redaction saves below.
+  await expect(page.getByText(DONE)).toBeVisible({ timeout: 20_000 });
   const out = await download(page, /Download r-edited\.pdf/);
   const text = await pageText(out, 1);
   expect(text).not.toContain('SECRET');

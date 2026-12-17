@@ -3,6 +3,11 @@
   /* Layout comes from .stack. */
   .run {
     --gap: var(--space-3);
+
+    /* Result notes sit in the run's own rhythm, not with a notice's page margin. */
+    & .notice {
+      margin: 0;
+    }
   }
 
   .run-line {

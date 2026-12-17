@@ -34,10 +34,10 @@
     color: var(--ok);
   }
 
+  /* A block, so links and buttons inside the text flow with it (a flex row split them into
+     columns). Only the page's own notice, with its icon, lays the icon beside the text. */
   .notice {
-    display: flex;
-    gap: var(--space-2);
-    align-items: flex-start;
+    display: block;
     margin: 0 0 var(--space-5);
     padding: var(--space-3) var(--space-4);
     max-width: 60rem;
@@ -45,5 +45,15 @@
     border-radius: var(--radius);
     background: var(--paper);
     font-weight: 600;
+  }
+
+  .notice-with-icon {
+    display: flex;
+    gap: var(--space-2);
+    align-items: flex-start;
+
+    & > .notice-body {
+      min-width: 0;
+    }
   }
 }

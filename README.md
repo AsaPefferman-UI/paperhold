@@ -37,7 +37,7 @@ See [docs/STATUS.md](docs/STATUS.md) for exactly what is done and verified.
 
 ```sh
 git clone https://github.com/AsaPefferman-UI/paperhold.git && cd paperhold
-corepack pnpm install          # or: npx pnpm@10.34.9 install
+corepack pnpm install          # or: npx pnpm@12.29.0 install
 corepack pnpm build
 corepack pnpm preview          # http://localhost:3103 with production headers
 ```

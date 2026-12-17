@@ -42,7 +42,7 @@ and the guide win.
   to the vote that could describe the user's file or device.
 - `pnpm audit --audit-level=high`, gitleaks on full history, CodeQL, license allowlist.
 - No install scripts: dependencies that need build scripts must be added to
-  `onlyBuiltDependencies` in `pnpm-workspace.yaml` with a justification in the PR.
+  `allowBuilds` in `pnpm-workspace.yaml` with a justification in the PR.
 
 ## Rules we review for
 

@@ -2,8 +2,12 @@ packages:
   - apps/*
   - packages/*
 
-# Supply chain: no dependency may run install scripts unless allowlisted here.
-onlyBuiltDependencies: []
+# Refuse to install when Node doesn't match package.json "engines" (pnpm 11+ reads this here,
+# not from .npmrc).
+engineStrict: true
+# Supply chain: no dependency may run install scripts. pnpm 11+ blocks every build script not
+# approved in allowBuilds, and strictDepBuilds makes an unapproved one fail the install.
+allowBuilds: {}
 strictDepBuilds: true
 # Refuse versions published less than 7 days ago (minutes).
 minimumReleaseAge: 10080

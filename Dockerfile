@@ -6,6 +6,8 @@ COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 RUN npm install -g "$(node -p "require('./package.json').packageManager")"
 COPY apps/web/package.json apps/web/
 COPY packages/core/package.json packages/core/
+# pnpm applies patches/ (patchedDependencies) during install.
+COPY patches patches/
 RUN pnpm install --frozen-lockfile
 COPY . .
 ARG SITE_URL=""

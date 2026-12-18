@@ -1,0 +1,224 @@
+diff --git a/cjs/core/parser/PDFParser.js b/cjs/core/parser/PDFParser.js
+index 46f01e42a9232a7462cebed752ef8ae647d141f8..6ef99ce51fbb715ba6d2c36190ad88aaa28e6f6a 100644
+--- a/cjs/core/parser/PDFParser.js
++++ b/cjs/core/parser/PDFParser.js
+@@ -146,7 +146,8 @@ var PDFParser = /** @class */ (function (_super) {
+                     case 2:
+                         if (object instanceof PDFRawStream_1.default &&
+                             object.dict.lookup(PDFName_1.default.of('Type')) === PDFName_1.default.of('XRef')) {
+-                            PDFXRefStreamParser_1.default.forStream(object).parseIntoContext();
++                            // Paperhold patch: only the trailer is used; see PDFXRefStreamParser.
++                            PDFXRefStreamParser_1.default.forStream(object).parseIntoContext(true);
+                         }
+                         else {
+                             this.context.assign(ref, object);
+diff --git a/cjs/core/parser/PDFXRefStreamParser.js b/cjs/core/parser/PDFXRefStreamParser.js
+index 5af363d86dec2181ddb239f90edb69f58959bf90..6cba01a3ff834756c046980075d58e79f37e2881 100644
+--- a/cjs/core/parser/PDFXRefStreamParser.js
++++ b/cjs/core/parser/PDFXRefStreamParser.js
+@@ -32,7 +32,7 @@ var PDFXRefStreamParser = /** @class */ (function () {
+             this.byteWidths[idx] = W.lookup(idx, PDFNumber_1.default).asNumber();
+         }
+     }
+-    PDFXRefStreamParser.prototype.parseIntoContext = function () {
++    PDFXRefStreamParser.prototype.parseIntoContext = function (paperholdTrailerOnly) {
+         if (this.alreadyParsed) {
+             throw new errors_1.ReparseError('PDFXRefStreamParser', 'parseIntoContext');
+         }
+@@ -43,7 +43,9 @@ var PDFXRefStreamParser = /** @class */ (function () {
+             Info: this.dict.get(PDFName_1.default.of('Info')),
+             ID: this.dict.get(PDFName_1.default.of('ID')),
+         };
+-        var entries = this.parseEntries();
++        // Paperhold patch: PDFParser asks for the trailer only (it discards the entries), so a
++        // stream that decodes to a lot of data doesn't also become millions of entry objects.
++        var entries = paperholdTrailerOnly ? [] : this.parseEntries();
+         // for (let idx = 0, len = entries.length; idx < len; idx++) {
+         // const entry = entries[idx];
+         // if (entry.deleted) this.context.delete(entry.ref);
+@@ -53,9 +55,19 @@ var PDFXRefStreamParser = /** @class */ (function () {
+     PDFXRefStreamParser.prototype.parseEntries = function () {
+         var entries = [];
+         var _a = this.byteWidths, typeFieldWidth = _a[0], offsetFieldWidth = _a[1], genFieldWidth = _a[2];
++        // Paperhold patch: bound the work by the stream's data. Unpatched, a huge /Size or /Index
++        // count, or a huge /W width, ran these loops far past the end of the data (reads there
++        // give undefined, which ORs in as 0) and hung the tab. PDFParser discards the entries, so
++        // stopping once the data runs out changes nothing else.
++        var paperholdFieldWidth = function (w) { return w > 0 ? Math.ceil(w) : 0; };
++        var paperholdEntryWidth = paperholdFieldWidth(typeFieldWidth) + paperholdFieldWidth(offsetFieldWidth) + paperholdFieldWidth(genFieldWidth);
++        var paperholdEntriesLeft = paperholdEntryWidth > 0 ? Math.floor((this.bytes.length - this.bytes.offset()) / paperholdEntryWidth) : 0;
+         for (var subsectionIdx = 0, subsectionLen = this.subsections.length; subsectionIdx < subsectionLen; subsectionIdx++) {
+             var _b = this.subsections[subsectionIdx], firstObjectNumber = _b.firstObjectNumber, length_2 = _b.length;
+             for (var objIdx = 0; objIdx < length_2; objIdx++) {
++                if (paperholdEntriesLeft <= 0)
++                    return entries;
++                paperholdEntriesLeft -= 1;
+                 var type = 0;
+                 for (var idx = 0, len = typeFieldWidth; idx < len; idx++) {
+                     type = (type << 8) | this.bytes.next();
+diff --git a/dist/pdf-lib.esm.js b/dist/pdf-lib.esm.js
+index c005c07debb89e84939dbe49cdce99159bb3bb05..63bb85622b3afaa73673ab7fee376ca857c4de90 100644
+--- a/dist/pdf-lib.esm.js
++++ b/dist/pdf-lib.esm.js
+@@ -29811,7 +29811,7 @@ var PDFXRefStreamParser = /** @class */ (function () {
+             this.byteWidths[idx] = W.lookup(idx, PDFNumber).asNumber();
+         }
+     }
+-    PDFXRefStreamParser.prototype.parseIntoContext = function () {
++    PDFXRefStreamParser.prototype.parseIntoContext = function (paperholdTrailerOnly) {
+         if (this.alreadyParsed) {
+             throw new ReparseError('PDFXRefStreamParser', 'parseIntoContext');
+         }
+@@ -29822,7 +29822,9 @@ var PDFXRefStreamParser = /** @class */ (function () {
+             Info: this.dict.get(PDFName.of('Info')),
+             ID: this.dict.get(PDFName.of('ID')),
+         };
+-        var entries = this.parseEntries();
++        // Paperhold patch: PDFParser asks for the trailer only (it discards the entries), so a
++        // stream that decodes to a lot of data doesn't also become millions of entry objects.
++        var entries = paperholdTrailerOnly ? [] : this.parseEntries();
+         // for (let idx = 0, len = entries.length; idx < len; idx++) {
+         // const entry = entries[idx];
+         // if (entry.deleted) this.context.delete(entry.ref);
+@@ -29832,9 +29834,19 @@ var PDFXRefStreamParser = /** @class */ (function () {
+     PDFXRefStreamParser.prototype.parseEntries = function () {
+         var entries = [];
+         var _a = this.byteWidths, typeFieldWidth = _a[0], offsetFieldWidth = _a[1], genFieldWidth = _a[2];
++        // Paperhold patch: bound the work by the stream's data. Unpatched, a huge /Size or /Index
++        // count, or a huge /W width, ran these loops far past the end of the data (reads there
++        // give undefined, which ORs in as 0) and hung the tab. PDFParser discards the entries, so
++        // stopping once the data runs out changes nothing else.
++        var paperholdFieldWidth = function (w) { return w > 0 ? Math.ceil(w) : 0; };
++        var paperholdEntryWidth = paperholdFieldWidth(typeFieldWidth) + paperholdFieldWidth(offsetFieldWidth) + paperholdFieldWidth(genFieldWidth);
++        var paperholdEntriesLeft = paperholdEntryWidth > 0 ? Math.floor((this.bytes.length - this.bytes.offset()) / paperholdEntryWidth) : 0;
+         for (var subsectionIdx = 0, subsectionLen = this.subsections.length; subsectionIdx < subsectionLen; subsectionIdx++) {
+             var _b = this.subsections[subsectionIdx], firstObjectNumber = _b.firstObjectNumber, length_2 = _b.length;
+             for (var objIdx = 0; objIdx < length_2; objIdx++) {
++                if (paperholdEntriesLeft <= 0)
++                    return entries;
++                paperholdEntriesLeft -= 1;
+                 var type = 0;
+                 for (var idx = 0, len = typeFieldWidth; idx < len; idx++) {
+                     type = (type << 8) | this.bytes.next();
+@@ -29995,7 +30007,8 @@ var PDFParser = /** @class */ (function (_super) {
+                     case 2:
+                         if (object instanceof PDFRawStream &&
+                             object.dict.lookup(PDFName.of('Type')) === PDFName.of('XRef')) {
+-                            PDFXRefStreamParser.forStream(object).parseIntoContext();
++                            // Paperhold patch: only the trailer is used; see PDFXRefStreamParser.
++                            PDFXRefStreamParser.forStream(object).parseIntoContext(true);
+                         }
+                         else {
+                             this.context.assign(ref, object);
+diff --git a/dist/pdf-lib.js b/dist/pdf-lib.js
+index 7d7c78ebe0c5b2c02fe130415fc424333f153305..9b1e44728ff831ce11e63b44f80e7b4485a34656 100644
+--- a/dist/pdf-lib.js
++++ b/dist/pdf-lib.js
+@@ -29799,7 +29799,7 @@
+                 this.byteWidths[idx] = W.lookup(idx, PDFNumber).asNumber();
+             }
+         }
+-        PDFXRefStreamParser.prototype.parseIntoContext = function () {
++        PDFXRefStreamParser.prototype.parseIntoContext = function (paperholdTrailerOnly) {
+             if (this.alreadyParsed) {
+                 throw new ReparseError('PDFXRefStreamParser', 'parseIntoContext');
+             }
+@@ -29810,7 +29810,9 @@
+                 Info: this.dict.get(PDFName.of('Info')),
+                 ID: this.dict.get(PDFName.of('ID')),
+             };
+-            var entries = this.parseEntries();
++            // Paperhold patch: PDFParser asks for the trailer only (it discards the entries), so a
++            // stream that decodes to a lot of data doesn't also become millions of entry objects.
++            var entries = paperholdTrailerOnly ? [] : this.parseEntries();
+             // for (let idx = 0, len = entries.length; idx < len; idx++) {
+             // const entry = entries[idx];
+             // if (entry.deleted) this.context.delete(entry.ref);
+@@ -29820,9 +29822,19 @@
+         PDFXRefStreamParser.prototype.parseEntries = function () {
+             var entries = [];
+             var _a = this.byteWidths, typeFieldWidth = _a[0], offsetFieldWidth = _a[1], genFieldWidth = _a[2];
++            // Paperhold patch: bound the work by the stream's data. Unpatched, a huge /Size or /Index
++            // count, or a huge /W width, ran these loops far past the end of the data (reads there
++            // give undefined, which ORs in as 0) and hung the tab. PDFParser discards the entries, so
++            // stopping once the data runs out changes nothing else.
++            var paperholdFieldWidth = function (w) { return w > 0 ? Math.ceil(w) : 0; };
++            var paperholdEntryWidth = paperholdFieldWidth(typeFieldWidth) + paperholdFieldWidth(offsetFieldWidth) + paperholdFieldWidth(genFieldWidth);
++            var paperholdEntriesLeft = paperholdEntryWidth > 0 ? Math.floor((this.bytes.length - this.bytes.offset()) / paperholdEntryWidth) : 0;
+             for (var subsectionIdx = 0, subsectionLen = this.subsections.length; subsectionIdx < subsectionLen; subsectionIdx++) {
+                 var _b = this.subsections[subsectionIdx], firstObjectNumber = _b.firstObjectNumber, length_2 = _b.length;
+                 for (var objIdx = 0; objIdx < length_2; objIdx++) {
++                    if (paperholdEntriesLeft <= 0)
++                        return entries;
++                    paperholdEntriesLeft -= 1;
+                     var type = 0;
+                     for (var idx = 0, len = typeFieldWidth; idx < len; idx++) {
+                         type = (type << 8) | this.bytes.next();
+@@ -29983,7 +29995,8 @@
+                         case 2:
+                             if (object instanceof PDFRawStream &&
+                                 object.dict.lookup(PDFName.of('Type')) === PDFName.of('XRef')) {
+-                                PDFXRefStreamParser.forStream(object).parseIntoContext();
++                                // Paperhold patch: only the trailer is used; see PDFXRefStreamParser.
++                                PDFXRefStreamParser.forStream(object).parseIntoContext(true);
+                             }
+                             else {
+                                 this.context.assign(ref, object);
+diff --git a/es/core/parser/PDFParser.js b/es/core/parser/PDFParser.js
+index b5d25a1be91dddd55ab7562bf40cbc383148436f..1fb750a07bbafc60e3afe95ac5bbf637ce5d5a50 100644
+--- a/es/core/parser/PDFParser.js
++++ b/es/core/parser/PDFParser.js
+@@ -144,7 +144,8 @@ var PDFParser = /** @class */ (function (_super) {
+                     case 2:
+                         if (object instanceof PDFRawStream &&
+                             object.dict.lookup(PDFName.of('Type')) === PDFName.of('XRef')) {
+-                            PDFXRefStreamParser.forStream(object).parseIntoContext();
++                            // Paperhold patch: only the trailer is used; see PDFXRefStreamParser.
++                            PDFXRefStreamParser.forStream(object).parseIntoContext(true);
+                         }
+                         else {
+                             this.context.assign(ref, object);
+diff --git a/es/core/parser/PDFXRefStreamParser.js b/es/core/parser/PDFXRefStreamParser.js
+index 4bd9c6a892d01b8d821ab864001f5c3d6a29ccf5..1157783514d3529ef652b95e7f73ee816d1ae8f4 100644
+--- a/es/core/parser/PDFXRefStreamParser.js
++++ b/es/core/parser/PDFXRefStreamParser.js
+@@ -29,7 +29,7 @@ var PDFXRefStreamParser = /** @class */ (function () {
+             this.byteWidths[idx] = W.lookup(idx, PDFNumber).asNumber();
+         }
+     }
+-    PDFXRefStreamParser.prototype.parseIntoContext = function () {
++    PDFXRefStreamParser.prototype.parseIntoContext = function (paperholdTrailerOnly) {
+         if (this.alreadyParsed) {
+             throw new ReparseError('PDFXRefStreamParser', 'parseIntoContext');
+         }
+@@ -40,7 +40,9 @@ var PDFXRefStreamParser = /** @class */ (function () {
+             Info: this.dict.get(PDFName.of('Info')),
+             ID: this.dict.get(PDFName.of('ID')),
+         };
+-        var entries = this.parseEntries();
++        // Paperhold patch: PDFParser asks for the trailer only (it discards the entries), so a
++        // stream that decodes to a lot of data doesn't also become millions of entry objects.
++        var entries = paperholdTrailerOnly ? [] : this.parseEntries();
+         // for (let idx = 0, len = entries.length; idx < len; idx++) {
+         // const entry = entries[idx];
+         // if (entry.deleted) this.context.delete(entry.ref);
+@@ -50,9 +52,19 @@ var PDFXRefStreamParser = /** @class */ (function () {
+     PDFXRefStreamParser.prototype.parseEntries = function () {
+         var entries = [];
+         var _a = this.byteWidths, typeFieldWidth = _a[0], offsetFieldWidth = _a[1], genFieldWidth = _a[2];
++        // Paperhold patch: bound the work by the stream's data. Unpatched, a huge /Size or /Index
++        // count, or a huge /W width, ran these loops far past the end of the data (reads there
++        // give undefined, which ORs in as 0) and hung the tab. PDFParser discards the entries, so
++        // stopping once the data runs out changes nothing else.
++        var paperholdFieldWidth = function (w) { return w > 0 ? Math.ceil(w) : 0; };
++        var paperholdEntryWidth = paperholdFieldWidth(typeFieldWidth) + paperholdFieldWidth(offsetFieldWidth) + paperholdFieldWidth(genFieldWidth);
++        var paperholdEntriesLeft = paperholdEntryWidth > 0 ? Math.floor((this.bytes.length - this.bytes.offset()) / paperholdEntryWidth) : 0;
+         for (var subsectionIdx = 0, subsectionLen = this.subsections.length; subsectionIdx < subsectionLen; subsectionIdx++) {
+             var _b = this.subsections[subsectionIdx], firstObjectNumber = _b.firstObjectNumber, length_2 = _b.length;
+             for (var objIdx = 0; objIdx < length_2; objIdx++) {
++                if (paperholdEntriesLeft <= 0)
++                    return entries;
++                paperholdEntriesLeft -= 1;
+                 var type = 0;
+                 for (var idx = 0, len = typeFieldWidth; idx < len; idx++) {
+                     type = (type << 8) | this.bytes.next();

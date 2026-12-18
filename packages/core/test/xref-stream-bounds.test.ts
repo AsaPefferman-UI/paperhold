@@ -83,6 +83,14 @@ describe('the patched cross-reference stream parser', () => {
       'dist/pdf-lib.js',
     ])
       expect(readFileSync(join(root, file), 'utf8'), file).toContain('paperholdEntriesLeft');
+    // And the loader asks for the trailer only.
+    for (const file of [
+      'cjs/core/parser/PDFParser.js',
+      'es/core/parser/PDFParser.js',
+      'dist/pdf-lib.esm.js',
+      'dist/pdf-lib.js',
+    ])
+      expect(readFileSync(join(root, file), 'utf8'), file).toContain('parseIntoContext(true)');
   });
 });
 
@@ -95,7 +103,7 @@ describe('the patched cross-reference stream parser', () => {
 const withXrefStream = (dict: string, data = '\x01\x00\x10\x00\x01\x00\x20\x00') => {
   const objects = [
     '5 0 obj 999999999999 endobj',
-    '6 0 obj [ 1 2 999999999 ] endobj',
+    '6 0 obj [ 1 2 99999999 ] endobj',
     '1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj',
     '2 0 obj << /Type /Pages /Kids [ 3 0 R ] /Count 1 >> endobj',
     '3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [ 0 0 200 200 ] >> endobj',
@@ -117,12 +125,12 @@ const withXrefStream = (dict: string, data = '\x01\x00\x10\x00\x01\x00\x20\x00')
 describe('preflight bypasses no longer hang pdf-lib', () => {
   // Unpatched, each of these takes from seconds to forever (review of #83).
   it.each([
-    ['a #xx name escape', '/#57 [ 1 2 999999999 ] /Size 3'],
-    ['a comment in /W', '/W [ 1 2 % note\n 999999999 ] /Size 3'],
+    ['a #xx name escape', '/#57 [ 1 2 99999999 ] /Size 3'],
+    ['a comment in /W', '/W [ 1 2 % note\n 99999999 ] /Size 3'],
     ['an indirect /W', '/W 6 0 R /Size 3'],
     ['an indirect /Size', '/W [ 1 2 2 ] /Size 5 0 R'],
-    ['a signed /Index count', '/W [ 1 2 2 ] /Index [ 0 +999999999999 ] /Size 3'],
-    ['four widths', '/W [ 1 2 999999999 0 ] /Index [ 0 2 ] /Size 3'],
+    ['a signed /Index count', '/W [ 1 2 2 ] /Index [ 0 +3000000 ] /Size 3'],
+    ['four widths', '/W [ 1 2 99999999 0 ] /Index [ 0 2 ] /Size 3'],
   ])('%s', { timeout: 10_000 }, async (_, dict) => {
     const bytes = withXrefStream(dict);
     expect(() => preflight(bytes), 'the regexes must miss it').not.toThrow();

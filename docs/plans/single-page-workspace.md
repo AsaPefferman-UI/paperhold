@@ -21,8 +21,11 @@ removal checks true. Those checks hold when three rules are kept:
 2. Whether a file may have anything removed is decided on the file as it was opened, and that
    answer holds for the whole session. The spike below shows that running another tool first can
    turn a refused file into an accepted one.
-3. Export runs the cross-file part of the removal check again on the final file, and Protect
-   only happens at export.
+3. Export searches again, on exactly the bytes it will offer, for the words every removal
+   took out, and Protect is the only thing that happens after that check.
+
+Rule 2 needs one small new core op (`checkReaders`, section 6.2), because no op exposes the
+removal gate today. Memory, not chaining, sets the workspace's size limit (section 3c).
 
 The model to build is a hybrid. Each tool's panel keeps its own pending changes, as Edit PDF does
 now. "Apply" turns them into a new version of the document, checked in full. The history is a
@@ -49,16 +52,23 @@ terminated.
 
 Core (`packages/core/src/dispatch.ts`) has one entry point, `runOp(op, args, ctx)`, which looks
 the op up in `registry`. `protocol.ts` types every op's args. The output is always
-`{ files: OutputFile[]; data? }`. Every PDF op opens its input with `loadPdf` (`pdf.ts`). That
+`{ files: OutputFile[]; data? }`. Most PDF ops open their input with `loadPdf` (`pdf.ts`). That
 checks the `%PDF-` header, runs `preflight` against xref bombs, refuses encrypted files, and
-enforces a limit of 10,000 pages. With options it also runs `readersDisagree` and `checkRefs`.
-Each op then saves the whole file again with `savePdf` (pdf-lib, object streams on, Producer and
-Creator fixed). No op writes an incremental update.
+enforces a limit of 10,000 pages. With options it also runs `readersDisagree` and `checkRefs`,
+which only `edit` asks for. Most ops then save the whole file again with `savePdf` (pdf-lib,
+object streams on, Producer and Creator fixed). The exceptions:
+
+- Protect and Unlock run qpdf on the bytes (`checkInput` does the header and `preflight` checks).
+- Compress saves with `doc.save`, then may take qpdf's output, or returns the original unchanged
+  when neither is smaller.
+- Images to PDF builds a new document and saves it with `doc.save`.
+
+No op writes an incremental update.
 
 | Op (route)                | Core op(s)                          | In → out                              | Checked after saving                                                                                                                                                                                                                                                                                                                                                                                             |
 | ------------------------- | ----------------------------------- | ------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Edit PDF, no removal      | `edit` (+`inspectText`, `prepareFont`) | 1 PDF (+images, fonts) → 1 PDF       | Nothing beyond the save. The Result view (`useResult`) opens the real output with pdf.js.                                                                                                                                                                                                                                                                                                                       |
-| Edit PDF, with a removal (Remove text, Redact area, Edit text) | `edit` | 1 PDF → 1 PDF + `EditResult` | Core, before: `readersDisagree` and `checkRefs` (`READ_TWO_WAYS` refusal) and `checkPages` against pdf.js's page list. Core, after: `verifyRedacted` for each box, `sweepUnreachable`, `oldContentKept`, then the saved file is loaded again and must pass both reader gates, `verifyRemovals`, `verifyPicture` and `verifyAnnotationsGone`. Web (`Edit.tsx` `go`): a proof copy saved with the boxes unpainted, `proveRemoval` (`lib/proof.ts`), `checkUnderBoxes`, `changedPages` for pages that share resources, and `checkRemoved` (`lib/existingText.ts`), which searches every page of the saved file for the removed words. |
+| Edit PDF, with a removal (Remove text, Redact area, Edit text) | `edit` | 1 PDF → 1 PDF + `EditResult` | Core, before: `readersDisagree` and `checkRefs` (`READ_TWO_WAYS` refusal), `checkPages` against pdf.js's page list, `versionsDisagree` (one number naming two objects), and `pictureProblem` for pages turned into pictures. Core, after: `verifyRedacted` for each box, `sweepUnreachable`, `oldContentKept`, then the saved file is loaded again and must pass both reader gates, `verifyRemovals`, `verifyPicture` and `verifyAnnotationsGone`. Web (`Edit.tsx` `go`): a proof copy saved with the boxes unpainted, `proveRemoval` (`lib/proof.ts`), `checkUnderBoxes`, `changedPages` for pages that share resources, and `checkRemoved` (`lib/existingText.ts`), which searches every page of the saved file for the removed words. |
 | Merge                     | `merge`                             | N PDFs → 1 PDF                        | Page limit across all files; nothing after saving.                                                                                                                                                                                                                                                                                                                                                                     |
 | Split                     | `split`                             | 1 PDF → N PDFs (one zip)              | Nothing after saving.                                                                                                                                                                                                                                                                                                                                                                                                  |
 | Organize                  | `organize`                          | 1 PDF → 1 PDF                         | Nothing after saving.                                                                                                                                                                                                                                                                                                                                                                                                  |
@@ -148,18 +158,29 @@ Each "Apply" runs one op on the current version and keeps the output as the new 
   (all of Edit's `go` when there is a removal), and pushes `{ step, args, bytes, sha256, results }`.
   Only then does the next panel open on the new version.
 - **Memory budget:** the original and the current version are always kept. Snapshots in between
-  are kept while the total stays under a budget, for example 512 MB on a desktop and 256 MB when
-  `navigator.deviceMemory ≤ 4` or the pointer is coarse. The oldest snapshot in between is dropped
-  first.
+  are kept while they stay under a budget of their own, and the oldest one is dropped first. The
+  figures are worked out under "Memory and the size limit" below.
 - **Undo past a dropped snapshot:** in v1 this is not offered ("Undo is limited for large files.
-  You can go back to the original."). A later step (6.5) replays the recorded arguments from the
+  You can go back to the original."). A later step (6.6) replays the recorded arguments from the
   nearest kept snapshot and compares the SHA-256 with the recorded one. A replayed removal step
   whose hash differs is never accepted without running its full checks again. Protect is
   random and never in the history; replay excludes OCR recognition (the words are recorded);
   pdf-lib saves are expected to be deterministic for the same input, but this is not yet tested (section 7).
-- **Snapshots stay in memory only:** never IndexedDB or OPFS. The privacy page promises that
-  Paperhold never keeps "the PDF itself" (`pages/Privacy.tsx`). They are dropped when the
-  workspace closes, and `setLeaveGuard` asks before navigating away with changes.
+- **Snapshots stay in memory only:** never IndexedDB or OPFS. The privacy page says that kept
+  Edit drafts hold "never the PDF itself" (`pages/Privacy.tsx`), and storing versions at rest
+  would need a new promise and a new threat-model row. Snapshots are dropped when the workspace
+  closes.
+- **Leaving:** `setLeaveGuard` (`router.tsx`) holds one guard, and its remover clears that guard
+  only if it is still the current one. The Edit panel sets its own guard, so it would replace the
+  workspace's guard and then clear it, and leaving would silently lose the history. The workspace
+  needs a stack of guards (or a counter) in `router.tsx`, plus one `beforeunload` handler that
+  the workspace owns and keeps while the history has any step.
+- **Edit drafts:** `tools/edit/drafts.ts` can keep `removeText` and `redact` items, including the
+  removed text, in IndexedDB. Drafts are keyed by the file's SHA-256 and deleted only when that
+  file is saved (or by Forget, turning the option off, or after 7 days). Versions in the
+  workspace are never saved, so a draft for one would leave removed text at rest for up to
+  7 days. Drafts are therefore off inside the workspace: "Keep my edits" is not offered there.
+  The threat model gets a row for it.
 - **Workers stay stateless:** each apply transfers a *copy* of the current version to the worker
   (`bytes.slice()`, because `pool.run` detaches what it transfers). The output comes back
   transferred and becomes the new version. Keeping the parsed document in a worker would save a
@@ -168,10 +189,36 @@ Each "Apply" runs one op on the current version and keeps the output as the new 
 - **Preview in step with the document:** there is one `PDFDocumentProxy` for the current
   version, shared by the page view, the thumbnails, Organize's grid and Edit's text reader, and
   keyed by the version's hash. On each commit it closes, renders still in flight are cancelled,
-  and object URLs are revoked (the pattern in `useResult` and `useThumbnails`). An apply costs
-  about 3× the file size briefly (the kept version, the worker's copy and output, and pdf.js's
-  copy). The workspace should therefore have **its own size limit: 200 MB** (today's warning
-  threshold), and point to the single tools above it.
+  and object URLs are revoked (the pattern in `useResult` and `useThumbnails`).
+- **Focus after Apply:** the new version replaces the page view, so focus must not be lost into
+  the replaced content. It moves to the new entry in Changes, which says what was applied (the
+  same text the live region announces). The panel stays open, so the next change is one Tab away.
+- **Worker jobs:** each page read (`inspectText`, thumbnails done in workers) loads the whole file
+  again in a worker, and the pool runs up to 4 at once. During an Apply that could mean 4 more
+  copies of the file. While an Apply or Export runs, the workspace lets only that job use the pool
+  and holds other reads until it ends (a new pool option, or a queue in the workspace).
+
+#### Memory and the size limit
+
+STATUS.md measured **about 1.9 GB peak for an Edit save with a removal on a 200 MB file**,
+about 10× the file size. The tab then holds the editor's copy, pdf.js's copy, the worker's input
+and output, and the read-back's two pdf.js copies. Other ops have not been measured. Their
+transient copies (the worker's input and output, and pdf.js reopening the result) suggest about
+4× to 5×, but that has to be measured with `perf:edit`.
+
+The workspace adds what it keeps: the original and the current version (2× the size) plus the
+snapshot budget. For a file of size S, the peak during a removal Apply is therefore about
+10S + 2S + the budget.
+
+| Device                                               | Peak to stay under (assumed)       | Size limit | Snapshot budget                                     | Peak at the limit                         |
+| ---------------------------------------------------- | ---------------------------------- | ---------- | --------------------------------------------------- | ----------------------------------------- |
+| Desktop                                              | about 1.5 GB (an 8 GB laptop, STATUS's concern) | 100 MB     | 3 × S, at most 300 MB                               | about 1.5 GB                              |
+| Phone (`navigator.deviceMemory ≤ 4` or coarse pointer) | about 400 MB                       | 25 MB      | 4 × S, at most 100 MB                               | about 400 MB                              |
+
+Above the limit, the workspace offers the single tools, which work as they do today up to the
+existing 200 MB warning and 1 GB limit. These limits are estimates to be confirmed by measuring
+on a real phone and an 8 GB laptop before step 3 ships (section 6). Reducing Edit's peak (STATUS's
+"read-back reusing the page view's open document") would raise them.
 
 ## 4. Safety and verification
 
@@ -215,8 +262,9 @@ It used `runOp` from `test/run-op.ts` and the shapes from `redact-generations.te
 - **OCR:** safe. Recognition reads pixels, and a box is solid black. On a page turned into a
   picture, OCR gives back searchable text for what is visible, which is a good pairing. The
   recognised words go in the export check's `added` list.
-- **Flatten:** safe. It only bakes field appearances, and the Redact steps already removed the
-  fields under the boxes (amendment 1) or dropped the page's fields entirely (picture way).
+- **Flatten:** safe. It only bakes field appearances, and no field can be under a redaction box
+  when flatten runs. A field or widget under a text-only box blocks that way (amendment 1 removes
+  only links and standalone comments), and the picture way drops all of the page's fields.
 - **Sign, Watermark, Page numbers, Edit additions:** safe. What they add belongs to the user and
   may sit on top of a box, as ADR 0009 already allows for labels.
 - **Merge or insert pages:** safe for this document, but the redaction claims cover only the
@@ -247,26 +295,51 @@ It used `runOp` from `test/run-op.ts` and the shapes from `redact-generations.te
 - **R1. Check each removal exactly as today.** A removal is checked against the current version
   the preview shows: all of `go` in `Edit.tsx`, with `pageList` taken from the shared proxy.
   Nothing about ADR 0009's gates changes. The Edit panel commits only after those checks pass.
-- **R2. Decide eligibility for removal once, on the opened file.** When a file is opened, run
-  core's first gate (`readersDisagree`, `refsUnsafe(checkRefs)`) and the pdf.js open. If either
-  fails, removal is off **for the whole session**, whatever later versions would pass, and the
-  workspace says so when the file is opened: "This file can be read in more than one way, so
-  Paperhold can't remove text from it. Adding text, pages and stamps still works. Save it again in
-  another PDF app and open that copy to remove text." This is the 1.6.1 message and remedy, given
-  earlier. The other gates (`checkPages`, the content hash, the proof) still run on the current
-  version at every removal. Core needs no change; only an `inspect` call when a file is opened.
-- **R3. Snapshots from before a removal hold the removed content.** They are never offered for
-  download (there are no downloads per step). They never leave memory. They go when the user
-  undoes past them or closes the workspace. Export always takes the current version. Undoing past
-  a removal says that the removal is undone.
-- **R4. Check the whole file again at export.** If the history contains a removal, Export runs
-  three checks before offering the file:
-  1. core's reader gates on the final bytes, in a small new read-only op such as
-     `checkReaders`;
-  2. `checkRemoved` on the final file, for the removed words of *every* removal step, with
-     `added` holding the text that later steps drew (Watermark, Page numbers, Edit text, Sign has
-     none, and OCR's words);
-  3. the same "copies remain" warning as today if any of the words are found.
+- **R2. Decide eligibility for removal once, for every file that enters the session.** No op
+  exposes the removal gate today. `inspectText` runs only `versionsDisagree`
+  (`ops/inspect-text.ts`). `readersDisagree` and `checkRefs` run only inside `edit`, before
+  anything else (`ops/edit.ts`, at the `loadPdf` call). `versionsDisagree` also runs again there
+  before removing.
+  - **The new op:** add a read-only core op, `checkReaders`. It returns exactly the verdict
+    `edit` reaches before a removal: `refsUnsafe(checkRefs) || readersDisagree !== null ||
+    versionsDisagree`, with which one fired. `edit` should call the same function, so the two can
+    never drift apart.
+  - **Which files:** run `checkReaders` and the pdf.js open on every file that enters the
+    session: the opened file, each file of "Start from several PDFs", each file of "Insert pages
+    from another PDF", and Unlock's output.
+  - **If any check fails:** removal is off **for the whole session**, whatever later versions
+    would pass. Otherwise laundering comes back through Merge. The workspace says so at that
+    moment: "This file can be read in more than one way, so Paperhold can't remove text from it.
+    Adding text, pages and stamps still works. Save it again in another PDF app and open that
+    copy to remove text." This is the 1.6.1 message and remedy, given earlier. For a file added
+    later, the message names that file.
+  - **The other gates** (`checkPages`, the content hash, the proof, the gates inside `edit`)
+    still run on the current version at every removal.
+- **R3. Versions from before a removal hold the removed content.** They *are* kept in memory, for
+  Undo, while the budget allows. The promise is that they are never offered for download (there
+  are no downloads per step), never exported, and never stored (no IndexedDB, OPFS or drafts).
+  They go when the user undoes past them, when the budget drops them, or when the workspace
+  closes. Export always takes the current version. Undoing past a removal says that the removal is
+  undone. The removed phrases recorded for R4 are removed content held in memory too, under the
+  same promise. The threat-model row says both.
+- **R4. Search the exported bytes again.** `checkRemoved` (`lib/existingText.ts`) can't be reused
+  as it is. It needs the pre-removal bytes and compares page by page, and by export time those
+  bytes may have been dropped by the budget, with pages moved by Organize or Merge.
+  - **Record the phrases:** each removal step records its removed phrases (the words of the
+    removed runs, as `checkRemoved` builds them) in memory. They are dropped with the step when
+    it is undone.
+  - **The search:** a new search that needs only the phrases looks through all the text of every
+    page of a file, using `readAhead`, as `checkRemoved`'s search for other copies does.
+    `added` holds the text later steps drew: Watermark, Page numbers, Edit text and OCR's words
+    (Sign adds none).
+  - **What Export checks**, if the history contains a removal, before it offers anything:
+    1. `checkReaders` on the bytes to be offered;
+    2. the phrase search on those same bytes;
+    3. the same "copies remain" warning as today if any phrase is found.
+  - **Which bytes:** the checks run on exactly the bytes the download will hold, after Compress,
+    on each part when Split is chosen, and on the PDF before rendering when exporting as images.
+    Protect is the only step after the checks (4.5), because pdf.js would otherwise need the
+    password, and encryption changes no text.
 
   A later step can't bring removed text back (4.1), but a Merge or an Edit can add the same words
   in another place. The user should hear about that once, at the end, in the same form Edit uses
@@ -292,12 +365,15 @@ panel should:
   not enforced, except for 4.5.
 
 The R2 refusal is shown once, when the file is opened, and again on the panel's removal
-controls (the controls are disabled, with the reason next to them, never hidden).
+controls. Those controls are never hidden. They use `aria-disabled="true"` (not `disabled`, which
+takes them out of the tab order and hides the reason), with `aria-describedby` pointing to the
+reason shown next to them. Activating one does nothing but move focus to the reason. The same
+applies to the tools locked after Sign.
 
 ### 4.5 Locks
 
-- **Protect** exists only in Export, so nothing can follow it by construction. The export checks
-  (R4) run *before* encryption, because pdf.js would otherwise need the password.
+- **Protect** exists only in Export, so nothing can follow it by construction. It is the only
+  step after the export checks (R4), because pdf.js would otherwise need the password.
 - **Sign** is a visual stamp, so no cryptographic signature breaks if something follows it. The
   lock is about honesty: the person signing saw the final document. After a Sign step, the tool
   panels are disabled with "Signing is the last change. Undo the signature to change the document
@@ -364,7 +440,9 @@ An ordered list (`<ol>`). Each entry shows:
 
 - the step's name and a summary ("Watermark 'DRAFT', all pages", "Pages 3 to 5 deleted, page 1
   turned");
-- the check stamp from that step ("Checked: the removed text is gone from page 2");
+- the check stamp from that step, worded within ADR 0009's limit that only what pdf.js reads is
+  checked, for example "The removed text can't be read on page 2 in this check". It never says
+  "gone" or "removed for certain";
 - the size after the step.
 
 The original is item 0, "Opened report.pdf, 12 pages". Changes to the list are announced through
@@ -391,11 +469,19 @@ one polite live region, as RunPanel does.
   - password: Protect's fields;
   - file name, defaulting to `<name>-edited.pdf`.
 
-  Export runs the steps in this order: Split or images (if chosen) → R4 checks → Compress →
-  Protect. When it is done, RunPanel shows what it shows today: "Done on this device. Nothing was
-  uploaded.", then **every check result** (each step's stamps summarised, and the R4 "copies
-  remain" warning if there is one), then the download. The order the ADRs require is kept:
-  nobody can download without passing the checks.
+  Export runs the steps in this order:
+  1. Compress (if chosen);
+  2. Split (if chosen);
+  3. the R4 checks, on exactly those bytes (each Split part, or the PDF before it is rendered to
+     images);
+  4. rendering to images (if chosen);
+  5. Protect (if chosen).
+
+  Every byte offered is a byte that was checked, apart from Protect's encryption and the
+  rendering to images, which add no text. When it is done, RunPanel shows what it shows today:
+  "Done on this device. Nothing was uploaded.", then **every check result** (each step's stamps
+  summarised, and the R4 "copies remain" warning if there is one), then the download. The order
+  the ADRs require is kept: nobody can download without passing the checks.
 
 ### 5.5 URLs, SEO and privacy
 
@@ -403,15 +489,19 @@ one polite live region, as RunPanel does.
   multi-page app with one HTML file per route (`vite.config.ts`, `appType: 'mpa'`). Each tool
   page keeps working on its own for a quick job. After Done it adds "Continue in the workspace"
   (step 6.1). Its drop sheet can also say "or open the workspace".
-- **`/workspace` is added** to the sitemap and the home page, `TOOLS` metadata and
-  `routes.test.ts`, the Lighthouse list (`scripts/lighthouse.ts`), and the vote endpoint's fixed
-  list of tools (threat model: "fixed lists"). Deep links such as `/workspace?tool=watermark`
-  open a panel. Files never travel in URLs.
+- **`/workspace` goes in `PAGES`** (`tools.ts`, "non-tool pages... for SEO and the sitemap"), not
+  in `TOOLS`. `TOOLS` drives the header groups, the per-tool `.md` files, llms.txt and the vote
+  check (`lib/vote.ts`, which accepts only `TOOLS` paths). It also goes in the home page and the
+  Lighthouse list (`scripts/lighthouse.ts`). Whether the workspace gets feedback votes is its own
+  decision: it would mean widening the vote check and the threat-model row on fixed lists.
+- **Deep links:** links such as `/workspace?tool=watermark` open a panel, and the canonical URL
+  stays `/workspace`. Files never travel in URLs.
 - **The privacy promise is unchanged:** no upload, CSP as it is, the network guard e2e.
   `/privacy` gains one sentence: "The workspace keeps earlier versions of your file in this tab's
   memory so you can undo; they are gone when you close the tab or leave the workspace." The
-  threat model gains a row: "Earlier versions in memory hold removed content. They are never
-  stored, offered or exported."
+  threat model gains a row: "Earlier versions and the recorded removed phrases are held in memory
+  and hold removed content. They are never stored, offered or exported, and Edit drafts are off
+  in the workspace."
 - **Navigation between tools is client-side** (`router.tsx` `navigate`, pushState), so the
   handoff in 6.1 can pass a `Blob` in memory without storing anything.
 
@@ -429,79 +519,113 @@ rounds, based on how this repo's recent PRs went.
    - Risks: a stale handoff, which is cleared when taken and on reset; the leave guard. Removal
      after handoff is fine, because R1 holds trivially (the tool opens the handed-over bytes like
      any file), and R2 is only needed once the workspace hides that the file changed.
-2. **Workspace shell, without Edit (M to L, 3 to 5 weeks).**
-   - `/workspace` with the layout, the history and its memory budget, and the shared proxy.
+2. **`checkReaders` (S, about 1 week, can run alongside step 1).**
+   - The read-only op from R2. It returns `edit`'s removal-gate verdict and which part fired, and
+     `edit` itself calls the same function.
+   - It is needed by R2 and R4, and by the follow-up in section 8, so it lands early and on its
+     own, with an independent review.
+3. **Workspace shell, without Edit (L, 5 to 8 weeks).**
+   - `/workspace` with the layout, the history and its memory budget, the shared proxy, the
+     stack of leave guards, and the cap on pool jobs during an Apply.
+   - First, measure the memory figures in 3c and settle the size limits.
    - Panels for Organize, Page numbers, Watermark, Fill form, OCR and Sign, with the Sign lock.
    - Ways in: Unlock, Merge, Images to PDF. Export: format, Compress, Protect.
-   - Each tool needs refactoring into `<XPanel>` (options plus Apply) and `<XPage>` (ToolPage plus
-     picker plus panel plus RunPanel), so both share one component.
+   - About 10 tools need refactoring into `<XPanel>` (options plus Apply) and `<XPage>` (ToolPage
+     plus picker plus panel plus RunPanel), so both share one component. Each is its own PR with
+     its own review.
    - Risks: touching every tool page; axe on every panel; 320 px; Lighthouse on an empty
      `/workspace`.
-3. **Edit PDF in the workspace, with additions only (M, about 2 weeks).** This needs
-   `Edit.tsx` (2,736 lines) split first (`edit-next-evolution.md` A0). Text, images, shapes,
-   highlight and cover work; the controls for removal kinds are disabled with "Coming to the
-   workspace; use Edit PDF".
-4. **Removal in the workspace (L, 3 to 4 weeks, plus an independent review gate).**
+4. **Edit PDF in the workspace, with additions only (L, 3 to 4 weeks).**
+   - This includes splitting `Edit.tsx` (2,736 lines) first (`edit-next-evolution.md` A0, about
+     1 to 2 weeks of it).
+   - Text, images, shapes, highlight and cover work, with drafts off.
+   - The controls for removal kinds are shown with `aria-disabled` and the reason "Coming to the
+     workspace; use Edit PDF".
+5. **Removal in the workspace (L, 3 to 4 weeks, plus an independent review gate).**
    - R1 to R5.
-   - A new `checkReaders` op, or one reused from `inspectText`.
-   - Export's `checkRemoved` across steps.
+   - The phrase record and the phrase-only search at export (R4).
    - The copy in 4.6.
    - **A new ADR 0011** and threat-model rows.
    - Like ADR 0009, the words "Redact" and "Remove" should stay out of the workspace until a
      blocker-free review passes. The review should at least try: laundering (Q1 shapes, including
-     the gates' other triggers: duplicate object numbers, junk before `%PDF-`); undo and redo
-     across a removal; replay; Organize or Merge between two removals; OCR before and after;
-     export with Protect; a stale preview or thumbnail after a commit.
-5. **Replay undo for large files (M, 1 to 2 weeks, optional).** This needs tests that each op
+     the gates' other triggers: duplicate object numbers, junk before `%PDF-`, a file of this
+     kind added by Merge or Insert pages); undo and redo across a removal; replay; Organize or
+     Merge between two removals; OCR before and after; export with Compress, Split and Protect;
+     a stale preview or thumbnail after a commit; drafts; the leave guard.
+6. **Replay undo for large files (M, 1 to 2 weeks, optional).** This needs tests that each op
    gives the same SHA-256 for the same input.
 
-The total is about 10 to 14 weeks to step 4. Step 1 alone delivers most of the value within a
+The total is about 12 to 18 weeks to step 5. Step 1 alone delivers most of the value within a
 week.
 
 **Main risks:**
 
-- **Memory on phones.** The 200 MB limit and the snapshot budget have to be measured with
-  `perf:edit` and on a real phone, not assumed.
-- **Refactoring 14 tool pages.** This should be done one tool per PR, each needing a blocker-free
-  review.
-- **The removal review gate** (step 4) could take several rounds, as ADR 0009 did (four reviews,
-  then 1.6.1).
+- **Memory.** The 100 MB and 25 MB limits and the snapshot budgets in 3c are estimates. They have
+  to be measured with `perf:edit`, on an 8 GB laptop and on a real phone, not assumed.
+- **Refactoring about 10 tool pages.** This should be done one tool per PR, each needing a
+  blocker-free review.
+- **The removal review gate** (step 5) could take many rounds. ADR 0009 took 4 reviews for the
+  first gate, 18 rounds for reader agreement in 1.6.1, 3 for shared resources and 7 for
+  amendment 1.
 - **Lighthouse performance ≥ 90 on `/workspace`.** The empty state must be no heavier than
   `/edit`.
 
 ## 7. Tests the plan relies on (to add with each step)
 
 - **Laundering (R2):** a session opened on each `redact-generations` and `versions` shape keeps
-  removal off after Watermark, Organize and Compress.
+  removal off after Watermark, Organize and Compress. The same holds when such a file joins the
+  session through Merge, Insert pages or Unlock.
+- **`checkReaders` and `edit` agree:** for every gate fixture, `checkReaders` refuses exactly
+  when `edit` refuses a removal.
+- **Leave guard:** with the Edit panel open and closed, leaving the workspace with changes still
+  asks first.
+- **Drafts:** no IndexedDB entry is written in the workspace.
 - **OCR then Redact:** the invisible words under the box are removed, and `checkRemoved` doesn't
   find them on the final file.
 - **Q2 as a permanent test:** for each op after a removal, the secret is in neither the raw nor
   the inflated bytes.
-- **Export (R4):** a Merge that brings in the removed words gives the "copies remain" warning;
-  Protect runs after the checks.
+- **Export (R4):** a Merge that brings in the removed words gives the "copies remain" warning.
+  The checks run on the compressed bytes and on each Split part. Protect runs after the checks.
+  The search still works once the budget has dropped the pre-removal version and Organize has
+  moved pages.
 - **Undo across a removal:** the export is the current version; no earlier snapshot can be
   reached by any download.
-- **Determinism:** each op run twice on the same bytes gives the same SHA-256 (needed for step 5
+- **Determinism:** each op run twice on the same bytes gives the same SHA-256 (needed for step 6
   only).
 - **Accessibility:** e2e with axe for every panel; 320 px with no horizontal scroll; focus not
-  obscured by the sticky Export bar.
+  obscured by the sticky Export bar; focus on the new Changes entry after Apply; the
+  `aria-disabled` controls reachable, with their reason read out.
 
 ## 8. Found on the way (not part of this plan)
 
 - **Watermark on a file pdf-lib reads differently** (Q1) outputs a page that shows only "DRAFT".
-  The page's own text vanished from view and stays in the file as an object nothing references.
-  The same is likely for every pdf-lib op (Page numbers, Sign, Organize and so on), not just
-  Watermark. Today that is silent data loss, and the hidden text stays in the file. A follow-up
-  could run the first gate in those ops too, and warn ("This file can be read in more than one
-  way; the result may not look like the original") instead of refusing.
+  - **Mechanism:** pdf-lib resolves `N 3 R` only to `N 3 obj`, so the page's `/Contents` is
+    undefined. `drawText` and `drawImage` replace it with a new array, and the old `N 0 obj` is
+    still written, now unreferenced. The page's own text vanishes from view but stays in the
+    file.
+  - **Ops affected the same way:** Watermark, Page numbers, Sign, Fill form, the OCR text layer,
+    and Edit without removal.
+  - **Organize, Split and Merge** use `copyPages`, so the page comes out blank but the hidden text
+    is not carried over.
+  - **Compress, Protect and Unlock** are probably not affected.
+  - **Severity:** medium. Today it is silent data loss, and for the drawing ops the hidden text
+    stays in the file.
+  - **Follow-up:** with `checkReaders` from step 2, those ops could warn ("This file can be read
+    in more than one way; the result may not look like the original") instead of refusing. The
+    warning should trigger on `checkRefs` (wrong-generation or missing references that the pages
+    reach), not on all of `readersDisagree`, which also fires on harmless shapes.
 
 ## 9. Decisions for the owner
 
 1. Should `/workspace` be added alongside the tool pages (recommended), or should it replace the
    home page's drop zone?
-2. Should the workspace have a size limit of 200 MB, with the single tools above it?
+2. Should the workspace have size limits of about 100 MB on a desktop and 25 MB on a phone (to be
+   confirmed by measurement, section 3c), with the single tools above them? Or should it accept
+   larger files and keep fewer versions (no Undo past the original)?
 3. After Sign, should the document be hard-locked (recommended), or should the workspace only
    warn?
 4. Should Compress be an Export option only (recommended), or also a step in the history?
-5. Should removal stay out of the workspace until step 4's review passes (recommended), with the
+5. Should removal stay out of the workspace until step 5's review passes (recommended), with the
    workspace sending users to Edit PDF for removal until then?
+6. Should the workspace get feedback votes? That needs the vote check and its threat-model row
+   widened beyond `TOOLS`.

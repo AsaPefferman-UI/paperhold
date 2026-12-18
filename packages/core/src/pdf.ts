@@ -29,6 +29,9 @@ const MAX_XREF_ENTRIES = 10_000_000;
  * keyword to its `stream` keyword. Scans in overlapping chunks so large files are not decoded
  * to one huge string. NUL is whitespace in PDF syntax (pdf-lib and pdf.js skip it), so every
  * pattern allows it wherever it allows a space: `/W [ 999999999 2 2\0]` slipped past `\s`.
+ * This is a first filter that gives a clear message, not the guard: regexes can't follow name
+ * escapes, comments, indirect values or every number form. patches/pdf-lib@1.17.1.patch bounds
+ * pdf-lib's cross-reference stream parser by the stream's data, whatever the dictionary says.
  */
 export function preflight(bytes: Uint8Array): void {
   const CHUNK = 4 * 1024 * 1024;

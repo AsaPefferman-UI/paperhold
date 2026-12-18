@@ -10,6 +10,12 @@ All notable changes to this project are documented here. The format is based on
 
 - The header's **Edit** tab goes straight to Edit PDF instead of opening a menu with one item.
 
+### Fixed
+
+- A crafted PDF can no longer freeze the tab by declaring a huge cross-reference stream. The
+  check before opening now reads a NUL byte as a space, and the PDF library Paperhold uses is
+  patched to stop reading such a stream when its data runs out, however the file words it.
+
 ## [1.6.2] - 2026-12-17
 
 ### Security

@@ -1,0 +1,99 @@
+diff --git a/cjs/core/parser/PDFXRefStreamParser.js b/cjs/core/parser/PDFXRefStreamParser.js
+index 5af363d86dec2181ddb239f90edb69f58959bf90..98c94cdfc9919e937de24a9c604862fd39476d53 100644
+--- a/cjs/core/parser/PDFXRefStreamParser.js
++++ b/cjs/core/parser/PDFXRefStreamParser.js
+@@ -53,9 +53,19 @@ var PDFXRefStreamParser = /** @class */ (function () {
+     PDFXRefStreamParser.prototype.parseEntries = function () {
+         var entries = [];
+         var _a = this.byteWidths, typeFieldWidth = _a[0], offsetFieldWidth = _a[1], genFieldWidth = _a[2];
++        // Paperhold patch: bound the work by the stream's data. Unpatched, a huge /Size or /Index
++        // count, or a huge /W width, ran these loops far past the end of the data (reads there
++        // give undefined, which ORs in as 0) and hung the tab. PDFParser discards the entries, so
++        // stopping once the data runs out changes nothing else.
++        var paperholdFieldWidth = function (w) { return w > 0 ? Math.ceil(w) : 0; };
++        var paperholdEntryWidth = paperholdFieldWidth(typeFieldWidth) + paperholdFieldWidth(offsetFieldWidth) + paperholdFieldWidth(genFieldWidth);
++        var paperholdEntriesLeft = paperholdEntryWidth > 0 ? Math.floor((this.bytes.length - this.bytes.offset()) / paperholdEntryWidth) : 0;
+         for (var subsectionIdx = 0, subsectionLen = this.subsections.length; subsectionIdx < subsectionLen; subsectionIdx++) {
+             var _b = this.subsections[subsectionIdx], firstObjectNumber = _b.firstObjectNumber, length_2 = _b.length;
+             for (var objIdx = 0; objIdx < length_2; objIdx++) {
++                if (paperholdEntriesLeft <= 0)
++                    return entries;
++                paperholdEntriesLeft -= 1;
+                 var type = 0;
+                 for (var idx = 0, len = typeFieldWidth; idx < len; idx++) {
+                     type = (type << 8) | this.bytes.next();
+diff --git a/dist/pdf-lib.esm.js b/dist/pdf-lib.esm.js
+index c005c07debb89e84939dbe49cdce99159bb3bb05..ce3a8f0a3459fe5b741c76c1962e342ee25b2d32 100644
+--- a/dist/pdf-lib.esm.js
++++ b/dist/pdf-lib.esm.js
+@@ -29832,9 +29832,19 @@ var PDFXRefStreamParser = /** @class */ (function () {
+     PDFXRefStreamParser.prototype.parseEntries = function () {
+         var entries = [];
+         var _a = this.byteWidths, typeFieldWidth = _a[0], offsetFieldWidth = _a[1], genFieldWidth = _a[2];
++        // Paperhold patch: bound the work by the stream's data. Unpatched, a huge /Size or /Index
++        // count, or a huge /W width, ran these loops far past the end of the data (reads there
++        // give undefined, which ORs in as 0) and hung the tab. PDFParser discards the entries, so
++        // stopping once the data runs out changes nothing else.
++        var paperholdFieldWidth = function (w) { return w > 0 ? Math.ceil(w) : 0; };
++        var paperholdEntryWidth = paperholdFieldWidth(typeFieldWidth) + paperholdFieldWidth(offsetFieldWidth) + paperholdFieldWidth(genFieldWidth);
++        var paperholdEntriesLeft = paperholdEntryWidth > 0 ? Math.floor((this.bytes.length - this.bytes.offset()) / paperholdEntryWidth) : 0;
+         for (var subsectionIdx = 0, subsectionLen = this.subsections.length; subsectionIdx < subsectionLen; subsectionIdx++) {
+             var _b = this.subsections[subsectionIdx], firstObjectNumber = _b.firstObjectNumber, length_2 = _b.length;
+             for (var objIdx = 0; objIdx < length_2; objIdx++) {
++                if (paperholdEntriesLeft <= 0)
++                    return entries;
++                paperholdEntriesLeft -= 1;
+                 var type = 0;
+                 for (var idx = 0, len = typeFieldWidth; idx < len; idx++) {
+                     type = (type << 8) | this.bytes.next();
+diff --git a/dist/pdf-lib.js b/dist/pdf-lib.js
+index 7d7c78ebe0c5b2c02fe130415fc424333f153305..ebb212bbe05a89794da61848cde7a6ab5a7b4c4e 100644
+--- a/dist/pdf-lib.js
++++ b/dist/pdf-lib.js
+@@ -29820,9 +29820,19 @@
+         PDFXRefStreamParser.prototype.parseEntries = function () {
+             var entries = [];
+             var _a = this.byteWidths, typeFieldWidth = _a[0], offsetFieldWidth = _a[1], genFieldWidth = _a[2];
++            // Paperhold patch: bound the work by the stream's data. Unpatched, a huge /Size or /Index
++            // count, or a huge /W width, ran these loops far past the end of the data (reads there
++            // give undefined, which ORs in as 0) and hung the tab. PDFParser discards the entries, so
++            // stopping once the data runs out changes nothing else.
++            var paperholdFieldWidth = function (w) { return w > 0 ? Math.ceil(w) : 0; };
++            var paperholdEntryWidth = paperholdFieldWidth(typeFieldWidth) + paperholdFieldWidth(offsetFieldWidth) + paperholdFieldWidth(genFieldWidth);
++            var paperholdEntriesLeft = paperholdEntryWidth > 0 ? Math.floor((this.bytes.length - this.bytes.offset()) / paperholdEntryWidth) : 0;
+             for (var subsectionIdx = 0, subsectionLen = this.subsections.length; subsectionIdx < subsectionLen; subsectionIdx++) {
+                 var _b = this.subsections[subsectionIdx], firstObjectNumber = _b.firstObjectNumber, length_2 = _b.length;
+                 for (var objIdx = 0; objIdx < length_2; objIdx++) {
++                    if (paperholdEntriesLeft <= 0)
++                        return entries;
++                    paperholdEntriesLeft -= 1;
+                     var type = 0;
+                     for (var idx = 0, len = typeFieldWidth; idx < len; idx++) {
+                         type = (type << 8) | this.bytes.next();
+diff --git a/es/core/parser/PDFXRefStreamParser.js b/es/core/parser/PDFXRefStreamParser.js
+index 4bd9c6a892d01b8d821ab864001f5c3d6a29ccf5..5cd0cdd80b561873153bcf234eda90fdd375b9d1 100644
+--- a/es/core/parser/PDFXRefStreamParser.js
++++ b/es/core/parser/PDFXRefStreamParser.js
+@@ -50,9 +50,19 @@ var PDFXRefStreamParser = /** @class */ (function () {
+     PDFXRefStreamParser.prototype.parseEntries = function () {
+         var entries = [];
+         var _a = this.byteWidths, typeFieldWidth = _a[0], offsetFieldWidth = _a[1], genFieldWidth = _a[2];
++        // Paperhold patch: bound the work by the stream's data. Unpatched, a huge /Size or /Index
++        // count, or a huge /W width, ran these loops far past the end of the data (reads there
++        // give undefined, which ORs in as 0) and hung the tab. PDFParser discards the entries, so
++        // stopping once the data runs out changes nothing else.
++        var paperholdFieldWidth = function (w) { return w > 0 ? Math.ceil(w) : 0; };
++        var paperholdEntryWidth = paperholdFieldWidth(typeFieldWidth) + paperholdFieldWidth(offsetFieldWidth) + paperholdFieldWidth(genFieldWidth);
++        var paperholdEntriesLeft = paperholdEntryWidth > 0 ? Math.floor((this.bytes.length - this.bytes.offset()) / paperholdEntryWidth) : 0;
+         for (var subsectionIdx = 0, subsectionLen = this.subsections.length; subsectionIdx < subsectionLen; subsectionIdx++) {
+             var _b = this.subsections[subsectionIdx], firstObjectNumber = _b.firstObjectNumber, length_2 = _b.length;
+             for (var objIdx = 0; objIdx < length_2; objIdx++) {
++                if (paperholdEntriesLeft <= 0)
++                    return entries;
++                paperholdEntriesLeft -= 1;
+                 var type = 0;
+                 for (var idx = 0, len = typeFieldWidth; idx < len; idx++) {
+                     type = (type << 8) | this.bytes.next();
+diff --git a/yarn.lock b/yarn.lock
+deleted file mode 100644
+index 520d474b0be7106fb7f678e4d1d5b74faf4bc5d4..0000000000000000000000000000000000000000

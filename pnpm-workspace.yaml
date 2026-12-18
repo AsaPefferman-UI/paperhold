@@ -19,3 +19,8 @@ minimumReleaseAge: 10080
 overrides:
   cross-spawn: 8.0.0
   minimatch: ^11.0.10
+# Security patch: pdf-lib 1.17.1's cross-reference stream parser looped as far as /Size, /Index
+# and /W said, past the end of the data, hanging the tab on a tiny crafted file. The patch stops it
+# when the data runs out. Drop it only for a pdf-lib release that bounds the loop itself.
+patchedDependencies:
+  pdf-lib@1.17.1: patches/pdf-lib@1.17.1.patch

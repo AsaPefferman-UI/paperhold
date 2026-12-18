@@ -62,7 +62,9 @@ content is absent, and that a flattened form has no field dictionaries or stored
   `packages/core/fixtures/regressions/`:
   - **Hang (DoS of the user's own tab):** a cross-reference stream with `/W [1 2 999999999]`
     made pdf-lib spin. `preflight()` now rejects absurd xref field widths and entry counts
-    before parsing.
+    before parsing. Its regexes could be bypassed (a NUL delimiter, name escapes, comments,
+    indirect values), so pdf-lib itself is now patched (`patches/pdf-lib@1.17.1.patch`): its
+    cross-reference stream parser stops when the stream's data runs out.
   - **Hang:** a PNG whose image data is truncated made pdf-lib's PNG decoder spin.
     `validatePng()` now checks the chunk structure and that the data inflates to exactly the
     declared size before embedding.

@@ -185,6 +185,9 @@ overrides:
   cross-spawn: 8.0.0
   minimatch: ^11.0.10
 
+patchedDependencies:
+  pdf-lib@1.17.1: 1d971fc1560a0df1bc3cf986a83097d52087480427f57ed9cb59ab00e559a9ec
+
 importers:
 
   .:
@@ -257,7 +260,7 @@ importers:
         version: 1.85.0(@types/react@19.3.3)(react@19.3.1)
       pdf-lib:
         specifier: 1.17.1
-        version: 1.17.1
+        version: 1.17.1(patch_hash=1d971fc1560a0df1bc3cf986a83097d52087480427f57ed9cb59ab00e559a9ec)
       pdfjs-dist:
         specifier: 6.5.438
         version: 6.5.438
@@ -294,7 +297,7 @@ importers:
         version: 0.8.3
       pdf-lib:
         specifier: 1.17.1
-        version: 1.17.1
+        version: 1.17.1(patch_hash=1d971fc1560a0df1bc3cf986a83097d52087480427f57ed9cb59ab00e559a9ec)
     devDependencies:
       '@napi-rs/canvas':
         specifier: 1.1.1
@@ -2346,7 +2349,7 @@ snapshots:
 
   path-key@4.0.0: {}
 
-  pdf-lib@1.17.1:
+  pdf-lib@1.17.1(patch_hash=1d971fc1560a0df1bc3cf986a83097d52087480427f57ed9cb59ab00e559a9ec):
     dependencies:
       '@pdf-lib/standard-fonts': 1.0.0
       '@pdf-lib/upng': 1.0.1

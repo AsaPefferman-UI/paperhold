@@ -1,6 +1,7 @@
 import { formatBytes } from '@pdf-tools/core';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { pickFiles, type PickedFile } from '../lib/files.ts';
+import { takeHandoff } from '../lib/handoff.ts';
 import { FileDrop } from './FileDrop.tsx';
 import { Icon } from './Icon.tsx';
 import './FileList.css';
@@ -22,6 +23,21 @@ export function SingleFile({ accept, isAccepted, label, hint, file, onChange }: 
     setRefused(result.refused);
     if (result.picked[0]) onChange(result.picked[0]);
   };
+  // A result another tool handed over ("Open in another tool"), opened as if chosen here.
+  // Taken only by a mount that is still there, so a remount (StrictMode) doesn't lose it.
+  useEffect(() => {
+    let live = true;
+    queueMicrotask(() => {
+      if (!live) return;
+      const handed = takeHandoff();
+      if (handed) add([handed]);
+    });
+    return () => {
+      live = false;
+    };
+    // Once, when the page opens.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   return (
     <>
       {file ? (

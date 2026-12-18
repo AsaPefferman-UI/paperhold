@@ -12,6 +12,7 @@ import type { EditArgs } from './ops/edit.ts';
 import type { InspectTextArgs } from './ops/inspect-text.ts';
 import type { TextLayerArgs } from './ops/text-layer.ts';
 import type { PrepareFontArgs } from './ops/prepare-font.ts';
+import type { CheckReadersArgs } from './ops/check-readers.ts';
 import type { HarfBuzzSubset } from './content/harfbuzz.ts';
 import type { QpdfFactory } from './qpdf.ts';
 
@@ -46,6 +47,7 @@ export interface OpArgs {
   edit: EditArgs;
   inspectText: InspectTextArgs;
   prepareFont: PrepareFontArgs;
+  checkReaders: CheckReadersArgs;
 }
 
 export type OpName = keyof OpArgs;

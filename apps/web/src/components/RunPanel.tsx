@@ -3,6 +3,7 @@ import type { ReactNode } from 'react';
 import type { OperationState } from '../lib/useOperation.ts';
 import { Feedback } from './Feedback.tsx';
 import { Icon } from './Icon.tsx';
+import { OpenIn } from './OpenIn.tsx';
 import './RunPanel.css';
 
 interface Props {
@@ -101,6 +102,7 @@ export function RunPanel({
           </button>
           {doneActions}
         </div>
+        <OpenIn files={state.files} />
         <Feedback />
       </div>
     );

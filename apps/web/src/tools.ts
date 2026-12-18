@@ -36,6 +36,25 @@ const PAGES_PARAM = {
   description: 'Page numbers and ranges, e.g. 1-3,7,10- (empty means every page)',
 } as const;
 
+/**
+ * The tools a result that is one PDF can be opened in (components/OpenIn.tsx): those that take
+ * exactly one PDF. Unlock is left out: only a protected file needs it, and Protect's result is
+ * not offered to any tool.
+ */
+export const OPEN_IN_TOOLS: readonly string[] = [
+  '/edit',
+  '/organize',
+  '/page-numbers',
+  '/watermark',
+  '/fill-form',
+  '/sign',
+  '/ocr',
+  '/compress',
+  '/split',
+  '/pdf-to-images',
+  '/protect',
+];
+
 export const TOOLS: readonly ToolMeta[] = [
   {
     path: '/edit',

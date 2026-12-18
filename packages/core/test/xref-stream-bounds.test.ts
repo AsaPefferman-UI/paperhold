@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
+import { deflateSync } from 'node:zlib';
 import {
   PDFArray,
   PDFContext,
@@ -10,8 +11,8 @@ import {
   PDFRawStream,
   PDFXRefStreamParser,
 } from 'pdf-lib';
-import { describe, expect, it } from 'vitest';
-import { loadPdf } from '../src/pdf.ts';
+import { describe, expect, it, vi } from 'vitest';
+import { loadPdf, preflight } from '../src/pdf.ts';
 
 /**
  * patches/pdf-lib@1.17.1.patch bounds PDFXRefStreamParser by its data: the regex preflight in
@@ -88,16 +89,17 @@ describe('the patched cross-reference stream parser', () => {
 /**
  * A one-page PDF with a classic trailer, plus a cross-reference stream (object 4) whose
  * dictionary slips past the preflight regexes. pdf-lib parses objects in file order, so the
- * indirect values (objects 5 and 6) come first.
+ * indirect values (objects 5 and 6) come first. pdf-lib needs a /Size to get as far as the
+ * loop, so every case has one.
  */
-const withXrefStream = (dict: string) => {
+const withXrefStream = (dict: string, data = '\x01\x00\x10\x00\x01\x00\x20\x00') => {
   const objects = [
     '5 0 obj 999999999999 endobj',
     '6 0 obj [ 1 2 999999999 ] endobj',
     '1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj',
     '2 0 obj << /Type /Pages /Kids [ 3 0 R ] /Count 1 >> endobj',
     '3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [ 0 0 200 200 ] >> endobj',
-    `4 0 obj << /Type /XRef ${dict} /Root 1 0 R /Length 8 >> stream\n\x01\x00\x10\x00\x01\x00\x20\x00\nendstream endobj`,
+    `4 0 obj << /Type /XRef ${dict} /Root 1 0 R /Length ${data.length} >> stream\n${data}\nendstream endobj`,
   ];
   let body = '%PDF-1.7\n';
   const offsets: number[] = [];
@@ -113,18 +115,36 @@ const withXrefStream = (dict: string) => {
 };
 
 describe('preflight bypasses no longer hang pdf-lib', () => {
+  // Unpatched, each of these takes from seconds to forever (review of #83).
   it.each([
-    ['a #xx name escape', '/#57 [ 1 2 999999999 ]'],
-    ['a comment in /W', '/W [ 1 2 % note\n 999999999 ]'],
-    ['an indirect /W', '/W 6 0 R'],
+    ['a #xx name escape', '/#57 [ 1 2 999999999 ] /Size 3'],
+    ['a comment in /W', '/W [ 1 2 % note\n 999999999 ] /Size 3'],
+    ['an indirect /W', '/W 6 0 R /Size 3'],
     ['an indirect /Size', '/W [ 1 2 2 ] /Size 5 0 R'],
-    ['a signed /Index count', '/W [ 1 2 2 ] /Index [ 0 +999999999999 ]'],
-    ['four widths', '/W [ 1 2 999999999 0 ] /Index [ 0 2 ]'],
+    ['a signed /Index count', '/W [ 1 2 2 ] /Index [ 0 +999999999999 ] /Size 3'],
+    ['four widths', '/W [ 1 2 999999999 0 ] /Index [ 0 2 ] /Size 3'],
   ])('%s', { timeout: 10_000 }, async (_, dict) => {
-    const doc = await loadPdf(withXrefStream(dict));
+    const bytes = withXrefStream(dict);
+    expect(() => preflight(bytes), 'the regexes must miss it').not.toThrow();
+    const doc = await loadPdf(bytes);
     expect(doc.getPageCount()).toBe(1);
     // And pdf-lib on its own, the way the worker's other callers load it.
-    const raw = await PDFDocument.load(withXrefStream(dict), { updateMetadata: false });
+    const raw = await PDFDocument.load(bytes, { updateMetadata: false });
     expect(raw.getPageCount()).toBe(1);
+  });
+
+  it('reads only the trailer, so a stream that inflates hugely makes no entries', async () => {
+    // Unpatched, each decoded byte became an entry object (/W [1 0 0]): a 1 KB file with two
+    // Flate layers ran out of memory. The decoded size itself is not limited here.
+    const data = String.fromCharCode(...deflateSync(new Uint8Array(1 << 20)));
+    const bytes = withXrefStream('/W [ 1 0 0 ] /Size 5 0 R /Filter /FlateDecode', data);
+    expect(() => preflight(bytes)).not.toThrow();
+    const entries = vi.spyOn(PDFXRefStreamParser.prototype, 'parseEntries');
+    try {
+      expect((await loadPdf(bytes)).getPageCount()).toBe(1);
+      expect(entries).not.toHaveBeenCalled();
+    } finally {
+      entries.mockRestore();
+    }
   });
 });

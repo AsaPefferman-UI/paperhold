@@ -30,8 +30,10 @@ const MAX_XREF_ENTRIES = 10_000_000;
  * to one huge string. NUL is whitespace in PDF syntax (pdf-lib and pdf.js skip it), so every
  * pattern allows it wherever it allows a space: `/W [ 999999999 2 2\0]` slipped past `\s`.
  * This is a first filter that gives a clear message, not the guard: regexes can't follow name
- * escapes, comments, indirect values or every number form. patches/pdf-lib@1.17.1.patch bounds
- * pdf-lib's cross-reference stream parser by the stream's data, whatever the dictionary says.
+ * escapes, comments, indirect values or every number form. patches/pdf-lib@1.17.1.patch makes
+ * pdf-lib's loader read only the trailer of a cross-reference stream (no entries), and bounds
+ * the entry loop by the decoded data for any other caller. Neither limits how much a compressed
+ * stream may decode to.
  */
 export function preflight(bytes: Uint8Array): void {
   const CHUNK = 4 * 1024 * 1024;

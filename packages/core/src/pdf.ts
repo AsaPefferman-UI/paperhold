@@ -27,18 +27,20 @@ const MAX_XREF_ENTRIES = 10_000_000;
  * Only cross-reference stream dictionaries (`/Type /XRef`) are checked: fonts use `/W` too,
  * for glyph widths, and must not be mistaken for one. Each dictionary is read from its `obj`
  * keyword to its `stream` keyword. Scans in overlapping chunks so large files are not decoded
- * to one huge string.
+ * to one huge string. NUL is whitespace in PDF syntax (pdf-lib and pdf.js skip it), so every
+ * pattern allows it wherever it allows a space: `/W [ 999999999 2 2\0]` slipped past `\s`.
  */
 export function preflight(bytes: Uint8Array): void {
   const CHUNK = 4 * 1024 * 1024;
   const WINDOW = 4096; // how far a dictionary may reach either side of its /Type entry
   const OVERLAP = 2 * WINDOW;
   const decoder = new TextDecoder('latin1');
-  const xref = /\/Type\s*\/XRef\b/g;
+  const ws = String.raw`[\s\0]`; // PDF whitespace (a superset is safe: it only checks more)
+  const xref = new RegExp(String.raw`\/Type${ws}*\/XRef\b`, 'g');
   const num = String.raw`([-+]?(?:\d+\.?\d*|\.\d+))`;
-  const widths = new RegExp(String.raw`\/W\s*\[\s*${num}\s+${num}\s+${num}\s*\]`);
-  const index = /\/Index\s*\[([\d\s]{1,2000})\]/;
-  const size = /\/Size\s+(\d{1,20})/;
+  const widths = new RegExp(String.raw`\/W${ws}*\[${ws}*${num}${ws}+${num}${ws}+${num}${ws}*\]`);
+  const index = new RegExp(String.raw`\/Index${ws}*\[((?:\d|${ws}){1,2000})\]`);
+  const size = new RegExp(String.raw`\/Size${ws}+(\d{1,20})`);
   const invalid = () =>
     new PdfToolsError('damaged', 'This PDF has an invalid cross-reference table.');
   for (let start = 0; start < bytes.length; start += CHUNK) {
@@ -60,7 +62,10 @@ export function preflight(bytes: Uint8Array): void {
       if (s && Number(s[1]) > MAX_XREF_ENTRIES) throw invalid();
       const ix = index.exec(dict);
       if (ix) {
-        const nums = ix[1]!.trim().split(/\s+/).map(Number);
+        const nums = ix[1]!
+          .split(/[\s\0]+/)
+          .filter(Boolean)
+          .map(Number);
         let total = 0;
         for (let i = 1; i < nums.length; i += 2) total += nums[i]!;
         if (total > MAX_XREF_ENTRIES) throw invalid();

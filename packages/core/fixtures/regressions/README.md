@@ -19,3 +19,6 @@ op now finishes quickly with a typed error.
 - `picture-no-mediabox.pdf`: page 1 has no usable MediaBox. The fuzz harness's own read of the
   page size threw a plain pdf-lib Error before the op ran (nightly fuzz, Dec 10 2026); the op
   itself refuses the file as `damaged`.
+- `xref-width-nul-delimiter.pdf`: xref stream with `/W [ 999999999 2 2` and a NUL byte before
+  `]`. NUL is PDF whitespace, so pdf-lib read the absurd width and spun, but the preflight's
+  pattern only allowed `\s` and missed it (nightly fuzz, Dec 18 2026, Edit's text inspection).

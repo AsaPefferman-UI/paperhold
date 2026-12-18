@@ -153,6 +153,28 @@ describe('cross-reference stream traps are refused before pdf-lib parses them', 
     ).rejects.toMatchObject({ code: 'damaged' });
   });
 
+  it(
+    'an absurd width delimited by NUL, which PDF reads as whitespace',
+    { timeout: 5000 },
+    async () => {
+      await expect(
+        runOp('inspectText', { file: file('xref-width-nul-delimiter.pdf'), pages: [0] }, ctx),
+      ).rejects.toMatchObject({ code: 'damaged' });
+      const nul = (dict: string) =>
+        new TextEncoder().encode(`%PDF-1.7\n7 0 obj << ${dict} >> stream\n`);
+      for (const dict of [
+        '/Type /XRef /W [ 1 2 999999999\x00]',
+        '/Type\x00/XRef /W\x00[\x00-1 2 2 ]',
+        '/Type /XRef /Size\x00999999999999',
+        '/Type /XRef /Index [ 0\x00999999999999 ]',
+      ])
+        expect(() => preflight(nul(dict)), dict).toThrow(/cross-reference/);
+      expect(() =>
+        preflight(nul('/Type /XRef /W [ 1\x00 2\x00 2\x00] /Index [ 0\x00 3 ]')),
+      ).not.toThrow();
+    },
+  );
+
   it('font glyph widths (/W in a CID font) are not mistaken for an xref stream', () => {
     const font = new TextEncoder().encode(
       '%PDF-1.7\n5 0 obj << /Type /Font /Subtype /CIDFontType2 /W [ 1 10 556.5 ] ' +

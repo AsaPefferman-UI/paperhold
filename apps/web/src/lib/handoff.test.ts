@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { clearHandoff, setHandoff, takeHandoff } from './handoff.ts';
+import { clearHandoff, dropIfElsewhere, route, setHandoff, takeHandoff } from './handoff.ts';
 
 const at = (pathname: string) => {
   (globalThis as { window?: unknown }).window = { location: { pathname } };
@@ -35,5 +35,23 @@ describe('handoff', () => {
     setHandoff(file('c.pdf'), '/sign');
     clearHandoff();
     expect(takeHandoff()).toBeNull();
+  });
+
+  it('is dropped when the app shows another route before the tool takes it', () => {
+    setHandoff(file('a.pdf'), '/organize');
+    at('/organize');
+    dropIfElsewhere();
+    at('/');
+    dropIfElsewhere();
+    at('/organize');
+    expect(takeHandoff()).toBeNull();
+  });
+
+  it('treats a trailing slash as the same route', () => {
+    expect(route('/protect/')).toBe('/protect');
+    expect(route('/')).toBe('/');
+    setHandoff(file('a.pdf'), '/sign');
+    at('/sign/');
+    expect(takeHandoff()?.name).toBe('a.pdf');
   });
 });

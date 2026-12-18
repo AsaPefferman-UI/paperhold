@@ -25,7 +25,8 @@ async function check(bytes: Uint8Array): Promise<CheckReadersResult> {
   return out.data as CheckReadersResult;
 }
 
-type Shape = 'plain' | 'wrongContents' | 'wrongKids' | 'missing' | 'twoVersions' | 'update';
+type Shape =
+  'plain' | 'wrongContents' | 'wrongKids' | 'missing' | 'twoVersions' | 'versionsOnly' | 'update';
 
 /** One page drawing SECRET; `shape` damages it the way edit's checks look for. */
 async function build(shape: Shape, objectStreams = false): Promise<Uint8Array> {
@@ -34,6 +35,8 @@ async function build(shape: Shape, objectStreams = false): Promise<Uint8Array> {
   const font = await doc.embedFont(StandardFonts.Helvetica);
   const page = doc.addPage([612, 792]);
   const content = ctx.register(ctx.stream(enc.encode(SECRET)));
+  // An object nothing refers to: a second definition of it is seen only by versionsDisagree.
+  const spare = ctx.register(ctx.stream(enc.encode('% spare')));
   page.node.set(
     PDFName.of('Contents'),
     shape === 'wrongContents' ? PDFRef.of(content.objectNumber, 3) : content,
@@ -51,6 +54,11 @@ async function build(shape: Shape, objectStreams = false): Promise<Uint8Array> {
     doc.catalog.set(PDFName.of('OpenAction'), ctx.obj([page.ref, PDFName.of('Fit')]));
   }
   const bytes = await doc.save({ useObjectStreams: objectStreams });
+  if (shape === 'versionsOnly') {
+    const body = '% spare, again';
+    const def = `\n${spare.objectNumber} 0 obj\n<< /Length ${body.length} >>\nstream\n${body}\nendstream\nendobj\n`;
+    return new Uint8Array([...bytes, ...lat(def)]);
+  }
   if (shape !== 'twoVersions' && shape !== 'update') return bytes;
   // A second definition of the content object after the end of the file: listed in a new
   // table section (a real incremental update), or not (two versions readers may not agree on).
@@ -156,6 +164,28 @@ describe('checkReaders', () => {
     const result = await check(await build('twoVersions'));
     expect(result.removable).toBe(false);
     expect(result.faults).toContain('versions');
+  });
+
+  it('names two versions of an object only versionsDisagree sees, and edit refuses it there', async () => {
+    // The other shapes also fail an earlier check, so edit's own versions check would never be
+    // what refuses them.
+    const bytes = await build('versionsOnly');
+    const result = await check(bytes);
+    expect(result.faults).toEqual(['versions']);
+    const item = await removal(bytes);
+    expect(item).not.toBeNull();
+    await expect(
+      runOp(
+        'edit',
+        {
+          file: { name: 'in.pdf', bytes: buf(bytes) },
+          images: [],
+          edits: [item!],
+          unpainted: false,
+        },
+        noopCtx,
+      ),
+    ).rejects.toThrow(/two versions of some of its parts/);
   });
 
   it('refuses what loadPdf refuses, with the same typed error', async () => {

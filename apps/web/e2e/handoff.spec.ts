@@ -2,9 +2,19 @@
 // opens in the next tool as if chosen there, from memory, and is never offered twice.
 import { readFileSync } from 'node:fs';
 import { PDFDocument } from 'pdf-lib';
+import type { Page } from '@playwright/test';
 import { expect, fixture, test } from './fixtures.ts';
 
 const DONE = 'Done on this device. Nothing was uploaded.';
+
+/** Show `path` the way the app's own links do (client-side, no reload). */
+async function go(page: Page, path: string) {
+  await page.evaluate((to) => {
+    window.history.pushState(null, '', to);
+    window.dispatchEvent(new PopStateEvent('popstate'));
+  }, path);
+  await expect(page).toHaveURL(new RegExp(`${path.replace(/\//g, '\\/')}$`));
+}
 
 test('a result opens in another tool and chains', async ({ page }) => {
   await page.goto('/organize');
@@ -13,8 +23,16 @@ test('a result opens in another tool and chains', async ({ page }) => {
   await page.getByRole('button', { name: 'Save PDF' }).click();
   await expect(page.getByText(DONE)).toBeVisible();
 
-  await page.getByText('Open in another tool').click();
+  const summary = page.getByText('Open in another tool');
   const menu = page.getByRole('list', { name: 'Open simple-organized.pdf in' });
+  // Escape closes the list and gives focus back to its button.
+  await summary.click();
+  await expect(menu).toBeVisible();
+  await menu.getByRole('link').first().focus();
+  await page.keyboard.press('Escape');
+  await expect(menu).toBeHidden();
+  await expect(summary).toBeFocused();
+  await summary.click();
   // Not the tool the result came from.
   await expect(menu.getByRole('link', { name: 'Organize pages' })).toHaveCount(0);
   await menu.getByRole('link', { name: 'Page numbers' }).click();
@@ -28,22 +46,43 @@ test('a result opens in another tool and chains', async ({ page }) => {
   const pdf = await PDFDocument.load(readFileSync(await (await pending).path()));
   expect(pdf.getPageCount()).toBe(2);
 
-  // Taken once: the next tool opened in the app (client-side, as its links do) starts empty.
-  await page.evaluate(() => {
-    window.history.pushState(null, '', '/watermark');
-    window.dispatchEvent(new PopStateEvent('popstate'));
-  });
-  await expect(page).toHaveURL(/\/watermark$/);
+  // Taken once: the same tool opened again in the app (client-side, as its links do) starts
+  // empty, which it would not if the file were still held for it.
+  await go(page, '/');
+  await go(page, '/page-numbers');
   await expect(page.getByLabel('Choose a PDF or drop it here')).toBeVisible();
-  await expect(page.getByText('simple-organized.pdf')).toHaveCount(0);
+  await expect(page.getByText('simple-organized.pdf', { exact: true })).toHaveCount(0);
 });
 
-test('a protected result is not offered to other tools', async ({ page }) => {
-  await page.goto('/protect');
+test('a file handed on is dropped by a detour before the tool opens', async ({ page }) => {
+  await page.goto('/organize');
   await page.getByLabel('Choose a PDF or drop it here').setInputFiles(fixture('simple.pdf'));
-  await page.getByLabel('Password', { exact: true }).fill('correct horse battery');
-  await page.getByLabel('Type it again').fill('correct horse battery');
-  await page.getByRole('button', { name: 'Protect PDF' }).click();
+  await page.getByRole('button', { name: 'Save PDF' }).click();
   await expect(page.getByText(DONE)).toBeVisible();
-  await expect(page.getByText('Open in another tool')).toHaveCount(0);
+  await page.getByText('Open in another tool').click();
+  // Hand the file to Sign, but show Home before Sign can open: the file must not wait for it.
+  await page.evaluate(() => {
+    const link = [...document.querySelectorAll<HTMLAnchorElement>('.open-in-list a')].find(
+      (a) => a.getAttribute('href') === '/sign',
+    )!;
+    link.click();
+    window.history.pushState(null, '', '/');
+    window.dispatchEvent(new PopStateEvent('popstate'));
+  });
+  await expect(page).toHaveURL(/\/$/);
+  await go(page, '/sign');
+  await expect(page.getByLabel('Choose a PDF or drop it here')).toBeVisible();
+  await expect(page.getByText('simple-organized.pdf', { exact: true })).toHaveCount(0);
 });
+
+for (const path of ['/protect', '/protect/']) {
+  test(`a protected result is not offered to other tools (${path})`, async ({ page }) => {
+    await page.goto(path);
+    await page.getByLabel('Choose a PDF or drop it here').setInputFiles(fixture('simple.pdf'));
+    await page.getByLabel('Password', { exact: true }).fill('correct horse battery');
+    await page.getByLabel('Type it again').fill('correct horse battery');
+    await page.getByRole('button', { name: 'Protect PDF' }).click();
+    await expect(page.getByText(DONE)).toBeVisible();
+    await expect(page.getByText('Open in another tool')).toHaveCount(0);
+  });
+}

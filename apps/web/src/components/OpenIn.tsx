@@ -1,6 +1,7 @@
-import { clearHandoff, setHandoff } from '../lib/handoff.ts';
+import { clearHandoff, route, setHandoff } from '../lib/handoff.ts';
 import type { DownloadableFile } from '../lib/download.ts';
 import { navigate, usePath } from '../router.tsx';
+import type { KeyboardEvent } from 'react';
 import { OPEN_IN_TOOLS, TOOLS } from '../tools.ts';
 import './OpenIn.css';
 
@@ -9,7 +10,7 @@ import './OpenIn.css';
  * chosen there, with all of that tool's own checks. The file stays in memory (lib/handoff.ts).
  */
 export function OpenIn({ files }: { files: DownloadableFile[] }) {
-  const path = usePath();
+  const path = route(usePath());
   const [only] = files;
   // A protected result can't be opened by the other tools, which refuse encrypted files.
   if (files.length !== 1 || !only || only.blob.type !== 'application/pdf' || path === '/protect') {
@@ -20,10 +21,18 @@ export function OpenIn({ files }: { files: DownloadableFile[] }) {
     setHandoff(new File([only.blob], only.name, { type: only.blob.type }), to);
     navigate(to);
     // The page asked first and the user stayed: nothing may be left for a later visit.
-    if (window.location.pathname !== to) clearHandoff();
+    if (route(window.location.pathname) !== to) clearHandoff();
+  };
+  // Escape closes the list and gives focus back to its button, as the header's menus do.
+  const onKeyDown = (e: KeyboardEvent<HTMLDetailsElement>) => {
+    const details = e.currentTarget;
+    if (e.key !== 'Escape' || !details.open) return;
+    e.preventDefault();
+    details.open = false;
+    details.querySelector('summary')?.focus();
   };
   return (
-    <details className="open-in">
+    <details className="open-in" onKeyDown={onKeyDown}>
       <summary className="button button-quiet">Open in another tool</summary>
       <ul className="open-in-list" aria-label={`Open ${only.name} in`}>
         {targets.map((t) => (

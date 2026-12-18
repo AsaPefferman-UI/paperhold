@@ -10,9 +10,12 @@ interface Handoff {
 
 let pending: Handoff | null = null;
 
+/** A route without a trailing slash, so `/protect/` and `/protect` are the same page. */
+export const route = (path: string): string => path.replace(/(.)\/+$/, '$1');
+
 /** Hold `file` for the tool at `path`, replacing any file held before. */
 export function setHandoff(file: File, path: string): void {
-  pending = { file, path };
+  pending = { file, path: route(path) };
 }
 
 /**
@@ -22,9 +25,22 @@ export function setHandoff(file: File, path: string): void {
 export function takeHandoff(): File | null {
   const held = pending;
   pending = null;
-  return held && held.path === window.location.pathname ? held.file : null;
+  return held && held.path === route(window.location.pathname) ? held.file : null;
 }
 
 export function clearHandoff(): void {
   pending = null;
+}
+
+/**
+ * Drop the file when the app shows any other route than the one it was meant for, so a detour
+ * (Home before the tool has opened) doesn't leave it for a later visit.
+ */
+export function dropIfElsewhere(): void {
+  if (pending && pending.path !== route(window.location.pathname)) pending = null;
+}
+
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+  // Every route change in the app arrives as popstate (router.tsx's navigate dispatches one).
+  window.addEventListener('popstate', dropIfElsewhere);
 }

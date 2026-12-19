@@ -18,7 +18,7 @@ minimumReleaseAge: 10080
 # bypass advisory (GHSA-3924-r96c-gp9w). Same rule: drop it once eslint's range resolves to 11.0.10+.
 overrides:
   cross-spawn: 8.0.0
-  minimatch: ^11.0.10
+  minimatch: 11.0.19
 # Security patch: pdf-lib 1.17.1's cross-reference stream parser looped as far as /Size, /Index
 # and /W said, past the end of the data, hanging the tab on a tiny crafted file. The patch has the
 # loader read only the trailer (the entries were discarded anyway) and stops the loop when the

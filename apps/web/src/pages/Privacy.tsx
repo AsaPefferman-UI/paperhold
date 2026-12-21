@@ -134,7 +134,9 @@ export default function Privacy() {
         in Edit PDF, the text you typed and the images you placed (never the PDF itself) stay in
         this browser until you save that file, press <em>Forget kept edits</em>, turn the option
         off, or 7 days pass. If you pick light or dark mode with the button in the header, that
-        choice is kept in this browser too.
+        choice is kept in this browser too. The workspace keeps earlier versions of your file in
+        this tab’s memory so you can undo; they are gone when you close the tab or leave the
+        workspace.
       </p>
       <p className="doc-contact">
         Found something that contradicts this page? Please report it privately:{' '}

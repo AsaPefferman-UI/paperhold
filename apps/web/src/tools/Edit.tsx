@@ -2456,7 +2456,13 @@ export default function Edit({ tool, embed }: { tool: ToolMeta; embed?: Embed })
         inert={embed.locked}
         // The panel is a portal, so its keys come through here too.
         onKeyDownCapture={(e) => {
-          if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'v')
+          // Pasting into a settings field stays there; anywhere else it lands on the page in view.
+          const target = e.target as HTMLElement;
+          if (
+            (e.ctrlKey || e.metaKey) &&
+            e.key.toLowerCase() === 'v' &&
+            !target.matches('input, textarea, select, [contenteditable]')
+          )
             flushSync(() => activate(addPage()));
         }}
         onKeyDown={onEditorKeyDown}
@@ -2486,6 +2492,9 @@ export default function Edit({ tool, embed }: { tool: ToolMeta; embed?: Embed })
               {settings}
               {items.length > 0 && itemList}
               {help}
+              <p className="hint">
+                A cover box only hides what is under it. The text stays in the file.
+              </p>
               {embed.removal}
               {items.length > 0 && saveHints}
               <embed.ApplyButton busy={embed.locked} disabled={!ready} onClick={applyEdits} />

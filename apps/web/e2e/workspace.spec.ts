@@ -184,7 +184,7 @@ test('sign: drag the signature to another page, apply, and later changes are loc
 
   // Signing is the last change: other tools are closed until it is undone.
   await toolButton(page, 'Numbers').click();
-  await expect(page.getByText('Signing is the last change.')).toBeVisible();
+  await expect(page.locator('.ws-panel').getByText('Signing is the last change.')).toBeVisible();
   await expect(page.getByRole('button', { name: 'Apply' })).toHaveCount(0);
   await page.getByRole('button', { name: 'Undo' }).click();
   await expect(page.getByRole('button', { name: 'Apply' })).toBeVisible();
@@ -409,7 +409,9 @@ test('edit: adds to any page in place, with one Undo for edits and applied chang
   await toolButton(page, 'Split').click();
   await expect(page.getByText('These files won’t have the new edits')).toBeVisible();
   await toolButton(page, 'Organize').click();
-  await expect(page.getByText('Apply your edits first.', { exact: false })).toBeVisible();
+  await expect(
+    page.locator('.ws-panel').getByText('Apply your edits first.', { exact: false }),
+  ).toBeVisible();
   await expect(undo).toBeDisabled();
   await page.getByRole('button', { name: 'Back to Edit' }).click();
   await expect(items).toHaveCount(2);
@@ -453,8 +455,33 @@ test('edit: buttons add to the page in view, and other tools can apply waiting e
   await page.getByRole('button', { name: 'Back to Edit' }).click();
   await page.locator('#edit-text').fill('Dated');
   await toolButton(page, 'Watermark').click();
+  // Once applied, the edits never come back as waiting, not even for a frame while the new
+  // pages are drawn (that once moved Download away mid-click).
+  await page.evaluate(() => {
+    const w = window as unknown as { stale: string[] };
+    w.stale = [];
+    let applied = false;
+    // Each change is checked as it was made: React may put things back in the same task.
+    const check = (records: MutationRecord[]) => {
+      for (const r of records) {
+        const text = [...r.addedNodes].map((n) => n.textContent ?? '').join(' ');
+        if (/Changes \(1\)|^\(1\)$|^1$/.test(text)) applied = true;
+        if (applied && /Apply your edits first|Not in the download yet/.test(text))
+          w.stale.push(text.slice(0, 80));
+      }
+      if (document.querySelector('.ws-changes')) applied = true;
+    };
+    new MutationObserver(check).observe(document.body, {
+      subtree: true,
+      childList: true,
+      characterData: true,
+    });
+  });
   await page.getByRole('button', { name: 'Apply edits' }).click();
   await expect(page.getByText('Changes (1)')).toBeVisible();
+  await expect(page.locator('.ws-pages img').first()).toBeVisible();
+  await page.waitForTimeout(500);
+  expect(await page.evaluate(() => (window as unknown as { stale: string[] }).stale)).toEqual([]);
   // The tool that was waiting opens.
   await expect(page.getByRole('button', { name: 'Apply', exact: true })).toBeEnabled();
   expect((await textOn(await downloaded(page), 3)).map((t) => t.text)).toContain('Dated');
@@ -495,7 +522,7 @@ test('edit: a cover is never called a removal, and the download says so', async 
   await expect(
     page.getByText('2 form fields, comments or links overlap cover boxes.'),
   ).toBeVisible();
-  const caveat = page.getByText('A cover box only hides what is under it.');
+  const caveat = page.locator('.ws-download').getByText('A cover box only hides what is under it.');
   await expect(caveat).toBeVisible();
   await page.getByText('Changes (1)').click();
   await expect(
@@ -511,7 +538,7 @@ test('edit: a cover is never called a removal, and the download says so', async 
   await page.getByRole('button', { name: 'Apply' }).click();
   await expect(page.getByText('Changes (1)')).toBeVisible();
   await toolButton(page, 'Edit').click();
-  await expect(page.getByText('Signing is the last change.')).toBeVisible();
+  await expect(page.locator('.ws-panel').getByText('Signing is the last change.')).toBeVisible();
   await expect(page.getByRole('group', { name: 'Add to this page' })).toHaveCount(0);
 });
 
@@ -591,4 +618,48 @@ test('every header tab fits the screen, down to 320px', async ({ page }) => {
     const toggle = (await page.getByRole('button', { name: /^Switch to/ }).boundingBox())!;
     expect(toggle.x + toggle.width, `theme button at ${width}px`).toBeLessThanOrEqual(width);
   }
+});
+
+test('edit: pasting into a settings field stays in it', async ({ page }) => {
+  await page.goto('/workspace');
+  await page.getByLabel('Choose a PDF or drop it here').setInputFiles(fixture('simple.pdf'));
+  await toolButton(page, 'Edit').click();
+  await page.getByRole('button', { name: 'Today’s date' }).click();
+  await expect(page.getByRole('heading', { name: 'Items on page 1' })).toBeVisible();
+  await page.getByRole('img', { name: 'Page 3' }).evaluate((el) => {
+    el.scrollIntoView({ block: 'center' });
+  });
+  await page.locator('#edit-text').focus();
+  await page.keyboard.press('ControlOrMeta+V');
+  await expect(page.getByRole('heading', { name: 'Items on page 1' })).toBeVisible();
+  await expect(page.locator('#edit-text')).toBeFocused();
+  // The cover caveat is always in the panel, not only while a cover is selected.
+  await expect(page.getByText('A cover box only hides what is under it.')).toBeVisible();
+});
+
+test('a closed tool says why out loud, and Changes reads out what was undone', async ({ page }) => {
+  await page.goto('/workspace');
+  await page.getByLabel('Choose a PDF or drop it here').setInputFiles(fixture('simple.pdf'));
+  await toolButton(page, 'Edit').click();
+  await page.getByRole('button', { name: 'Today’s date' }).click();
+  await toolButton(page, 'Watermark').click();
+  await expect(page.getByRole('status').filter({ hasText: 'Apply your edits first' })).toHaveCount(
+    1,
+  );
+  await page.getByRole('button', { name: 'Apply edits' }).click();
+  await expect(page.getByText('Changes (1)')).toBeVisible();
+  await page.getByRole('button', { name: 'Undo' }).click();
+  await page.getByText('Changes (0)').click();
+  await expect(page.getByRole('button', { name: /^Added Text .*\(undone\)$/ })).toBeVisible();
+});
+
+test('asks before leaving with a signature that was never applied', async ({ page }) => {
+  await page.goto('/workspace');
+  await page.getByLabel('Choose a PDF or drop it here').setInputFiles(fixture('simple.pdf'));
+  await toolButton(page, 'Sign').click();
+  await page.getByRole('radio', { name: 'Type' }).check();
+  await page.getByLabel('Your name').fill('Ada Lovelace');
+  page.once('dialog', (d) => void d.dismiss());
+  await page.getByRole('link', { name: 'Edit', exact: true }).click();
+  await expect(page).toHaveURL(/\/workspace$/);
 });

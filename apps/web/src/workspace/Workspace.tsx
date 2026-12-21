@@ -95,6 +95,10 @@ const naturalOrder = (count: number): PageItem[] =>
 
 const LEAVE_MESSAGE =
   'Leave the workspace? Your changes are kept only on this page and will be lost unless you download the PDF first.';
+const HANDOFF_MESSAGE =
+  'Open on the other page? What you haven’t applied yet is lost. The changes you applied go along, but you can’t undo them there.';
+const SIGNED_LOCK = 'Signing is the last change. Undo the signature to change the document again.';
+const EDITS_LOCK = 'Apply your edits first. This tool changes the pages they are on.';
 
 export default function Workspace() {
   useEffect(() => {
@@ -182,11 +186,13 @@ function Desk({ name, history, setHistory, onClose }: DeskProps) {
     n: 0,
   });
   if (fresh && editorFor.version !== version) setEditorFor({ version, n: editorFor.n + 1 });
-  const [editState, setEditState] = useState(NO_EDITS);
+  // Tagged with the editor that reported it: a new editor starts with none, not the last one's.
+  const [editState, setEditState] = useState({ n: 0, state: NO_EDITS });
   const editActions = useRef<EditActions>(null);
   const [editSlot, setEditSlot] = useState<HTMLDivElement | null>(null);
   /** Edits not applied yet, on this version. */
-  const edits = editorFor.version === version ? editState : NO_EDITS;
+  const edits =
+    editorFor.version === version && editState.n === editorFor.n ? editState.state : NO_EDITS;
   // They sit at places on these pages, so nothing may change the pages under them.
   const closedByEdits = edits.count > 0 && !!chosen && !WITH_EDITS.includes(chosen);
   const tool = closedBySignature || closedByEdits ? null : chosen;
@@ -367,11 +373,15 @@ function Desk({ name, history, setHistory, onClose }: DeskProps) {
 
   // Leaving loses the versions, and anything not applied: ask first.
   const handingOff = useRef(false);
-  const unsaved = history.versions.length > 1 || form.pending || rearranged || edits.count > 0;
+  const pending = form.pending || signing.pending || rearranged || edits.count > 0;
+  const unsaved = history.versions.length > 1 || pending;
   useEffect(() => {
     if (!unsaved) return;
     const remove = setLeaveGuard(() => (handingOff.current ? null : LEAVE_MESSAGE));
-    const onBeforeUnload = (e: BeforeUnloadEvent) => e.preventDefault();
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = ''; // older browsers prompt only when this is set
+    };
     window.addEventListener('beforeunload', onBeforeUnload);
     return () => {
       remove();
@@ -385,7 +395,8 @@ function Desk({ name, history, setHistory, onClose }: DeskProps) {
   /** Open the current version on another tool's own page. */
   const handOff = (path: string) => {
     // The applied changes go along; anything not applied would be lost, so then it asks.
-    handingOff.current = !form.pending && !rearranged && edits.count === 0;
+    if (pending && !window.confirm(HANDOFF_MESSAGE)) return;
+    handingOff.current = true;
     setHandoff(file, path);
     navigate(path);
     handingOff.current = false;
@@ -568,9 +579,14 @@ function Desk({ name, history, setHistory, onClose }: DeskProps) {
         {protect.started && (
           <p className="hint">The password from Protect isn’t added to these files.</p>
         )}
+        {isSplit && version.covers && (
+          <p className="hint">
+            A cover box only hides what is under it. The text stays in these files too.
+          </p>
+        )}
         <ApplyButton
           busy={busy}
-          disabled={thumbs.pageCount === null || (isSplit && !splitting.ready)}
+          disabled={!fresh || thumbs.pageCount === null || (isSplit && !splitting.ready)}
           label={isSplit ? 'Split and download' : 'Download images'}
           onClick={() =>
             void exportWith(isSplit ? 'Splitting' : 'Drawing the pages', (signal, onProgress) => {
@@ -623,7 +639,8 @@ function Desk({ name, history, setHistory, onClose }: DeskProps) {
     <div className="ws-removal">
       <p className="hint">
         Removing, redacting or changing text that is already in the PDF happens on the Edit PDF
-        page. It opens this version there, and Undo stays behind.
+        page. It opens this version there, with the changes you applied, but you can’t undo them
+        there.
       </p>
       <button
         type="button"
@@ -708,7 +725,7 @@ function Desk({ name, history, setHistory, onClose }: DeskProps) {
                     locked: busy || !fresh || editorFor.version !== version,
                     panel: editSlot,
                     actions: editActions,
-                    onState: setEditState,
+                    onState: (state) => setEditState({ n: editorFor.n, state }),
                     apply: (summary, covers, task) =>
                       void applyWith(summary, task, {
                         covers,
@@ -738,7 +755,13 @@ function Desk({ name, history, setHistory, onClose }: DeskProps) {
                   disabled={busy}
                   onClick={() => {
                     setError(null);
-                    setChosen(chosen === path ? null : path);
+                    const next = chosen === path ? null : path;
+                    setChosen(next);
+                    // The panel says why a tool is closed; say it out loud too.
+                    if (next && version.signed && !AFTER_SIGNING.includes(next))
+                      setAnnounce(SIGNED_LOCK);
+                    else if (next && edits.count > 0 && !WITH_EDITS.includes(next))
+                      setAnnounce(EDITS_LOCK);
                     if (path === '/sign') signing.toPageInView();
                   }}
                 >
@@ -757,12 +780,10 @@ function Desk({ name, history, setHistory, onClose }: DeskProps) {
           aria-label={chosen ? meta(chosen).name : 'Tool'}
         >
           {chosen && <h2>{meta(chosen).name}</h2>}
-          {closedBySignature && (
-            <p>Signing is the last change. Undo the signature to change the document again.</p>
-          )}
+          {closedBySignature && <p>{SIGNED_LOCK}</p>}
           {closedByEdits && (
             <>
-              <p>Apply your edits first. This tool changes the pages they are on.</p>
+              <p>{EDITS_LOCK}</p>
               <div className="cluster">
                 <button
                   type="button"
@@ -840,6 +861,7 @@ function Desk({ name, history, setHistory, onClose }: DeskProps) {
                     onClick={() => move((h) => goTo(h, i), `Back to: ${v.summary}.`)}
                   >
                     {v.summary}
+                    {i > history.at && <span className="visually-hidden"> (undone)</span>}
                   </button>
                 </li>
               ))}

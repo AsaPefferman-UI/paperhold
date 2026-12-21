@@ -12,8 +12,11 @@ All notable changes to this project are documented here. The format is based on
   again. The pages stay on the left; the tools, the chosen tool's settings and Download are on
   the right. Edit, Organize, Page numbers, Watermark, OCR, Fill form, Sign and Compress change the
   open PDF in place, with undo and redo, and Protect adds a password to the download. Edit adds
-  text, images, shapes, marks and covers to any page; removing, redacting or changing existing
-  text stays on the Edit PDF page, one button away. Form fields are
+  text, images, shapes, marks and covers to any page, and removes, redacts or edits existing text
+  with the same checks as the Edit PDF page, run on the version shown. Whether text can be
+  removed at all is decided once, on the file as opened. Before any download after a removal, the
+  file is checked again and searched for the removed words, and any found are named before it is
+  saved. Form fields are
   filled in on the page itself, and a signature is dragged to its place on any page. Signing is
   the last change: undo it to change the document again. Split and PDF to images make files from
   the PDF as it is now and leave it open. Earlier versions stay in this tab's memory only.

@@ -2,6 +2,7 @@ import {
   formatBytes,
   PdfToolsError,
   toOpError,
+  type CheckReadersResult,
   type EditResult,
   type OpArgs,
   type OpError,
@@ -27,11 +28,12 @@ import { PageGrid, type PageItem } from '../components/PageGrid.tsx';
 import { ToolIcon } from '../components/ToolIcon.tsx';
 import { startBusy } from '../lib/busy.ts';
 import { isPdf, pickFiles } from '../lib/files.ts';
-import { clearHandoff, setHandoff, takeHandoff } from '../lib/handoff.ts';
+import { takeHandoff } from '../lib/handoff.ts';
 import { useThumbnails } from '../lib/useThumbnails.ts';
-import { navigate, setLeaveGuard } from '../router.tsx';
+import { setLeaveGuard } from '../router.tsx';
 import { SITE } from '../site.ts';
 import { makeSearchable } from '../lib/ocr.ts';
+import { SEARCH_PAGES, type RemovalCheck } from '../lib/existingText.ts';
 import type { EditActions, EditState } from '../tools/Edit.tsx';
 import { useCompressOptions } from '../tools/options/compress.tsx';
 import { useOcrOptions } from '../tools/options/ocr.tsx';
@@ -50,9 +52,11 @@ import {
   goTo,
   push,
   redo,
+  removedAfter,
   start,
   undo,
   type History,
+  type Version,
 } from './history.ts';
 import { useFormTool } from './useFormTool.tsx';
 import { useSignTool } from './useSignTool.tsx';
@@ -91,17 +95,56 @@ const PAGE_WIDTH = 640;
 
 type Task = (signal: AbortSignal, onProgress: (f: number) => void) => Promise<OpOutput>;
 
+/** What the search before a download found: pages, in a file of a split if `file` is set. */
+interface Found {
+  remaining: (RemovalCheck['remaining'][number] & { file?: string })[];
+  truncated: boolean;
+}
+
+/** A file made but not saved, because removed words can still be read in it. */
+interface Held {
+  version: Version;
+  /** Where the warning shows: by the Download button, or in the open tool's panel. */
+  where: 'download' | 'panel';
+  tool: string | null;
+  result: OutputFile;
+  found: Found;
+}
+
 const naturalOrder = (count: number): PageItem[] =>
   Array.from({ length: count }, (_, i) => ({ key: `p${i}`, index: i, rotate: 0 }));
 
 const LEAVE_MESSAGE =
   'Leave the workspace? Your changes are kept only on this page and will be lost unless you download the PDF first.';
-const HANDOFF_MESSAGE =
-  'Open on the other page? What you haven’t applied yet is lost. The changes you applied go along, but you can’t undo them there.';
 const SIGNED_LOCK = 'Signing is the last change. Undo the signature to change the document again.';
 /** The same words again still change the live region, so they are read out again. */
 const again = (said: string) => (was: string) => (was === said ? `${said}\u00a0` : said);
 const EDITS_LOCK = 'Apply your edits first. This tool changes the pages they are on.';
+/** R2's refusal, said when the file opens and on Edit's removal tools. */
+const REMOVAL_OFF =
+  'This file can be read in more than one way, so Paperhold can’t remove text from it. Adding text, pages and stamps still works. Save it again in another PDF app and open that copy to remove text.';
+const REMOVAL_UNCHECKED =
+  'This file couldn’t be checked, so Paperhold can’t remove text from it. Adding text, pages and stamps still works.';
+/** At download (R4): a file made from a removal that no longer passes the readers' check. */
+const EXPORT_TWO_WAYS =
+  'The file to download can be read in more than one way, so it isn’t offered: text you removed could still be read in another PDF app. Undo the last change, or save the original again in another PDF app and start from that copy.';
+
+/** Whether text may be removed from the session's file (R2): null while it is checked. */
+export interface Removability {
+  ok: boolean | null;
+  reason: string;
+}
+
+/** Run `checkReaders` on a file: may anything be removed from it at all? */
+async function readersAgree(bytes: Uint8Array, signal?: AbortSignal): Promise<boolean> {
+  const copy = bytes.slice().buffer;
+  const out = await pool().run(
+    'checkReaders',
+    { file: { name: 'check.pdf', bytes: copy } },
+    { transfer: [copy], ...(signal ? { signal } : {}) },
+  );
+  return (out.data as CheckReadersResult).removable;
+}
 
 export default function Workspace() {
   useEffect(() => {
@@ -111,14 +154,31 @@ export default function Workspace() {
   const [name, setName] = useState('');
   const [history, setHistory] = useState<History | null>(null);
   const [refused, setRefused] = useState<string[]>([]);
+  // Decided once, on the file as it was opened, for the whole session (R2): otherwise a change
+  // that saves the file again could launder one that readers disagree on.
+  const [removable, setRemovable] = useState<Removability>({ ok: null, reason: '' });
+  const opened = useRef(0);
 
   const open = async (list: File[]) => {
     const { picked, refused } = pickFiles(list.slice(0, 1), isPdf);
     setRefused(refused);
     const f = picked[0]?.file;
     if (!f) return;
+    const n = ++opened.current;
+    const bytes = new Uint8Array(await f.arrayBuffer());
+    if (n !== opened.current) return;
     setName(f.name);
-    setHistory(start(new Uint8Array(await f.arrayBuffer()), f.name));
+    setRemovable({ ok: null, reason: '' });
+    setHistory(start(bytes, f.name));
+    let next: Removability;
+    try {
+      next = (await readersAgree(bytes))
+        ? { ok: true, reason: '' }
+        : { ok: false, reason: REMOVAL_OFF };
+    } catch {
+      next = { ok: false, reason: REMOVAL_UNCHECKED };
+    }
+    if (n === opened.current) setRemovable(next);
   };
 
   // A file picked on the home page (or handed over by a tool) opens straight away. In a microtask,
@@ -143,7 +203,11 @@ export default function Workspace() {
           name={name}
           history={history}
           setHistory={setHistory}
-          onClose={() => setHistory(null)}
+          removable={removable}
+          onClose={() => {
+            opened.current++;
+            setHistory(null);
+          }}
         />
       ) : (
         <div className="workspace-empty">
@@ -181,11 +245,12 @@ interface DeskProps {
   name: string;
   history: History;
   setHistory: (update: (h: History | null) => History | null) => void;
+  removable: Removability;
   onClose: () => void;
 }
 
 /** The workspace with a file open: pages on the left, tools and download on the right. */
-function Desk({ name, history, setHistory, onClose }: DeskProps) {
+function Desk({ name, history, setHistory, removable, onClose }: DeskProps) {
   const version = current(history);
   const file = useMemo(
     () => new File([version.bytes as Uint8Array<ArrayBuffer>], name, { type: 'application/pdf' }),
@@ -302,7 +367,12 @@ function Desk({ name, history, setHistory, onClose }: DeskProps) {
           onProgress,
         });
       },
-      { signed: op === 'sign', onDone },
+      {
+        signed: op === 'sign',
+        onDone,
+        // Text drawn by a watermark may repeat removed words: it isn't a copy left behind.
+        added: op === 'watermark' ? [(args as unknown as { text: string }).text] : [],
+      },
     );
 
   /** Run a change and keep its result as the new version. */
@@ -312,11 +382,24 @@ function Desk({ name, history, setHistory, onClose }: DeskProps) {
     {
       signed = false,
       covers = false,
+      removes = false,
+      added = [],
       onDone,
-    }: { signed?: boolean; covers?: boolean; onDone?: (() => void) | undefined } = {},
+    }: {
+      signed?: boolean;
+      covers?: boolean;
+      removes?: boolean;
+      added?: string[];
+      onDone?: (() => void) | undefined;
+    } = {},
   ) =>
     runJob(summary, task, (result, data) => {
       const before = version.bytes.byteLength;
+      const saved = data as (Partial<EditResult> & { check?: RemovalCheck }) | undefined;
+      const notes = [
+        coverNote(saved?.coveredAnnotations ?? 0),
+        removes ? removalNote(saved?.check) : undefined,
+      ].filter((n) => n !== undefined);
       setHistory(
         (h) =>
           h &&
@@ -325,7 +408,12 @@ function Desk({ name, history, setHistory, onClose }: DeskProps) {
             summary,
             signed: signed || !!version.signed,
             covers: covers || !!version.covers,
-            note: coverNote((data as Partial<EditResult> | undefined)?.coveredAnnotations ?? 0),
+            note: notes.length > 0 ? notes.join(' ') : undefined,
+            removed: removedAfter(
+              version.removed,
+              added,
+              removes ? (saved?.check?.phrases ?? []) : null,
+            ),
           }),
       );
       setArranged(null);
@@ -335,13 +423,59 @@ function Desk({ name, history, setHistory, onClose }: DeskProps) {
       );
     });
 
-  /** Make a file from the current version and save it. The open document stays as it is. */
-  const exportWith = (label: string, task: Task) =>
-    runJob(label, task, (result) => {
-      save(new Blob([result.bytes as Uint8Array<ArrayBuffer>], { type: result.mime }), result.name);
-      setExported({ version, tool, name: result.name, size: result.bytes.byteLength });
-      setAnnounce(`Downloaded ${result.name}.`);
+  /**
+   * Make a file from the current version and save it. The open document stays as it is. When
+   * the checks before a download (`checked`) found removed words, the file waits for a second
+   * choice instead.
+   */
+  const exportWith = (label: string, task: Task, where: Held['where'] = 'panel') =>
+    runJob(label, task, (result, data) => {
+      const found = (data as { found?: Found } | undefined)?.found;
+      if (found && found.remaining.length > 0) {
+        setHeld({ version, where, tool, result, found });
+        setAnnounce(again('The same words can still be read in the file. Read the warning first.'));
+        return;
+      }
+      deliver(result);
     });
+  const deliver = (result: OutputFile) => {
+    save(new Blob([result.bytes as Uint8Array<ArrayBuffer>], { type: result.mime }), result.name);
+    setExported({ version, tool, name: result.name, size: result.bytes.byteLength });
+    setHeld(null);
+    setAnnounce(`Downloaded ${result.name}.`);
+  };
+  /** A file found to hold removed words, waiting for "Download anyway". */
+  const [held, setHeld] = useState<Held | null>(null);
+  const holding = held?.version === version ? held : null;
+
+  /**
+   * The checks before any download once a removal is in the history (R4), on exactly the bytes
+   * to be offered: they must pass the readers' check, and are searched for the removed phrases.
+   */
+  const checked = async (
+    parts: { name: string; bytes: Uint8Array }[],
+    signal: AbortSignal,
+    onProgress: (f: number) => void,
+  ): Promise<Found | undefined> => {
+    const removed = version.removed;
+    if (!removed) return undefined;
+    const { findCopies } = await import('../lib/existingText.ts');
+    const found: Found = { remaining: [], truncated: false };
+    for (const [i, part] of parts.entries()) {
+      if (!(await readersAgree(part.bytes, signal)))
+        throw new PdfToolsError('internal', EXPORT_TWO_WAYS);
+      const check = await findCopies(part.bytes, removed, {
+        signal,
+        onProgress: (f) => onProgress((i + f) / parts.length),
+      });
+      found.truncated ||= check.truncated;
+      // Pages are counted in the part; with several parts, say which.
+      for (const r of check.remaining) {
+        found.remaining.push(parts.length > 1 ? { ...r, file: part.name } : r);
+      }
+    }
+    return found;
+  };
 
   /** One job at a time, with progress and Cancel. `finish` gets the one file it made. */
   async function runJob(
@@ -353,6 +487,7 @@ function Desk({ name, history, setHistory, onClose }: DeskProps) {
     controller.current = ctl;
     setError(null);
     setExported(null);
+    setHeld(null);
     setJob({ label, progress: null });
     const endBusy = startBusy();
     try {
@@ -406,12 +541,11 @@ function Desk({ name, history, setHistory, onClose }: DeskProps) {
   ].filter((x) => x !== false);
 
   // Leaving loses the versions, and anything not applied: ask first.
-  const handingOff = useRef(false);
   const pending = form.pending || signing.pending || rearranged || edits.count > 0;
   const unsaved = history.versions.length > 1 || pending;
   useEffect(() => {
     if (!unsaved) return;
-    const remove = setLeaveGuard(() => (handingOff.current ? null : LEAVE_MESSAGE));
+    const remove = setLeaveGuard(() => LEAVE_MESSAGE);
     const onBeforeUnload = (e: BeforeUnloadEvent) => {
       e.preventDefault();
       e.returnValue = ''; // older browsers prompt only when this is set
@@ -425,16 +559,6 @@ function Desk({ name, history, setHistory, onClose }: DeskProps) {
   const close = () => {
     const question = LEAVE_MESSAGE.replace('Leave the workspace', 'Close this file');
     if (!unsaved || window.confirm(question)) onClose();
-  };
-  /** Open the current version on another tool's own page. */
-  const handOff = (path: string) => {
-    // The applied changes go along; anything not applied would be lost, so then it asks.
-    if (pending && !window.confirm(HANDOFF_MESSAGE)) return;
-    handingOff.current = true;
-    setHandoff(file, path);
-    navigate(path);
-    handingOff.current = false;
-    if (window.location.pathname !== path) clearHandoff();
   };
 
   const move = (update: (h: History) => History, said: string) => {
@@ -460,6 +584,33 @@ function Desk({ name, history, setHistory, onClose }: DeskProps) {
   // encrypted file, and nothing after it could change the document.
   const [locking, setLocking] = useState(false);
   const download = async () => {
+    if (version.removed) {
+      void exportWith(
+        'Checking the file',
+        async (signal, onProgress) => {
+          const found = await checked([{ name, bytes: version.bytes }], signal, (f) =>
+            onProgress(protect.ready ? f * 0.8 : f),
+          );
+          // The password goes on last: the checks need to read the file (plan 4.5).
+          let bytes = version.bytes;
+          if (protect.ready) {
+            const copy = version.bytes.slice().buffer;
+            const out = await pool().run(
+              'protect',
+              { ...protect.args, file: { name, bytes: copy } },
+              { transfer: [copy], signal },
+            );
+            bytes = out.files[0]!.bytes;
+          }
+          return {
+            files: [{ name: downloadName(name, history), mime: 'application/pdf', bytes }],
+            data: { found },
+          };
+        },
+        'download',
+      );
+      return;
+    }
     if (!protect.ready) return save(file);
     setLocking(true);
     setError(null);
@@ -618,23 +769,50 @@ function Desk({ name, history, setHistory, onClose }: DeskProps) {
             A cover box only hides what is under it. The text stays in these files too.
           </p>
         )}
+        {version.removed && (
+          <p className="hint">
+            Before they download, the files are searched again for the words you removed.
+          </p>
+        )}
         <ApplyButton
           busy={busy}
           disabled={!fresh || thumbs.pageCount === null || (isSplit && !splitting.ready)}
           label={isSplit ? 'Split and download' : 'Download images'}
           onClick={() =>
-            void exportWith(isSplit ? 'Splitting' : 'Drawing the pages', (signal, onProgress) => {
-              const bytes = version.bytes.slice().buffer;
-              return isSplit
-                ? pool().run(
-                    'split',
-                    { file: { name: from, bytes }, mode: splitting.mode },
-                    { transfer: [bytes], signal, onProgress },
-                  )
-                : images.convert(from, bytes, signal, onProgress);
-            })
+            void exportWith(
+              isSplit ? 'Splitting' : 'Drawing the pages',
+              async (signal, onProgress) => {
+                const bytes = version.bytes.slice().buffer;
+                const share = version.removed ? 0.5 : 1;
+                const made = (f: number) => onProgress(f * share);
+                const rest = (f: number) => onProgress(share + f * (1 - share));
+                if (!isSplit) {
+                  // Pictures have no text to search: the PDF they are drawn from is checked.
+                  const found = await checked([{ name, bytes: version.bytes }], signal, made);
+                  const out = await images.convert(from, bytes, signal, rest);
+                  return { ...out, data: { found } };
+                }
+                const out = await pool().run(
+                  'split',
+                  { file: { name: from, bytes }, mode: splitting.mode },
+                  { transfer: [bytes], signal, onProgress: made },
+                );
+                if (!version.removed) return out;
+                const [zip] = out.files;
+                const parts =
+                  zip?.mime === 'application/zip'
+                    ? Object.entries((await import('fflate')).unzipSync(zip.bytes)).map(
+                        ([name, bytes]) => ({ name, bytes }),
+                      )
+                    : out.files;
+                return { ...out, data: { found: await checked(parts, signal, rest) } };
+              },
+            )
           }
         />
+        {holding?.where === 'panel' && holding.tool === tool && (
+          <CopiesWarning held={holding} onSave={() => deliver(holding.result)} />
+        )}
         {exported?.version === version && exported.tool === tool && (
           <p className="stamp stamp-done">
             <Icon name="check" />
@@ -669,24 +847,6 @@ function Desk({ name, history, setHistory, onClose }: DeskProps) {
       ))}
     </ol>
   );
-  const removal = (
-    <div className="ws-removal">
-      <p className="hint">
-        Removing, redacting or changing text that is already in the PDF happens on the Edit PDF
-        page. It opens this version there, with the changes you applied, but you can’t undo them
-        there.
-      </p>
-      <button
-        type="button"
-        className="button button-quiet"
-        disabled={busy}
-        onClick={() => handOff('/edit')}
-      >
-        Open on the Edit PDF page
-      </button>
-    </div>
-  );
-
   return (
     <div className="workspace" ref={desk}>
       <h1 className="visually-hidden">Workspace: {name}</h1>
@@ -760,15 +920,16 @@ function Desk({ name, history, setHistory, onClose }: DeskProps) {
                     panel: editSlot,
                     actions: editActions,
                     onState: onEditState,
-                    apply: (summary, covers, task) =>
+                    apply: (summary, made, task) =>
                       void applyWith(summary, task, {
-                        covers,
+                        ...made,
                         // Its edits are in the document: this editor is done, even if Undo
                         // comes back to its version before the pages are drawn.
                         onDone: () => setEditorFor((e) => ({ ...e, version: null })),
                       }),
                     ApplyButton,
-                    removal,
+                    removable: removable.ok,
+                    refusal: removable.reason,
                   }}
                 />
               </Suspense>
@@ -848,6 +1009,11 @@ function Desk({ name, history, setHistory, onClose }: DeskProps) {
           {signing.panel}
           {form.panel}
           {!chosen && <p className="hint">Choose a tool above. Its settings open here.</p>}
+          {!chosen && removable.ok === false && history.versions.length === 1 && (
+            <p className="notice" role="note">
+              {removable.reason}
+            </p>
+          )}
           {job && (
             <div className="run stack">
               <div className="run-line">
@@ -933,6 +1099,16 @@ function Desk({ name, history, setHistory, onClose }: DeskProps) {
               A cover box only hides what is under it. The text stays in the file.
             </p>
           )}
+          {version.removed && (
+            // Plan 4.6: the short line and the redaction's scope go with the download too.
+            <p className="hint ws-unapplied">
+              Removed text is taken out of the page itself, not copies elsewhere. Not certified
+              redaction.
+            </p>
+          )}
+          {holding?.where === 'download' && (
+            <CopiesWarning held={holding} onSave={() => deliver(holding.result)} />
+          )}
           {passwordBlocks && (
             <p className="hint">In Protect, type the same password twice or clear both fields.</p>
           )}
@@ -974,6 +1150,45 @@ function coverNote(count: number): string | undefined {
   return count === 1
     ? 'A form field, comment or link overlaps a cover box. It still shows on top of the cover.'
     : `${count} form fields, comments or links overlap cover boxes. They still show on top of the covers.`;
+}
+
+/**
+ * What the checks of a removal found, worded within ADR 0009's limit: only what the readers read
+ * is checked, so it never says "gone" or "removed for certain".
+ */
+function removalNote(check: RemovalCheck | undefined): string {
+  const checked =
+    'The changed pages were read back by Paperhold and by a second PDF reader: the removed text can’t be read where it was.';
+  const pages = check?.remaining.map((r) => r.page) ?? [];
+  if (pages.length === 0) return checked;
+  return `${checked} The same words can still be read on ${pages.length === 1 ? 'page' : 'pages'} ${pages.join(', ')}. They may be a hidden text layer (often added by OCR) or another copy: remove them there too, or check those pages before you share the file.`;
+}
+
+/** The warning when removed words can still be read in a file about to be downloaded. */
+function CopiesWarning({ held, onSave }: { held: Held; onSave: () => void }) {
+  const where = held.found.remaining.map((r) =>
+    r.file ? `${r.file}, page ${r.page}` : `page ${r.page}`,
+  );
+  return (
+    <div className="stack">
+      <p className="stamp stamp-error" role="alert">
+        <Icon name="alert" />
+        <span>
+          Words you removed can still be read in {held.result.name}: {where.join('; ')}. They may be
+          a hidden text layer (often added by OCR) or another copy. Undo to the removal and take
+          them out there too, or check those pages before you share the file.
+        </span>
+      </p>
+      {held.found.truncated && (
+        <p className="notice" role="note">
+          Only the first {SEARCH_PAGES} pages were searched for the removed words.
+        </p>
+      )}
+      <button type="button" className="button" onClick={onSave}>
+        <Icon name="download" /> Download anyway
+      </button>
+    </div>
+  );
 }
 
 /** "Pages rearranged", "2 pages deleted, 1 turned" and so on, for the list of changes. */

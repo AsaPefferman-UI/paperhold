@@ -331,19 +331,43 @@ const pagesOf = (items: Item[]) => {
   return `${pages.length === 1 ? 'page' : 'pages'} ${pages.join(', ')}`;
 };
 
-/** What a set of added items did, for the workspace's list of changes. */
+/** What a set of items did, for the workspace's list of changes. */
 export function summarize(items: Item[]): string {
+  // An edited line is a text box plus the removal of the line it replaces: one change.
+  const rewrites = items.filter((it) => it.kind === 'text' && it.inPlace);
+  const replaced = new Set(
+    rewrites.flatMap((it) => (it.kind === 'text' && it.inPlace ? [it.inPlace.removal] : [])),
+  );
+  const removals = items.filter((it) => it.kind === 'removeText' && !replaced.has(it.id));
+  const redactions = items.filter((it) => it.kind === 'redact');
+  const pictured = redactions.filter((it) => it.kind === 'redact' && it.picture);
   const covers = items.filter((it) => it.kind === 'cover');
-  const added = items.filter((it) => it.kind !== 'cover');
+  const added = items.filter(
+    (it) =>
+      it.kind !== 'cover' &&
+      it.kind !== 'redact' &&
+      it.kind !== 'removeText' &&
+      !(it.kind === 'text' && it.inPlace),
+  );
   return [
     added.length === 1 && `Added ${describe(added[0]!)}, ${pagesOf(added)}`,
     added.length > 1 && `Added ${added.length} items, ${pagesOf(added)}`,
+    rewrites.length > 0 && `Edited text, ${pagesOf(rewrites)}`,
+    removals.length > 0 && `Removed text, ${pagesOf(removals)}`,
+    redactions.length > 0 &&
+      `Redacted area, ${pagesOf(redactions)}${
+        pictured.length > 0 ? ` (${pagesOf(pictured)} turned into a picture)` : ''
+      }`,
     // Never worded as a removal (ADR 0008).
     covers.length > 0 && `Covered area, ${pagesOf(covers)} (covers, does not remove)`,
   ]
     .filter(Boolean)
     .join('; ');
 }
+
+/** Whether the items take anything out of the page: removed or edited text, or a redaction. */
+export const removes = (items: Item[]) =>
+  items.some((it) => it.kind === 'removeText' || it.kind === 'redact');
 
 /** Position a box given in page fractions. */
 export const boxStyle = (b: { x: number; y: number; width: number; height: number }) => ({

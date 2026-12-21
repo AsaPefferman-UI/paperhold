@@ -523,6 +523,11 @@ export interface RemovalCheck {
   remaining: { page: number; count: number; phrases: string[][] }[];
   /** Whether the document had more pages than were searched. */
   truncated: boolean;
+  /**
+   * The removed phrases (significant words of what pdf.js read in the removed runs). The
+   * workspace keeps them, in memory only, to search the file again before it is downloaded.
+   */
+  phrases: string[][];
 }
 
 /**
@@ -588,10 +593,53 @@ export async function checkRemoved(
       }
       step();
     }
-    return { remaining, truncated: b.doc.numPages > SEARCH_PAGES };
+    return {
+      remaining,
+      truncated: b.doc.numPages > SEARCH_PAGES,
+      phrases: [...phrases.values()],
+    };
   } finally {
     await a.destroy();
     await b.destroy();
+  }
+}
+
+/**
+ * Look through all the text of every page of a file for removed phrases, with nothing to
+ * compare against: the workspace's check before a download (docs/plans/single-page-workspace.md,
+ * R4), when the version from before a removal may be gone and pages may have moved. Each group
+ * is one removal: text typed into the pages from then on (`added`) doesn't count for it.
+ */
+export async function findCopies(
+  bytes: Uint8Array,
+  groups: { phrases: string[][]; added: string[] }[],
+  options: { signal?: AbortSignal; onProgress?: (f: number) => void } = {},
+): Promise<Omit<RemovalCheck, 'phrases'>> {
+  const wanted = groups.filter((g) => g.phrases.length > 0);
+  if (wanted.length === 0) return { remaining: [], truncated: false };
+  const { openDocument } = await import('./thumbnails.ts');
+  const d = await openDocument(bytes);
+  try {
+    const pages = Math.min(d.doc.numPages, SEARCH_PAGES);
+    const remaining: RemovalCheck['remaining'] = [];
+    const read = async (index: number) => {
+      if (options.signal?.aborted) throw new PdfToolsError('cancelled');
+      return seenText(d.doc, index + 1);
+    };
+    let done = 0;
+    for await (const [index, after] of readAhead(range(pages), read)) {
+      const found = new Map<string, string[]>();
+      for (const g of wanted) {
+        for (const p of copiesOf([], after, g.phrases, g.added)) found.set(p.join(' '), p);
+      }
+      if (found.size > 0) {
+        remaining.push({ page: index + 1, count: found.size, phrases: [...found.values()] });
+      }
+      options.onProgress?.(++done / pages);
+    }
+    return { remaining, truncated: d.doc.numPages > SEARCH_PAGES };
+  } finally {
+    await d.destroy();
   }
 }
 

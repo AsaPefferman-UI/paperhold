@@ -23,7 +23,6 @@ import {
   type ComponentType,
   type KeyboardEvent,
   type PointerEvent,
-  type ReactNode,
   type Ref,
 } from 'react';
 import { createPortal, flushSync } from 'react-dom';
@@ -94,6 +93,7 @@ import {
   overlaps,
   round,
   short,
+  removes,
   summarize,
   withoutId,
   withoutRoute,
@@ -169,10 +169,10 @@ export interface EditActions {
 
 /**
  * The editor inside the workspace: every page of the open version in one scrolling list, its
- * tools and settings in `panel`. It only adds things there. Removing, redacting and editing
- * existing text stay on the Edit PDF page until the workspace's own rules for them are built and
- * reviewed (docs/plans/single-page-workspace.md, 4.3), and nothing is kept as a draft.
- * One instance is for one version: give it a new `key` for the next.
+ * tools and settings in `panel`. Removing, redacting and editing existing text follow the
+ * workspace's rules (docs/plans/single-page-workspace.md, 4.3): each removal is checked as on the
+ * Edit PDF page, against this version, and only when the opened file passed `checkReaders`.
+ * Nothing is kept as a draft. One instance is for one version: give it a new `key` for the next.
  */
 export interface Embed {
   file: File;
@@ -186,12 +186,25 @@ export interface Embed {
   onState: (state: EditState) => void;
   apply: (
     summary: string,
-    covers: boolean,
+    made: EmbedChange,
     task: (signal: AbortSignal, onProgress: (f: number) => void) => Promise<OpOutput>,
   ) => void;
   ApplyButton: ComponentType<{ busy: boolean; disabled: boolean; onClick: () => void }>;
-  /** The way to the removal tools. */
-  removal: ReactNode;
+  /**
+   * Whether text may be taken out of this file (R2): null while the opened file is checked, and
+   * when false, `refusal` says why. The removal tools stay in place, saying it.
+   */
+  removable: boolean | null;
+  refusal: string;
+}
+
+/** What an applied set of edits did, for the workspace's checks at download. */
+export interface EmbedChange {
+  covers: boolean;
+  /** Text was removed, edited or redacted. */
+  removes: boolean;
+  /** Text typed into the pages, which may repeat removed words. */
+  added: string[];
 }
 
 export default function Edit({ tool, embed }: { tool: ToolMeta; embed?: Embed }) {
@@ -235,7 +248,9 @@ export default function Edit({ tool, embed }: { tool: ToolMeta; embed?: Embed })
     read.catch(() => undefined);
     return read;
   }, [file]);
-  const text = useTextPages(embed ? null : (file?.file ?? null), bytes);
+  /** The removal tools work here (always on the Edit PDF page). */
+  const removalOn = !embed || embed.removable === true;
+  const text = useTextPages(removalOn ? (file?.file ?? null) : null, bytes);
   const stage = useRef<HTMLDivElement>(null);
   const imageInput = useRef<HTMLInputElement>(null);
   const nextId = useRef(1);
@@ -859,7 +874,7 @@ export default function Edit({ tool, embed }: { tool: ToolMeta; embed?: Embed })
     setSelectedRuns([]);
     changed();
     say(
-      `${matches.length} ${matches.length === 1 ? 'piece' : 'pieces'} of text on ${added.length} ${added.length === 1 ? 'page' : 'pages'} will be removed when you save.`,
+      `${matches.length} ${matches.length === 1 ? 'piece' : 'pieces'} of text on ${added.length} ${added.length === 1 ? 'page' : 'pages'} will be removed when you ${embed ? 'apply' : 'save'}.`,
     );
   };
 
@@ -935,7 +950,7 @@ export default function Edit({ tool, embed }: { tool: ToolMeta; embed?: Embed })
     changed();
     const extra = runs.length - picked.length;
     say(
-      `${describe(removal)} will be removed when you save` +
+      `${describe(removal)} will be removed when you ${embed ? 'apply' : 'save'}` +
         (extra > 0
           ? `, with ${extra} more ${extra === 1 ? 'piece' : 'pieces'} of text that go with it.`
           : '.'),
@@ -1337,6 +1352,7 @@ export default function Edit({ tool, embed }: { tool: ToolMeta; embed?: Embed })
   const goTo = (n: number, typing = false) => {
     const next = clamp(n, 0, Math.max(0, pageCount - 1));
     if (!typing) setPageDraft(null);
+    if (embed) pageElements()[next]?.scrollIntoView({ block: 'start' });
     if (next === page) return;
     boxedEarly.current = null;
     setPage(next);
@@ -1974,13 +1990,24 @@ export default function Edit({ tool, embed }: { tool: ToolMeta; embed?: Embed })
           </button>
         )}
       </div>
-      <div
-        role="group"
-        aria-label={embed ? 'Hide' : 'Hide or remove'}
-        className="edit-tools cluster"
-      >
+      <div role="group" aria-label="Hide or remove" className="edit-tools cluster">
         {toolButton('cover')}
-        {!embed && (
+        {!removalOn ? (
+          // Never hidden: they say why they don't work, and take focus to it (plan 4.4).
+          (['redact', 'existing'] as const).map((k) => (
+            <button
+              key={k}
+              type="button"
+              className="button"
+              aria-disabled="true"
+              aria-describedby="edit-removal-off"
+              onClick={() => document.getElementById('edit-removal-off')?.focus()}
+            >
+              <Icon name={k === 'redact' ? TOOL_ICONS.redact : 'textSelect'} />{' '}
+              {k === 'redact' ? KINDS.find((x) => x.kind === 'redact')!.label : 'Existing text'}
+            </button>
+          ))
+        ) : (
           <>
             {toolButton('redact')}
             <button
@@ -2335,7 +2362,7 @@ export default function Edit({ tool, embed }: { tool: ToolMeta; embed?: Embed })
       ) : (
         <p className="hint">
           Add something with the buttons above, or select an item to change it.
-          {!embed && ' To remove or edit text already on the page, choose “Existing text”.'}
+          {removalOn && ' To remove or edit text already on the page, choose “Existing text”.'}
         </p>
       )}
       {textMode && <RemovalCaveat />}
@@ -2425,6 +2452,99 @@ export default function Edit({ tool, embed }: { tool: ToolMeta; embed?: Embed })
     </>
   );
 
+  /** Finding text, and the text on the page worked on, while existing text is shown. */
+  const textPanels = (
+    <>
+      {textMode && (
+        <FindPanel
+          bytes={bytes}
+          loadText={text.load}
+          removed={removedByPage}
+          onShow={(m) => {
+            goTo(m.page);
+            setSelected(null);
+            setSelectedRuns([m.run.id]);
+          }}
+          onRemove={removeMatches}
+        />
+      )}
+      {textMode && (
+        <div className="edit-panel">
+          <h3 id="edit-text-list">Text on this page</h3>
+          {pageText && pageText.sharedWith.length > 0 && removedOnPage.length > 0 && (
+            <p className="notice" role="note">
+              Some of this page is drawn from content that{' '}
+              {pageText.sharedWith.length === 1 ? 'page' : 'pages'}{' '}
+              {pageText.sharedWith.map((i) => i + 1).join(', ')} also{' '}
+              {pageText.sharedWith.length === 1 ? 'uses' : 'use'}. Text you remove here stays there
+              if it is part of that shared content.
+            </p>
+          )}
+          {text.error ? (
+            <p className="hint hint-error" role="status">
+              The text on this PDF could not be read: {text.error.message}
+            </p>
+          ) : !pageText || !view.seen ? (
+            <p className="hint" role="status">
+              Reading the text on this page…
+            </p>
+          ) : labeled.length === 0 ? (
+            <p className="hint">
+              {pageText.graphics.length > 0
+                ? 'No text that can be removed was found on this page. Its text may be inside embedded graphics, which Paperhold can’t edit, or part of a picture (such as a scan).'
+                : 'No text was found on this page. If it is a scan, its words are part of a picture and can’t be removed here.'}
+            </p>
+          ) : (
+            <ul className="edit-items edit-text-list" aria-labelledby="edit-text-list">
+              {labeled.map((l) => (
+                <li key={l.run.id} className="cluster">
+                  <button
+                    type="button"
+                    className="edit-item-name"
+                    aria-pressed={selectedRuns.includes(l.run.id)}
+                    onClick={(e) => pickRun(l.run.id, e.shiftKey || e.ctrlKey || e.metaKey)}
+                  >
+                    {short(l.label)}
+                    <span className="visually-hidden">{runStateLabel(l.run)}</span>
+                  </button>
+                  {removedIds.has(l.run.id) ? (
+                    <span className="hint">Removing</span>
+                  ) : l.run.editable !== true ? (
+                    <span className="hint">Can’t remove</span>
+                  ) : null}
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
+    </>
+  );
+
+  // A short, accurate summary first; the full list is one click away, in the page. The
+  // settings panel repeats the caveat for each mode when it is in use: Cover (Properties),
+  // Redact area (RedactSettings) and Existing text (RemovalCaveat).
+  const removalNotice = (
+    <>
+      <p className="notice-lead">
+        Removing text takes it out of the page itself, not copies elsewhere in the file, form
+        fields, comments, bookmarks, attachments or properties. A cover box only hides what is under
+        it. Neither is certified redaction.
+      </p>
+      <details className="notice-more">
+        <summary>What removal does and does not reach</summary>
+        <p>
+          Removing text takes the text you select out of the page itself, and the saved file is read
+          back to check it is gone and to look for other copies of the same words in the pages’
+          text. It does not reach words in pictures (such as scans), embedded graphics, form fields,
+          comments, bookmarks, attachments, the document’s properties or hidden application data,
+          and the file’s fonts may still hold the letter shapes they used. Text under a cover box
+          can still be selected, copied or found by search.
+        </p>
+      </details>
+    </>
+  );
+
   // ----- In the workspace -----
   const applyEdits = () => {
     if (!embed || !ready) return;
@@ -2432,7 +2552,11 @@ export default function Edit({ tool, embed }: { tool: ToolMeta; embed?: Embed })
     setInline(null);
     embed.apply(
       summarize(items),
-      items.some((it) => it.kind === 'cover'),
+      {
+        covers: items.some((it) => it.kind === 'cover'),
+        removes: removes(items),
+        added: items.flatMap((it) => (it.kind === 'text' ? [it.text] : [])),
+      },
       save,
     );
   };
@@ -2491,11 +2615,26 @@ export default function Edit({ tool, embed }: { tool: ToolMeta; embed?: Embed })
               {armedNote}
               {settings}
               {items.length > 0 && itemList}
+              {textPanels}
               {help}
-              <p className="hint">
-                A cover box only hides what is under it. The text stays in the file.
-              </p>
-              {embed.removal}
+              <div className="notice">{removalNotice}</div>
+              {embed.removable === null ? (
+                <p className="hint" id="edit-removal-off" tabIndex={-1} role="status">
+                  Checking whether text can be removed from this file…
+                </p>
+              ) : (
+                !embed.removable && (
+                  <p className="notice" id="edit-removal-off" tabIndex={-1}>
+                    {embed.refusal}
+                  </p>
+                )
+              )}
+              {items.length === 0 && (
+                <p className="hint">
+                  Edit and redact first, then arrange, stamp, fill and sign. Protect is added when
+                  you download.
+                </p>
+              )}
               {items.length > 0 && saveHints}
               <embed.ApplyButton busy={embed.locked} disabled={!ready} onClick={applyEdits} />
               {spoken}
@@ -2507,32 +2646,7 @@ export default function Edit({ tool, embed }: { tool: ToolMeta; embed?: Embed })
   }
 
   return (
-    <ToolPage
-      tool={tool}
-      notice={
-        // A short, accurate summary first; the full list is one click away, in the page. The
-        // settings panel repeats the caveat for each mode when it is in use: Cover (Properties),
-        // Redact area (RedactSettings) and Existing text (RemovalCaveat).
-        <>
-          <p className="notice-lead">
-            Removing text takes it out of the page itself, not copies elsewhere in the file, form
-            fields, comments, bookmarks, attachments or properties. A cover box only hides what is
-            under it. Neither is certified redaction.
-          </p>
-          <details className="notice-more">
-            <summary>What removal does and does not reach</summary>
-            <p>
-              Removing text takes the text you select out of the page itself, and the saved file is
-              read back to check it is gone and to look for other copies of the same words in the
-              pages’ text. It does not reach words in pictures (such as scans), embedded graphics,
-              form fields, comments, bookmarks, attachments, the document’s properties or hidden
-              application data, and the file’s fonts may still hold the letter shapes they used.
-              Text under a cover box can still be selected, copied or found by search.
-            </p>
-          </details>
-        </>
-      }
-    >
+    <ToolPage tool={tool} notice={removalNotice}>
       <section className="sheet edit-wide" aria-labelledby="step-file">
         <h2 id="step-file">1. Choose a PDF</h2>
         <SingleFile
@@ -2741,69 +2855,7 @@ export default function Edit({ tool, embed }: { tool: ToolMeta; embed?: Embed })
             <div className="edit-side">
               {settings}
               {itemList}
-              {textMode && (
-                <FindPanel
-                  bytes={bytes}
-                  loadText={text.load}
-                  removed={removedByPage}
-                  onShow={(m) => {
-                    goTo(m.page);
-                    setSelected(null);
-                    setSelectedRuns([m.run.id]);
-                  }}
-                  onRemove={removeMatches}
-                />
-              )}
-              {textMode && (
-                <div className="edit-panel">
-                  <h3 id="edit-text-list">Text on this page</h3>
-                  {pageText && pageText.sharedWith.length > 0 && removedOnPage.length > 0 && (
-                    <p className="notice" role="note">
-                      Some of this page is drawn from content that{' '}
-                      {pageText.sharedWith.length === 1 ? 'page' : 'pages'}{' '}
-                      {pageText.sharedWith.map((i) => i + 1).join(', ')} also{' '}
-                      {pageText.sharedWith.length === 1 ? 'uses' : 'use'}. Text you remove here
-                      stays there if it is part of that shared content.
-                    </p>
-                  )}
-                  {text.error ? (
-                    <p className="hint hint-error" role="status">
-                      The text on this PDF could not be read: {text.error.message}
-                    </p>
-                  ) : !pageText || !view.seen ? (
-                    <p className="hint" role="status">
-                      Reading the text on this page…
-                    </p>
-                  ) : labeled.length === 0 ? (
-                    <p className="hint">
-                      {pageText.graphics.length > 0
-                        ? 'No text that can be removed was found on this page. Its text may be inside embedded graphics, which Paperhold can’t edit, or part of a picture (such as a scan).'
-                        : 'No text was found on this page. If it is a scan, its words are part of a picture and can’t be removed here.'}
-                    </p>
-                  ) : (
-                    <ul className="edit-items edit-text-list" aria-labelledby="edit-text-list">
-                      {labeled.map((l) => (
-                        <li key={l.run.id} className="cluster">
-                          <button
-                            type="button"
-                            className="edit-item-name"
-                            aria-pressed={selectedRuns.includes(l.run.id)}
-                            onClick={(e) => pickRun(l.run.id, e.shiftKey || e.ctrlKey || e.metaKey)}
-                          >
-                            {short(l.label)}
-                            <span className="visually-hidden">{runStateLabel(l.run)}</span>
-                          </button>
-                          {removedIds.has(l.run.id) ? (
-                            <span className="hint">Removing</span>
-                          ) : l.run.editable !== true ? (
-                            <span className="hint">Can’t remove</span>
-                          ) : null}
-                        </li>
-                      ))}
-                    </ul>
-                  )}
-                </div>
-              )}
+              {textPanels}
             </div>
           </div>
           {spoken}

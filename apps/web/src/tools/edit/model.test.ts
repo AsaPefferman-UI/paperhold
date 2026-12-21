@@ -17,6 +17,7 @@ import {
   widthInFont,
   widthInLocal,
   withoutRoute,
+  removes,
   summarize,
 } from './model.ts';
 
@@ -280,5 +281,26 @@ describe('summarize', () => {
     expect(summarize([{ ...mark, page: 2 }, mark, cover])).toBe(
       'Added 2 items, pages 1, 3; Covered area, page 4 (covers, does not remove)',
     );
+  });
+
+  it('says what was taken out, and counts an edited line once', () => {
+    const run = { id: 1, page: 1, kind: 'removeText' as const, hash: 'h', runs: [3] };
+    const removed = { ...run, label: 'Secret', removed: [] };
+    const redact = { id: 2, page: 2, kind: 'redact' as const, hash: 'h', ...box };
+    const pictured = { ...redact, id: 3, page: 4, picture: true };
+    expect(summarize([removed])).toBe('Removed text, page 2');
+    expect(summarize([redact, pictured])).toBe(
+      'Redacted area, pages 3, 5 (page 5 turned into a picture)',
+    );
+    const line = {
+      id: 4,
+      page: 1,
+      kind: 'text' as const,
+      text: 'New words',
+      inPlace: { removal: 1 },
+    } as unknown as Parameters<typeof summarize>[0][number];
+    expect(summarize([removed, line])).toBe('Edited text, page 2');
+    expect(removes([redact])).toBe(true);
+    expect(removes([{ id: 5, page: 0, kind: 'cover' as const, ...box }])).toBe(false);
   });
 });

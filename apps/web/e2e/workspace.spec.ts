@@ -52,24 +52,6 @@ test('applies tools in turn to the open PDF, undoes, and downloads the current v
   expect(bytes.subarray(0, 5).toString()).toBe('%PDF-');
 });
 
-test('removal tools open the current version on the Edit PDF page', async ({ page }) => {
-  await page.goto('/workspace');
-  await page.getByLabel('Choose a PDF or drop it here').setInputFiles(fixture('simple.pdf'));
-  await page.getByRole('button', { name: 'Watermark' }).click();
-  await page.getByRole('button', { name: 'Apply' }).click();
-  await expect(page.getByText('Changes (1)')).toBeVisible();
-  await toolButton(page, 'Edit').click();
-  // Only adding things happens here: nothing in the panel removes or redacts.
-  const tools = page.getByRole('group', { name: 'Add to this page' });
-  await expect(tools.getByRole('button', { name: 'Cover' })).toBeVisible();
-  await expect(tools.getByRole('button', { name: /Redact|Existing text|Signature/ })).toHaveCount(
-    0,
-  );
-  await page.getByRole('button', { name: 'Open on the Edit PDF page' }).click();
-  await expect(page).toHaveURL(/\/edit$/);
-  await expect(page.getByText('simple.pdf', { exact: true })).toBeVisible();
-});
-
 test('reads scanned pages in place, and adds a password to the download only', async ({ page }) => {
   await page.goto('/workspace');
   await page.getByLabel('Choose a PDF or drop it here').setInputFiles(fixture('scanned.pdf'));
@@ -376,7 +358,7 @@ test('edit: adds to any page in place, with one Undo for edits and applied chang
   await expect(undo).toBeDisabled();
 
   // Text typed straight onto page 2, while page 1 was the one worked on.
-  await tools.getByRole('button', { name: 'Text' }).click();
+  await tools.getByRole('button', { name: 'Text', exact: true }).click();
   await clickPage(page, 2, { x: 0.3, y: 0.4 });
   await page.keyboard.type('Second page');
   await page.keyboard.press('Escape');
@@ -546,13 +528,11 @@ test('asks before leaving with answers that were never applied', async ({ page }
   await page.getByLabel('Choose a PDF or drop it here').setInputFiles(fixture('acroform.pdf'));
   await toolButton(page, 'Fill form').click();
   await page.getByLabel('full_name, on page 1').fill('Ada');
-  await toolButton(page, 'Edit').click();
   const asked = page.waitForEvent('dialog');
-  const click = page.getByRole('button', { name: 'Open on the Edit PDF page' }).click();
+  const click = page.getByRole('link', { name: 'Edit', exact: true }).click();
   await (await asked).dismiss();
   await click;
   await expect(page).toHaveURL((url) => url.pathname === '/workspace');
-  await toolButton(page, 'Fill form').click();
   await expect(page.getByLabel('full_name, on page 1')).toHaveValue('Ada');
 });
 
@@ -709,4 +689,222 @@ test('home: “Add your PDF” opens the file in the workspace', async ({ page }
   await expect(page).toHaveURL(/\/workspace$/);
   await expect(page.getByRole('alert')).toContainText('notes.txt');
   await expect(page.getByLabel('Choose a PDF or drop it here')).toBeVisible();
+});
+
+// ---------- Removal in the workspace (docs/plans/single-page-workspace.md, 4.3) ----------
+
+/** A PDF with one page per content stream given, in Helvetica as /F1. */
+async function rawPdf(pages: string[]): Promise<Buffer> {
+  const { StandardFonts } = await import('pdf-lib');
+  const doc = await PDFDocument.create();
+  const ctx = doc.context;
+  const font = await doc.embedFont(StandardFonts.Helvetica);
+  for (const content of pages) {
+    const p = doc.addPage([612, 792]);
+    p.node.set(PDFName.of('Contents'), ctx.register(ctx.stream(new TextEncoder().encode(content))));
+    p.node.set(PDFName.of('Resources'), ctx.obj({ Font: { F1: font.ref } }));
+  }
+  return Buffer.from(await doc.save());
+}
+
+/** A file whose page list names page 1 with the wrong generation: readers may disagree. */
+async function wrongGeneration(): Promise<Buffer> {
+  const { PDFArray, PDFRef } = await import('pdf-lib');
+  const doc = await PDFDocument.load(await rawPdf([SECRET, 'BT /F1 14 Tf 72 500 Td (Two) Tj ET']));
+  const first = doc.getPages()[0]!.ref;
+  const pages = doc.context.lookup(doc.catalog.get(PDFName.of('Pages')), PDFDict);
+  pages.lookup(PDFName.of('Kids'), PDFArray).set(0, PDFRef.of(first.objectNumber, 3));
+  return Buffer.from(await doc.save({ useObjectStreams: true }));
+}
+
+const SECRET =
+  'BT /F1 14 Tf 72 700 Td (SECRET 4711) Tj ET BT /F1 14 Tf 72 500 Td (Keep this) Tj ET';
+
+async function textOf(bytes: Uint8Array, n: number): Promise<string> {
+  const task = getDocument({ data: new Uint8Array(bytes), verbosity: 0 });
+  const content = await (await (await task.promise).getPage(n)).getTextContent();
+  await task.destroy();
+  return content.items.map((it) => ('str' in it ? it.str : '')).join(' ');
+}
+
+const openBytes = async (page: Page, name: string, buffer: Buffer) => {
+  await page.goto('/workspace');
+  await page
+    .getByLabel('Choose a PDF or drop it here')
+    .setInputFiles({ name, mimeType: 'application/pdf', buffer });
+  await expect(page.getByRole('img', { name: 'Page 1' })).toBeVisible();
+};
+
+const panel = (page: Page) => page.locator('.ws-panel');
+
+async function removeExisting(page: Page, label: string) {
+  await panel(page)
+    .getByRole('group', { name: 'Hide or remove' })
+    .getByRole('button', { name: 'Existing text', exact: true })
+    .click();
+  await panel(page)
+    .getByRole('list', { name: 'Text on this page' })
+    .getByRole('button', { name: label })
+    .first()
+    .click();
+  await page.locator('#edit-properties').getByRole('button', { name: 'Remove' }).click();
+}
+
+const savedBytes = async (pending: Promise<import('@playwright/test').Download>) =>
+  new Uint8Array(readFileSync(await (await pending).path()));
+
+test('edit: removes text already on the page of a changed version, checked there', async ({
+  page,
+}) => {
+  await page.goto('/workspace');
+  await page.getByLabel('Choose a PDF or drop it here').setInputFiles(fixture('simple.pdf'));
+  // A change first, so the removal is made on a version, not on the file as opened.
+  await toolButton(page, 'Watermark').click();
+  await page.getByRole('button', { name: 'Apply' }).click();
+  await expect(page.getByText('Changes (1)')).toBeVisible();
+
+  await toolButton(page, 'Edit').click();
+  // The short line about what removal reaches is always there while Edit is open.
+  await expect(panel(page).getByText('Neither is certified redaction.')).toBeVisible();
+  await removeExisting(page, 'Hello from page 1');
+  await page.getByRole('button', { name: 'Apply' }).click();
+  await expect(page.getByText('Changes (2)')).toBeVisible({ timeout: 30_000 });
+  await expect(
+    panel(page).getByText('read back by Paperhold and by a second PDF reader'),
+  ).toBeVisible();
+  await page.getByText('Changes (2)').click();
+  await expect(page.getByRole('button', { name: 'Removed text, page 1' })).toBeVisible();
+  await expect(page.locator('.ws-download')).toContainText('Not certified redaction.');
+  // With Changes open, Download stays on a short screen.
+  const button = (await page.getByRole('button', { name: 'Download PDF' }).boundingBox())!;
+  expect(button.y + button.height).toBeLessThanOrEqual(page.viewportSize()!.height);
+
+  // "Hello" and "page" are on the other pages too, so the download waits for a second choice.
+  await page.getByRole('button', { name: 'Download PDF' }).click();
+  await expect(page.locator('.ws-download').getByRole('alert')).toContainText(
+    'Words you removed can still be read in simple-edited.pdf: page 2; page 3.',
+  );
+  const bytes = await savedBytes(
+    Promise.all([
+      page.waitForEvent('download'),
+      page.getByRole('button', { name: 'Download anyway' }).click(),
+    ]).then(([d]) => d),
+  );
+  expect(await textOf(bytes, 1)).not.toContain('Hello from page 1');
+  expect(await textOf(bytes, 2)).toContain('Hello from page 2');
+
+  // Undoing past the removal says so, and the download is the version from before it.
+  await page.getByRole('button', { name: 'Undo' }).click();
+  await expect(
+    page.getByRole('status').filter({ hasText: 'Undone: Removed text, page 1.' }),
+  ).toHaveCount(1);
+  await expect(page.locator('.ws-download')).not.toContainText('certified redaction');
+});
+
+test('edit: a redaction box takes out the text under it', async ({ page }) => {
+  await openBytes(page, 'r.pdf', await rawPdf([SECRET]));
+  await toolButton(page, 'Edit').click();
+  await panel(page)
+    .getByRole('group', { name: 'Add to this page' })
+    .getByRole('button', { name: 'Redact area', exact: true })
+    .click();
+  const s = (await page.locator('.edit-stage').first().boundingBox())!;
+  await page.mouse.move(s.x + s.width * 0.1, s.y + s.height * 0.085);
+  await page.mouse.down();
+  await page.mouse.move(s.x + s.width * 0.32, s.y + s.height * 0.13, { steps: 5 });
+  await page.mouse.up();
+  await expect(page.getByText('One piece of text is under the box.')).toBeVisible();
+  await page.getByRole('button', { name: 'Apply' }).click();
+  await expect(page.getByText('Changes (1)')).toBeVisible({ timeout: 30_000 });
+  await page.getByText('Changes (1)').click();
+  await expect(page.getByRole('button', { name: 'Redacted area, page 1' })).toBeVisible();
+  const [d] = await Promise.all([
+    page.waitForEvent('download'),
+    page.getByRole('button', { name: 'Download PDF' }).click(),
+  ]);
+  const text = await textOf(await savedBytes(Promise.resolve(d)), 1);
+  expect(text).not.toContain('SECRET');
+  expect(text).toContain('Keep this');
+});
+
+test('download: removed words still readable elsewhere are said before anything is saved', async ({
+  page,
+}) => {
+  // A visible line, a hidden (OCR-style) copy of it, and a copy on page 2.
+  await openBytes(
+    page,
+    'ocr.pdf',
+    await rawPdf([
+      'BT /F1 18 Tf 72 700 Td (VISIBLESECRET) Tj ET\nBT 3 Tr /F1 18 Tf 72 690 Td (VISIBLESECRET) Tj ET',
+      'BT /F1 12 Tf 72 300 Td (VISIBLESECRET) Tj ET',
+    ]),
+  );
+  await toolButton(page, 'Edit').click();
+  await removeExisting(page, 'VISIBLESECRET');
+  await page.getByRole('button', { name: 'Apply' }).click();
+  await expect(page.getByText('Changes (1)')).toBeVisible({ timeout: 30_000 });
+  await expect(
+    panel(page).getByText('The same words can still be read on pages 1, 2.'),
+  ).toBeVisible();
+
+  let saved = 0;
+  page.on('download', () => saved++);
+  await page.getByRole('button', { name: 'Download PDF' }).click();
+  const warning = page.locator('.ws-download').getByRole('alert');
+  await expect(warning).toContainText(
+    'Words you removed can still be read in ocr-edited.pdf: page 1; page 2.',
+  );
+  expect(saved).toBe(0);
+  const [d] = await Promise.all([
+    page.waitForEvent('download'),
+    page.getByRole('button', { name: 'Download anyway' }).click(),
+  ]);
+  expect(d.suggestedFilename()).toBe('ocr-edited.pdf');
+  await expect(warning).toHaveCount(0);
+
+  // Split checks each file it makes, and names it.
+  await toolButton(page, 'Split').click();
+  await page.getByLabel('Split every N pages').check();
+  await page.getByRole('button', { name: 'Split and download' }).click();
+  await expect(panel(page).getByRole('alert')).toContainText(
+    'ocr-edited-pages-1.pdf, page 1; ocr-edited-pages-2.pdf, page 1.',
+  );
+  expect(saved).toBe(1);
+  const [zip] = await Promise.all([
+    page.waitForEvent('download'),
+    panel(page).getByRole('button', { name: 'Download anyway' }).click(),
+  ]);
+  const files = unzipSync(await savedBytes(Promise.resolve(zip)));
+  expect(Object.keys(files).sort()).toEqual(['ocr-edited-pages-1.pdf', 'ocr-edited-pages-2.pdf']);
+});
+
+test('edit: a file read in more than one way keeps its removal tools, saying why they are off', async ({
+  page,
+}) => {
+  await openBytes(page, 'two.pdf', await wrongGeneration());
+  await expect(panel(page).getByRole('note')).toContainText(
+    'This file can be read in more than one way',
+  );
+  await toolButton(page, 'Edit').click();
+  const group = panel(page).getByRole('group', { name: 'Hide or remove' });
+  for (const name of ['Redact area', 'Existing text']) {
+    const button = group.getByRole('button', { name, exact: true });
+    await expect(button).toHaveAttribute('aria-disabled', 'true');
+    await expect(button).toHaveAccessibleDescription(/can be read in more than one way/);
+    // aria-disabled, so it stays in the tab order: activating it goes to the reason.
+    await button.focus();
+    await page.keyboard.press('Enter');
+    await expect(page.locator('#edit-removal-off')).toBeFocused();
+  }
+  await expect(page.locator('.edit-run')).toHaveCount(0);
+  // Adding still works.
+  await panel(page).getByRole('button', { name: 'Today’s date' }).click();
+  await page.getByRole('button', { name: 'Apply' }).click();
+  await expect(page.getByText('Changes (1)')).toBeVisible();
+  // A version saved again by a change may read one way only, but the file was decided on as
+  // opened (R2): otherwise any change would launder it.
+  await expect(group.getByRole('button', { name: 'Existing text', exact: true })).toHaveAttribute(
+    'aria-disabled',
+    'true',
+  );
 });

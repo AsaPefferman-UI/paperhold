@@ -135,8 +135,8 @@ export default function Privacy() {
         this browser until you save that file, press <em>Forget kept edits</em>, turn the option
         off, or 7 days pass. If you pick light or dark mode with the button in the header, that
         choice is kept in this browser too. The workspace keeps earlier versions of your file in
-        this tab’s memory so you can undo; they are gone when you close the tab or leave the
-        workspace.
+        this tab’s memory so you can undo, and the words you removed, to search the file for them
+        again before you download it; they are gone when you close the tab or leave the workspace.
       </p>
       <p className="doc-contact">
         Found something that contradicts this page? Please report it privately:{' '}

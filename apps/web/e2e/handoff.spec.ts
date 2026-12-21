@@ -13,7 +13,7 @@ async function go(page: Page, path: string) {
     window.history.pushState(null, '', to);
     window.dispatchEvent(new PopStateEvent('popstate'));
   }, path);
-  await expect(page).toHaveURL(new RegExp(`${path.replace(/\//g, '\\/')}$`));
+  await expect(page).toHaveURL((url) => url.pathname === path);
 }
 
 test('a result opens in another tool and chains', async ({ page }) => {

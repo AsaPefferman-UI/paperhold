@@ -479,8 +479,7 @@ test('edit: buttons add to the page in view, and other tools can apply waiting e
   });
   await page.getByRole('button', { name: 'Apply edits' }).click();
   await expect(page.getByText('Changes (1)')).toBeVisible();
-  await expect(page.locator('.ws-pages img').first()).toBeVisible();
-  await page.waitForTimeout(500);
+  await expect(page.getByText('Updating pages…')).toHaveCount(0);
   expect(await page.evaluate(() => (window as unknown as { stale: string[] }).stale)).toEqual([]);
   // The tool that was waiting opens.
   await expect(page.getByRole('button', { name: 'Apply', exact: true })).toBeEnabled();
@@ -662,4 +661,30 @@ test('asks before leaving with a signature that was never applied', async ({ pag
   page.once('dialog', (d) => void d.dismiss());
   await page.getByRole('link', { name: 'Edit', exact: true }).click();
   await expect(page).toHaveURL(/\/workspace$/);
+});
+
+test('edit: the page is quiet while nothing happens', async ({ page }) => {
+  await page.goto('/workspace');
+  await page.getByLabel('Choose a PDF or drop it here').setInputFiles(fixture('simple.pdf'));
+  await toolButton(page, 'Edit').click();
+  await page.getByRole('button', { name: 'Today’s date' }).click();
+  await expect(page.locator('.edit-item')).toBeVisible();
+  // Also with the editor hidden behind a tool that works alongside waiting edits.
+  for (const tool of ['Edit', 'Split']) {
+    if (tool !== 'Edit') await toolButton(page, tool).click();
+    await page.waitForTimeout(300);
+    const changes = await page.evaluate(
+      () =>
+        new Promise<number>((resolve) => {
+          let n = 0;
+          const seen = new MutationObserver((records) => (n += records.length));
+          seen.observe(document.body, { subtree: true, childList: true, attributes: true });
+          setTimeout(() => {
+            seen.disconnect();
+            resolve(n);
+          }, 1000);
+        }),
+    );
+    expect(changes, `with ${tool} open`).toBeLessThan(20);
+  }
 });

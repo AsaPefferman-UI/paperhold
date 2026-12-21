@@ -11,6 +11,7 @@ import {
 } from '@pdf-tools/core';
 import {
   lazy,
+  useCallback,
   Suspense,
   useEffect,
   useLayoutEffect,
@@ -98,6 +99,8 @@ const LEAVE_MESSAGE =
 const HANDOFF_MESSAGE =
   'Open on the other page? What you haven’t applied yet is lost. The changes you applied go along, but you can’t undo them there.';
 const SIGNED_LOCK = 'Signing is the last change. Undo the signature to change the document again.';
+/** The same words again still change the live region, so they are read out again. */
+const again = (said: string) => (was: string) => (was === said ? `${said}\u00a0` : said);
 const EDITS_LOCK = 'Apply your edits first. This tool changes the pages they are on.';
 
 export default function Workspace() {
@@ -188,6 +191,22 @@ function Desk({ name, history, setHistory, onClose }: DeskProps) {
   if (fresh && editorFor.version !== version) setEditorFor({ version, n: editorFor.n + 1 });
   // Tagged with the editor that reported it: a new editor starts with none, not the last one's.
   const [editState, setEditState] = useState({ n: 0, state: NO_EDITS });
+  // Stable for one editor, so its report effect doesn't run on every render; and a report that
+  // changes nothing keeps the same state, so nothing renders again.
+  const editorN = editorFor.n;
+  const onEditState = useCallback(
+    (state: EditState) =>
+      setEditState((prev) =>
+        prev.n === editorN &&
+        prev.state.count === state.count &&
+        prev.state.canUndo === state.canUndo &&
+        prev.state.canRedo === state.canRedo &&
+        prev.state.ready === state.ready
+          ? prev
+          : { n: editorN, state },
+      ),
+    [editorN],
+  );
   const editActions = useRef<EditActions>(null);
   const [editSlot, setEditSlot] = useState<HTMLDivElement | null>(null);
   /** Edits not applied yet, on this version. */
@@ -725,7 +744,7 @@ function Desk({ name, history, setHistory, onClose }: DeskProps) {
                     locked: busy || !fresh || editorFor.version !== version,
                     panel: editSlot,
                     actions: editActions,
-                    onState: (state) => setEditState({ n: editorFor.n, state }),
+                    onState: onEditState,
                     apply: (summary, covers, task) =>
                       void applyWith(summary, task, {
                         covers,
@@ -759,9 +778,9 @@ function Desk({ name, history, setHistory, onClose }: DeskProps) {
                     setChosen(next);
                     // The panel says why a tool is closed; say it out loud too.
                     if (next && version.signed && !AFTER_SIGNING.includes(next))
-                      setAnnounce(SIGNED_LOCK);
+                      setAnnounce(again(SIGNED_LOCK));
                     else if (next && edits.count > 0 && !WITH_EDITS.includes(next))
-                      setAnnounce(EDITS_LOCK);
+                      setAnnounce(again(EDITS_LOCK));
                     if (path === '/sign') signing.toPageInView();
                   }}
                 >

@@ -13,26 +13,23 @@ export interface Version {
   /** Something to know about this change, shown with the tool that made it. */
   note?: string | undefined;
   /**
-   * Each removal in this version, oldest first: the removed phrases, searched for again before
-   * any download (docs/plans/single-page-workspace.md, R4), and the text typed into the pages
-   * from that change on, which may repeat them. Removed content, so memory only, like the bytes.
+   * Each removal in this version, oldest first, with its removed phrases: searched for again
+   * before any download (docs/plans/single-page-workspace.md, R4). Removed content, so memory
+   * only, like the bytes.
    */
   removed?: Removed[];
 }
 
 export interface Removed {
   phrases: string[][];
-  added: string[];
 }
 
-/** The removals after a change that typed `added` and, if it removed text, took `phrases`. */
+/** The removals after a change that, if it removed text, took `phrases`. */
 export function removedAfter(
   before: Removed[] | undefined,
-  added: string[],
   phrases: string[][] | null,
 ): Removed[] | undefined {
-  const kept = (before ?? []).map((r) => ({ phrases: r.phrases, added: [...r.added, ...added] }));
-  if (phrases) kept.push({ phrases, added });
+  const kept = [...(before ?? []), ...(phrases ? [{ phrases }] : [])];
   return kept.length > 0 ? kept : undefined;
 }
 

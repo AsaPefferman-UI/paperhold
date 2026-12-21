@@ -774,7 +774,7 @@ test('edit: removes text already on the page of a changed version, checked there
   ).toBeVisible();
   await page.getByText('Changes (2)').click();
   await expect(page.getByRole('button', { name: 'Removed text, page 1' })).toBeVisible();
-  await expect(page.locator('.ws-download')).toContainText('Not certified redaction.');
+  await expect(page.locator('.ws-download')).toContainText('Neither is certified redaction.');
   // With Changes open, Download stays on a short screen.
   const button = (await page.getByRole('button', { name: 'Download PDF' }).boundingBox())!;
   expect(button.y + button.height).toBeLessThanOrEqual(page.viewportSize()!.height);
@@ -907,4 +907,60 @@ test('edit: a file read in more than one way keeps its removal tools, saying why
     'aria-disabled',
     'true',
   );
+});
+
+// Review of the workspace removal, blocker 1: text typed later must not hide a copy left behind.
+test('download: a later watermark with a removed word still leaves the copy found', async ({
+  page,
+}) => {
+  await openBytes(
+    page,
+    'w.pdf',
+    await rawPdf([
+      'BT /F1 18 Tf 72 700 Td (SECRET 4711) Tj ET',
+      'BT 3 Tr /F1 12 Tf 72 300 Td (SECRET) Tj ET BT 3 Tr /F1 12 Tf 150 300 Td (4711) Tj ET',
+    ]),
+  );
+  await toolButton(page, 'Edit').click();
+  await removeExisting(page, 'SECRET 4711');
+  await page.getByRole('button', { name: 'Apply' }).click();
+  await expect(page.getByText('Changes (1)')).toBeVisible({ timeout: 30_000 });
+  await toolButton(page, 'Watermark').click();
+  await panel(page).getByLabel('Text', { exact: true }).fill('SECRET');
+  await page.getByRole('button', { name: 'Apply' }).click();
+  await expect(page.getByText('Changes (2)')).toBeVisible();
+  let saved = 0;
+  page.on('download', () => saved++);
+  await page.getByRole('button', { name: 'Download PDF' }).click();
+  await expect(page.locator('.ws-download').getByRole('alert')).toContainText('page 2');
+  expect(saved).toBe(0);
+});
+
+// Blocker 2: "Download anyway" saves the download as it is asked for now, password included.
+test('download: a held file is made again when the password changes', async ({ page }) => {
+  await openBytes(
+    page,
+    'p.pdf',
+    await rawPdf([
+      'BT /F1 18 Tf 72 700 Td (VISIBLESECRET) Tj ET',
+      'BT /F1 12 Tf 72 300 Td (VISIBLESECRET) Tj ET',
+    ]),
+  );
+  await toolButton(page, 'Edit').click();
+  await removeExisting(page, 'VISIBLESECRET');
+  await page.getByRole('button', { name: 'Apply' }).click();
+  await expect(page.getByText('Changes (1)')).toBeVisible({ timeout: 30_000 });
+  await page.getByRole('button', { name: 'Download PDF' }).click();
+  const anyway = page.locator('.ws-download').getByRole('button', { name: 'Download anyway' });
+  await expect(anyway).toBeVisible();
+
+  await toolButton(page, 'Protect').click();
+  await panel(page).getByLabel('Password', { exact: true }).fill('pw-one');
+  // Half typed: the held file is not what would download, so it goes.
+  await expect(anyway).toHaveCount(0);
+  await panel(page).getByLabel('Type it again').fill('pw-one');
+  await page.getByRole('button', { name: 'Download with password' }).click();
+  const [d] = await Promise.all([page.waitForEvent('download'), anyway.click()]);
+  const bytes = readFileSync(await d.path());
+  expect(bytes.toString('latin1')).toContain('/Encrypt');
 });

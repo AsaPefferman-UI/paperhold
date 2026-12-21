@@ -104,6 +104,8 @@ interface Found {
 /** A file made but not saved, because removed words can still be read in it. */
 interface Held {
   version: Version;
+  /** Protect's settings the file was made with ('' for none). */
+  lock: string;
   /** Where the warning shows: by the Download button, or in the open tool's panel. */
   where: 'download' | 'panel';
   tool: string | null;
@@ -324,6 +326,12 @@ function Desk({ name, history, setHistory, removable, onClose }: DeskProps) {
   const compress = useCompressOptions(meta('/compress'));
   const ocr = useOcrOptions(meta('/ocr'), job !== null);
   const protect = useProtectOptions();
+  /** Protect's settings as they are: a file made with others is not the download asked for. */
+  const lockKey = protect.ready
+    ? JSON.stringify(protect.args)
+    : protect.started
+      ? 'unfinished'
+      : '';
   const splitting = useSplitOptions(meta('/split'), thumbs.pageCount);
   const images = useImageOptions(meta('/pdf-to-images'));
 
@@ -367,12 +375,7 @@ function Desk({ name, history, setHistory, removable, onClose }: DeskProps) {
           onProgress,
         });
       },
-      {
-        signed: op === 'sign',
-        onDone,
-        // Text drawn by a watermark may repeat removed words: it isn't a copy left behind.
-        added: op === 'watermark' ? [(args as unknown as { text: string }).text] : [],
-      },
+      { signed: op === 'sign', onDone },
     );
 
   /** Run a change and keep its result as the new version. */
@@ -383,13 +386,11 @@ function Desk({ name, history, setHistory, removable, onClose }: DeskProps) {
       signed = false,
       covers = false,
       removes = false,
-      added = [],
       onDone,
     }: {
       signed?: boolean;
       covers?: boolean;
       removes?: boolean;
-      added?: string[];
       onDone?: (() => void) | undefined;
     } = {},
   ) =>
@@ -398,7 +399,7 @@ function Desk({ name, history, setHistory, removable, onClose }: DeskProps) {
       const saved = data as (Partial<EditResult> & { check?: RemovalCheck }) | undefined;
       const notes = [
         coverNote(saved?.coveredAnnotations ?? 0),
-        removes ? removalNote(saved?.check) : undefined,
+        removes && saved?.check ? removalNote(saved.check) : undefined,
       ].filter((n) => n !== undefined);
       setHistory(
         (h) =>
@@ -409,11 +410,7 @@ function Desk({ name, history, setHistory, removable, onClose }: DeskProps) {
             signed: signed || !!version.signed,
             covers: covers || !!version.covers,
             note: notes.length > 0 ? notes.join(' ') : undefined,
-            removed: removedAfter(
-              version.removed,
-              added,
-              removes ? (saved?.check?.phrases ?? []) : null,
-            ),
+            removed: removedAfter(version.removed, removes ? (saved?.check?.phrases ?? []) : null),
           }),
       );
       setArranged(null);
@@ -431,8 +428,8 @@ function Desk({ name, history, setHistory, removable, onClose }: DeskProps) {
   const exportWith = (label: string, task: Task, where: Held['where'] = 'panel') =>
     runJob(label, task, (result, data) => {
       const found = (data as { found?: Found } | undefined)?.found;
-      if (found && found.remaining.length > 0) {
-        setHeld({ version, where, tool, result, found });
+      if (found && (found.remaining.length > 0 || found.truncated)) {
+        setHeld({ version, where, tool, result, found, lock: lockKey });
         setAnnounce(again('The same words can still be read in the file. Read the warning first.'));
         return;
       }
@@ -446,7 +443,8 @@ function Desk({ name, history, setHistory, removable, onClose }: DeskProps) {
   };
   /** A file found to hold removed words, waiting for "Download anyway". */
   const [held, setHeld] = useState<Held | null>(null);
-  const holding = held?.version === version ? held : null;
+  // The held file has the password as it was set then: once Protect changes, it is stale.
+  const holding = held?.version === version && held.lock === lockKey ? held : null;
 
   /**
    * The checks before any download once a removal is in the history (R4), on exactly the bytes
@@ -1100,11 +1098,27 @@ function Desk({ name, history, setHistory, removable, onClose }: DeskProps) {
             </p>
           )}
           {version.removed && (
-            // Plan 4.6: the short line and the redaction's scope go with the download too.
-            <p className="hint ws-unapplied">
-              Removed text is taken out of the page itself, not copies elsewhere. Not certified
-              redaction.
-            </p>
+            // Plan 4.6: the short line, its disclosure and the redaction's scope go with the
+            // download too.
+            <div className="hint ws-unapplied">
+              <p>
+                Removing text takes it out of the page itself, only on the pages it was removed
+                from: not other pages, copies elsewhere in the file, form fields, comments,
+                bookmarks, attachments or document properties. A cover box only hides what is under
+                it. Neither is certified redaction.
+              </p>
+              <details className="notice-more">
+                <summary>What removal does and does not reach</summary>
+                <p>
+                  Each removal was read back to check the text is gone from where it was, and the
+                  file is searched again for the removed words before it downloads. Removal does not
+                  reach words in pictures (such as scans), embedded graphics, form fields, comments,
+                  bookmarks, attachments, the document’s properties or hidden application data, and
+                  the file’s fonts may still hold the letter shapes they used. Text under a cover
+                  box can still be selected, copied or found by search.
+                </p>
+              </details>
+            </div>
           )}
           {holding?.where === 'download' && (
             <CopiesWarning held={holding} onSave={() => deliver(holding.result)} />
@@ -1156,12 +1170,15 @@ function coverNote(count: number): string | undefined {
  * What the checks of a removal found, worded within ADR 0009's limit: only what the readers read
  * is checked, so it never says "gone" or "removed for certain".
  */
-function removalNote(check: RemovalCheck | undefined): string {
+function removalNote(check: RemovalCheck): string {
   const checked =
     'The changed pages were read back by Paperhold and by a second PDF reader: the removed text can’t be read where it was.';
-  const pages = check?.remaining.map((r) => r.page) ?? [];
-  if (pages.length === 0) return checked;
-  return `${checked} The same words can still be read on ${pages.length === 1 ? 'page' : 'pages'} ${pages.join(', ')}. They may be a hidden text layer (often added by OCR) or another copy: remove them there too, or check those pages before you share the file.`;
+  const pages = check.remaining.map((r) => r.page);
+  const searched = check.truncated
+    ? ` Only the first ${SEARCH_PAGES} pages were searched for other copies of the removed words.`
+    : '';
+  if (pages.length === 0) return checked + searched;
+  return `${checked}${searched} The same words can still be read on ${pages.length === 1 ? 'page' : 'pages'} ${pages.join(', ')}. They may be a hidden text layer (often added by OCR) or another copy: remove them there too, or check those pages before you share the file.`;
 }
 
 /** The warning when removed words can still be read in a file about to be downloaded. */
@@ -1171,17 +1188,24 @@ function CopiesWarning({ held, onSave }: { held: Held; onSave: () => void }) {
   );
   return (
     <div className="stack">
-      <p className="stamp stamp-error" role="alert">
-        <Icon name="alert" />
-        <span>
-          Words you removed can still be read in {held.result.name}: {where.join('; ')}. They may be
-          a hidden text layer (often added by OCR) or another copy. Undo to the removal and take
-          them out there too, or check those pages before you share the file.
-        </span>
-      </p>
+      {where.length > 0 && (
+        <p className="stamp stamp-error" role="alert">
+          <Icon name="alert" />
+          <span>
+            Words you removed can still be read in {held.result.name}: {where.join('; ')}. They may
+            be a hidden text layer (often added by OCR), another copy, or text added since with the
+            same words. Undo to the removal and take them out there too, or check those pages before
+            you share the file.
+          </span>
+        </p>
+      )}
       {held.found.truncated && (
-        <p className="notice" role="note">
-          Only the first {SEARCH_PAGES} pages were searched for the removed words.
+        <p className="stamp stamp-error" role="alert">
+          <Icon name="alert" />
+          <span>
+            Only the first {SEARCH_PAGES} pages of {held.result.name} were searched for the words
+            you removed. Check the rest before you share the file.
+          </span>
         </p>
       )}
       <button type="button" className="button" onClick={onSave}>

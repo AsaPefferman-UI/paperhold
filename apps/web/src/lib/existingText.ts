@@ -607,12 +607,14 @@ export async function checkRemoved(
 /**
  * Look through all the text of every page of a file for removed phrases, with nothing to
  * compare against: the workspace's check before a download (docs/plans/single-page-workspace.md,
- * R4), when the version from before a removal may be gone and pages may have moved. Each group
- * is one removal: text typed into the pages from then on (`added`) doesn't count for it.
+ * R4), when the version from before a removal may be gone and pages may have moved. All the text
+ * counts, text typed in later included: with nothing to compare against, telling a copy left
+ * behind from words typed again can't be done safely, and a warning too many is the safe side
+ * (review of the workspace removal).
  */
 export async function findCopies(
   bytes: Uint8Array,
-  groups: { phrases: string[][]; added: string[] }[],
+  groups: { phrases: string[][] }[],
   options: { signal?: AbortSignal; onProgress?: (f: number) => void } = {},
 ): Promise<Omit<RemovalCheck, 'phrases'>> {
   const wanted = groups.filter((g) => g.phrases.length > 0);
@@ -630,7 +632,7 @@ export async function findCopies(
     for await (const [index, after] of readAhead(range(pages), read)) {
       const found = new Map<string, string[]>();
       for (const g of wanted) {
-        for (const p of copiesOf([], after, g.phrases, g.added)) found.set(p.join(' '), p);
+        for (const p of copiesOf([], after, g.phrases)) found.set(p.join(' '), p);
       }
       if (found.size > 0) {
         remaining.push({ page: index + 1, count: found.size, phrases: [...found.values()] });

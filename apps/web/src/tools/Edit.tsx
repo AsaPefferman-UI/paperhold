@@ -203,8 +203,6 @@ export interface EmbedChange {
   covers: boolean;
   /** Text was removed, edited or redacted. */
   removes: boolean;
-  /** Text typed into the pages, which may repeat removed words. */
-  added: string[];
 }
 
 export default function Edit({ tool, embed }: { tool: ToolMeta; embed?: Embed }) {
@@ -2555,7 +2553,6 @@ export default function Edit({ tool, embed }: { tool: ToolMeta; embed?: Embed })
       {
         covers: items.some((it) => it.kind === 'cover'),
         removes: removes(items),
-        added: items.flatMap((it) => (it.kind === 'text' ? [it.text] : [])),
       },
       save,
     );

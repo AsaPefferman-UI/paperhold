@@ -688,3 +688,25 @@ test('edit: the page is quiet while nothing happens', async ({ page }) => {
     expect(changes, `with ${tool} open`).toBeLessThan(20);
   }
 });
+
+test('home: “Add your PDF” opens the file in the workspace', async ({ page }) => {
+  await page.goto('/');
+  const add = page.getByRole('button', { name: 'Add your PDF' });
+  await expect(add).toHaveClass(/button-primary/);
+  const chooser = page.waitForEvent('filechooser');
+  await add.click();
+  await (await chooser).setFiles(fixture('simple.pdf'));
+  await expect(page).toHaveURL(/\/workspace$/);
+  await expect(page.getByRole('heading', { name: 'Workspace: simple.pdf' })).toBeVisible();
+  await expect(page.getByRole('img', { name: 'Page 3' })).toBeVisible();
+  // Not a PDF: the workspace says so instead of opening it.
+  await page.goto('/');
+  const again = page.waitForEvent('filechooser');
+  await page.getByRole('button', { name: 'Add your PDF' }).click();
+  await (
+    await again
+  ).setFiles({ name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('hi') });
+  await expect(page).toHaveURL(/\/workspace$/);
+  await expect(page.getByRole('alert')).toContainText('notes.txt');
+  await expect(page.getByLabel('Choose a PDF or drop it here')).toBeVisible();
+});

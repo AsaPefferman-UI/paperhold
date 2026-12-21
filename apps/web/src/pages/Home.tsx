@@ -1,8 +1,9 @@
-import { useEffect, type MouseEvent } from 'react';
+import { useEffect, useRef, type MouseEvent } from 'react';
 import { contentSecurityPolicy } from '../../security-headers.ts';
 import { Icon } from '../components/Icon.tsx';
 import { ToolIcon } from '../components/ToolIcon.tsx';
-import { Link } from '../router.tsx';
+import { setHandoff } from '../lib/handoff.ts';
+import { Link, navigate } from '../router.tsx';
 import { SITE } from '../site.ts';
 import { PAGES, TOOL_GROUPS, type ToolGroup } from '../tools.ts';
 import '../landing.css';
@@ -41,6 +42,13 @@ export default function Home() {
     document.title = `${SITE.name}: ${PAGES[0]!.name}`;
   }, []);
   // The real policy this site is served with, so the claim on this page cannot drift from it.
+  // The main way in: pick a PDF here and it opens in the workspace, with every tool beside it.
+  const picker = useRef<HTMLInputElement>(null);
+  const openInWorkspace = (file: File | undefined) => {
+    if (!file) return;
+    setHandoff(file, '/workspace');
+    navigate('/workspace');
+  };
   const connect = contentSecurityPolicy()
     .split('; ')
     .find((d) => d.startsWith('connect-src'));
@@ -54,7 +62,24 @@ export default function Home() {
             Edit, merge, split, compress, sign and OCR, all on your own device.
           </p>
           <div className="hero-actions">
-            <a className="button button-primary" href="#tools" onClick={toTools}>
+            <button
+              type="button"
+              className="button button-primary"
+              onClick={() => picker.current?.click()}
+            >
+              <Icon name="upload" /> Add your PDF
+            </button>
+            <input
+              ref={picker}
+              type="file"
+              accept="application/pdf,.pdf"
+              hidden
+              onChange={(e) => {
+                openInWorkspace(e.target.files?.[0]);
+                e.target.value = '';
+              }}
+            />
+            <a className="button button-quiet" href="#tools" onClick={toTools}>
               Choose a tool
             </a>
             <Link className="text-link" href="/privacy">

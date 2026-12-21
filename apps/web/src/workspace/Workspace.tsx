@@ -27,7 +27,7 @@ import { PageGrid, type PageItem } from '../components/PageGrid.tsx';
 import { ToolIcon } from '../components/ToolIcon.tsx';
 import { startBusy } from '../lib/busy.ts';
 import { isPdf, pickFiles } from '../lib/files.ts';
-import { clearHandoff, setHandoff } from '../lib/handoff.ts';
+import { clearHandoff, setHandoff, takeHandoff } from '../lib/handoff.ts';
 import { useThumbnails } from '../lib/useThumbnails.ts';
 import { navigate, setLeaveGuard } from '../router.tsx';
 import { SITE } from '../site.ts';
@@ -120,6 +120,21 @@ export default function Workspace() {
     setName(f.name);
     setHistory(start(new Uint8Array(await f.arrayBuffer()), f.name));
   };
+
+  // A file picked on the home page (or handed over by a tool) opens straight away. In a microtask,
+  // so StrictMode's first, discarded mount doesn't take it.
+  useEffect(() => {
+    let live = true;
+    queueMicrotask(() => {
+      if (!live) return;
+      const handed = takeHandoff();
+      if (handed) void open([handed]);
+    });
+    return () => {
+      live = false;
+    };
+    // Once, when the page opens.
+  }, []);
 
   return (
     <ErrorBoundary>

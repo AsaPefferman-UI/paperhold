@@ -8,6 +8,10 @@ export interface Version {
   summary: string;
   /** A signature is in this version, from this change or an earlier one. */
   signed?: boolean;
+  /** A cover box is in this version: it hides what is under it and removes nothing. */
+  covers?: boolean;
+  /** Something to know about this change, shown with the tool that made it. */
+  note?: string | undefined;
 }
 
 export interface History {

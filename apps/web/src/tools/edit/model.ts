@@ -326,6 +326,25 @@ export function describe(item: Item): string {
   return labelOf(item.kind);
 }
 
+const pagesOf = (items: Item[]) => {
+  const pages = [...new Set(items.map((it) => it.page + 1))].sort((a, b) => a - b);
+  return `${pages.length === 1 ? 'page' : 'pages'} ${pages.join(', ')}`;
+};
+
+/** What a set of added items did, for the workspace's list of changes. */
+export function summarize(items: Item[]): string {
+  const covers = items.filter((it) => it.kind === 'cover');
+  const added = items.filter((it) => it.kind !== 'cover');
+  return [
+    added.length === 1 && `Added ${describe(added[0]!)}, ${pagesOf(added)}`,
+    added.length > 1 && `Added ${added.length} items, ${pagesOf(added)}`,
+    // Never worded as a removal (ADR 0008).
+    covers.length > 0 && `Covered area, ${pagesOf(covers)} (covers, does not remove)`,
+  ]
+    .filter(Boolean)
+    .join('; ');
+}
+
 /** Position a box given in page fractions. */
 export const boxStyle = (b: { x: number; y: number; width: number; height: number }) => ({
   left: `${b.x * 100}%`,

@@ -2,13 +2,23 @@ import {
   formatBytes,
   PdfToolsError,
   toOpError,
+  type EditResult,
   type OpArgs,
   type OpError,
   type OpName,
   type OpOutput,
   type OutputFile,
 } from '@pdf-tools/core';
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import {
+  lazy,
+  Suspense,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react';
 import { ErrorBoundary } from '../components/ErrorBoundary.tsx';
 import { FileDrop } from '../components/FileDrop.tsx';
 import { Icon } from '../components/Icon.tsx';
@@ -21,6 +31,7 @@ import { useThumbnails } from '../lib/useThumbnails.ts';
 import { navigate, setLeaveGuard } from '../router.tsx';
 import { SITE } from '../site.ts';
 import { makeSearchable } from '../lib/ocr.ts';
+import type { EditActions, EditState } from '../tools/Edit.tsx';
 import { useCompressOptions } from '../tools/options/compress.tsx';
 import { useOcrOptions } from '../tools/options/ocr.tsx';
 import { usePageNumberOptions } from '../tools/options/page-numbers.tsx';
@@ -46,10 +57,14 @@ import { useFormTool } from './useFormTool.tsx';
 import { useSignTool } from './useSignTool.tsx';
 import './Workspace.css';
 
+// Its own chunk, loaded when Edit is first opened.
+const Editor = lazy(() => import('../tools/Edit.tsx'));
+
 const meta = (path: string): ToolMeta => TOOLS.find((t) => t.path === path)!;
 
 /** Tools with a panel here. All but the last two change the open document; those make files from it. */
 const PANEL_TOOLS = [
+  '/edit',
   '/organize',
   '/page-numbers',
   '/watermark',
@@ -63,11 +78,13 @@ const PANEL_TOOLS = [
 ] as const;
 type PanelTool = (typeof PANEL_TOOLS)[number];
 
-/** Tools not in the workspace yet: they open the current version on their own page. */
-const ELSEWHERE = ['/edit'];
-
 /** Tools that still work once the document is signed: signing is the last change to it. */
 const AFTER_SIGNING: readonly string[] = ['/sign', '/protect', '/split', '/pdf-to-images'];
+
+/** Tools that don't change the PDF, so edits not applied yet can wait while they are used. */
+const WITH_EDITS: readonly string[] = ['/edit', '/protect', '/split', '/pdf-to-images'];
+
+const NO_EDITS: EditState = { count: 0, canUndo: false, canRedo: false, ready: false };
 
 const PAGE_WIDTH = 640;
 
@@ -158,7 +175,22 @@ function Desk({ name, history, setHistory, onClose }: DeskProps) {
   const [chosen, setChosen] = useState<PanelTool | null>(null);
   // The person signing saw the final document, so nothing changes it afterwards.
   const closedBySignature = !!version.signed && !!chosen && !AFTER_SIGNING.includes(chosen);
-  const tool = closedBySignature ? null : chosen;
+  // The editor is for one version. After a change it stays, locked, until the new version is
+  // drawn, so what was added doesn't blink off the page; then a new one takes its place.
+  const [editorFor, setEditorFor] = useState<{ version: typeof version | null; n: number }>({
+    version,
+    n: 0,
+  });
+  if (fresh && editorFor.version !== version) setEditorFor({ version, n: editorFor.n + 1 });
+  const [editState, setEditState] = useState(NO_EDITS);
+  const editActions = useRef<EditActions>(null);
+  const [editSlot, setEditSlot] = useState<HTMLDivElement | null>(null);
+  /** Edits not applied yet, on this version. */
+  const edits = editorFor.version === version ? editState : NO_EDITS;
+  // They sit at places on these pages, so nothing may change the pages under them.
+  const closedByEdits = edits.count > 0 && !!chosen && !WITH_EDITS.includes(chosen);
+  const tool = closedBySignature || closedByEdits ? null : chosen;
+  const editorOpen = tool === '/edit' || edits.count > 0;
   const [job, setJob] = useState<{ label: string; progress: number | null } | null>(null);
   const [error, setError] = useState<OpError | null>(null);
   const [announce, setAnnounce] = useState('');
@@ -191,6 +223,14 @@ function Desk({ name, history, setHistory, onClose }: DeskProps) {
   const images = useImageOptions(meta('/pdf-to-images'));
 
   useEffect(() => () => controller.current?.abort(), []);
+
+  // Applying edits takes the focused button away with the old editor: carry on from the panel.
+  const panelSection = useRef<HTMLElement>(null);
+  const editorTurn = editorFor.n;
+  useEffect(() => {
+    if (editorTurn > 0 && document.activeElement === document.body)
+      panelSection.current?.focus({ preventScroll: true });
+  }, [editorTurn]);
 
   // Where the desk starts on the page, so it can fill the window below that.
   const desk = useRef<HTMLDivElement>(null);
@@ -229,12 +269,24 @@ function Desk({ name, history, setHistory, onClose }: DeskProps) {
   const applyWith = (
     summary: string,
     task: Task,
-    { signed = false, onDone }: { signed?: boolean; onDone?: (() => void) | undefined } = {},
+    {
+      signed = false,
+      covers = false,
+      onDone,
+    }: { signed?: boolean; covers?: boolean; onDone?: (() => void) | undefined } = {},
   ) =>
-    runJob(summary, task, (result) => {
+    runJob(summary, task, (result, data) => {
       const before = version.bytes.byteLength;
       setHistory(
-        (h) => h && push(h, { bytes: result.bytes, summary, signed: signed || !!version.signed }),
+        (h) =>
+          h &&
+          push(h, {
+            bytes: result.bytes,
+            summary,
+            signed: signed || !!version.signed,
+            covers: covers || !!version.covers,
+            note: coverNote((data as Partial<EditResult> | undefined)?.coveredAnnotations ?? 0),
+          }),
       );
       setArranged(null);
       onDone?.();
@@ -252,7 +304,11 @@ function Desk({ name, history, setHistory, onClose }: DeskProps) {
     });
 
   /** One job at a time, with progress and Cancel. `finish` gets the one file it made. */
-  async function runJob(label: string, task: Task, finish: (result: OutputFile) => void) {
+  async function runJob(
+    label: string,
+    task: Task,
+    finish: (result: OutputFile, data: unknown) => void,
+  ) {
     const ctl = new AbortController();
     controller.current = ctl;
     setError(null);
@@ -266,7 +322,7 @@ function Desk({ name, history, setHistory, onClose }: DeskProps) {
       if (ctl.signal.aborted) throw new PdfToolsError('cancelled');
       const [result] = out.files;
       if (!result || out.files.length !== 1) throw new PdfToolsError('internal');
-      finish(result);
+      finish(result, out.data);
     } catch (err) {
       const e = toOpError(err);
       if (e.code !== 'cancelled') setError(e);
@@ -303,6 +359,7 @@ function Desk({ name, history, setHistory, onClose }: DeskProps) {
 
   // What was started but is not in the document, and so not in the download.
   const unapplied = [
+    edits.count > 0 && 'the new edits',
     form.pending && 'form answers',
     signing.pending && 'the signature',
     rearranged && 'the new page order',
@@ -310,7 +367,7 @@ function Desk({ name, history, setHistory, onClose }: DeskProps) {
 
   // Leaving loses the versions, and anything not applied: ask first.
   const handingOff = useRef(false);
-  const unsaved = history.versions.length > 1 || form.pending || rearranged;
+  const unsaved = history.versions.length > 1 || form.pending || rearranged || edits.count > 0;
   useEffect(() => {
     if (!unsaved) return;
     const remove = setLeaveGuard(() => (handingOff.current ? null : LEAVE_MESSAGE));
@@ -328,7 +385,7 @@ function Desk({ name, history, setHistory, onClose }: DeskProps) {
   /** Open the current version on another tool's own page. */
   const handOff = (path: string) => {
     // The applied changes go along; anything not applied would be lost, so then it asks.
-    handingOff.current = !form.pending && !rearranged;
+    handingOff.current = !form.pending && !rearranged && edits.count === 0;
     setHandoff(file, path);
     navigate(path);
     handingOff.current = false;
@@ -340,6 +397,10 @@ function Desk({ name, history, setHistory, onClose }: DeskProps) {
     setHistory((h) => h && update(h));
     setAnnounce(said);
   };
+
+  // One Undo for both: the edits not applied yet, one by one, then the applied changes.
+  const editUndo = tool === '/edit' && edits.canUndo;
+  const editRedo = tool === '/edit' && edits.canRedo;
 
   const save = (blob: Blob, as = downloadName(name, history)) => {
     const url = URL.createObjectURL(blob);
@@ -536,6 +597,45 @@ function Desk({ name, history, setHistory, onClose }: DeskProps) {
     );
   }
 
+  const pagesList = (
+    <ol className="ws-pages" aria-label="Pages">
+      {Array.from({ length: thumbs.pageCount ?? 0 }, (_, i) => (
+        <li key={i} className="ws-page">
+          {thumbs.urls[i] ? (
+            <img
+              src={thumbs.urls[i]}
+              alt={`Page ${i + 1}`}
+              style={{ aspectRatio: thumbs.infos[i]?.aspect }}
+            />
+          ) : (
+            <span className="ws-page-placeholder" role="img" aria-label={`Page ${i + 1}`} />
+          )}
+          {signing.overlay(i)}
+          {form.overlay(i)}
+          <span className="ws-page-number" aria-hidden="true">
+            {i + 1}
+          </span>
+        </li>
+      ))}
+    </ol>
+  );
+  const removal = (
+    <div className="ws-removal">
+      <p className="hint">
+        Removing, redacting or changing text that is already in the PDF happens on the Edit PDF
+        page. It opens this version there, and Undo stays behind.
+      </p>
+      <button
+        type="button"
+        className="button button-quiet"
+        disabled={busy}
+        onClick={() => handOff('/edit')}
+      >
+        Open on the Edit PDF page
+      </button>
+    </div>
+  );
+
   return (
     <div className="workspace" ref={desk}>
       <h1 className="visually-hidden">Workspace: {name}</h1>
@@ -557,17 +657,21 @@ function Desk({ name, history, setHistory, onClose }: DeskProps) {
             <button
               type="button"
               className="button button-quiet"
-              disabled={busy || !canUndo(history)}
-              onClick={() => move(undo, `Undone: ${version.summary}.`)}
+              disabled={busy || !(editUndo || (edits.count === 0 && canUndo(history)))}
+              onClick={() =>
+                editUndo ? editActions.current?.undo() : move(undo, `Undone: ${version.summary}.`)
+              }
             >
               Undo
             </button>
             <button
               type="button"
               className="button button-quiet"
-              disabled={busy || !canRedo(history)}
+              disabled={busy || !(editRedo || (edits.count === 0 && canRedo(history)))}
               onClick={() =>
-                move(redo, `Redone: ${history.versions[history.at + 1]?.summary ?? ''}.`)
+                editRedo
+                  ? editActions.current?.redo()
+                  : move(redo, `Redone: ${history.versions[history.at + 1]?.summary ?? ''}.`)
               }
             >
               Redo
@@ -590,22 +694,35 @@ function Desk({ name, history, setHistory, onClose }: DeskProps) {
             onChange={busy || !fresh ? undefined : arrange}
           />
         ) : (
-          <ol className="ws-pages" aria-label="Pages">
-            {Array.from({ length: thumbs.pageCount ?? 0 }, (_, i) => (
-              <li key={i} className="ws-page">
-                {thumbs.urls[i] ? (
-                  <img src={thumbs.urls[i]} alt={`Page ${i + 1}`} />
-                ) : (
-                  <span className="ws-page-placeholder" role="img" aria-label={`Page ${i + 1}`} />
-                )}
-                {signing.overlay(i)}
-                {form.overlay(i)}
-                <span className="ws-page-number" aria-hidden="true">
-                  {i + 1}
-                </span>
-              </li>
-            ))}
-          </ol>
+          <>
+            {tool !== '/edit' && pagesList}
+            {editorOpen && (
+              <Suspense fallback={tool === '/edit' && pagesList}>
+                <Editor
+                  key={editorFor.n}
+                  tool={meta('/edit')}
+                  embed={{
+                    file,
+                    thumbs,
+                    shown: tool === '/edit',
+                    locked: busy || !fresh || editorFor.version !== version,
+                    panel: editSlot,
+                    actions: editActions,
+                    onState: setEditState,
+                    apply: (summary, covers, task) =>
+                      void applyWith(summary, task, {
+                        covers,
+                        // Its edits are in the document: this editor is done, even if Undo
+                        // comes back to its version before the pages are drawn.
+                        onDone: () => setEditorFor((e) => ({ ...e, version: null })),
+                      }),
+                    ApplyButton,
+                    removal,
+                  }}
+                />
+              </Suspense>
+            )}
+          </>
         )}
       </section>
 
@@ -631,35 +748,47 @@ function Desk({ name, history, setHistory, onClose }: DeskProps) {
               </li>
             ))}
           </ul>
-          <details className="ws-more">
-            <summary>More tools</summary>
-            <p className="hint">
-              Edit isn’t in the workspace yet. It opens this version of the PDF on its own page, and
-              Undo stays behind.
-            </p>
-            <ul>
-              {ELSEWHERE.map((path) => (
-                <li key={path}>
-                  <button
-                    type="button"
-                    className="ws-tool ws-tool-away"
-                    disabled={busy || (path === '/edit' && !!version.signed)}
-                    onClick={() => handOff(path)}
-                  >
-                    <ToolIcon path={path} />
-                    <span>{meta(path).name}</span>
-                  </button>
-                </li>
-              ))}
-            </ul>
-          </details>
         </nav>
 
-        <section className="ws-panel" aria-label={chosen ? meta(chosen).name : 'Tool'}>
+        <section
+          className="ws-panel"
+          ref={panelSection}
+          tabIndex={-1}
+          aria-label={chosen ? meta(chosen).name : 'Tool'}
+        >
           {chosen && <h2>{meta(chosen).name}</h2>}
           {closedBySignature && (
             <p>Signing is the last change. Undo the signature to change the document again.</p>
           )}
+          {closedByEdits && (
+            <>
+              <p>Apply your edits first. This tool changes the pages they are on.</p>
+              <div className="cluster">
+                <button
+                  type="button"
+                  className="button button-primary"
+                  disabled={busy || !edits.ready}
+                  onClick={() => editActions.current?.apply()}
+                >
+                  Apply edits
+                </button>
+                <button
+                  type="button"
+                  className="button button-quiet"
+                  disabled={busy}
+                  onClick={() => setChosen('/edit')}
+                >
+                  Back to Edit
+                </button>
+              </div>
+            </>
+          )}
+          {tool === '/edit' && version.note && (
+            <p className="notice" role="note">
+              {version.note}
+            </p>
+          )}
+          <div className="ws-edit-slot" ref={setEditSlot} />
           {panel}
           {signing.panel}
           {form.panel}
@@ -694,32 +823,35 @@ function Desk({ name, history, setHistory, onClose }: DeskProps) {
           )}
         </section>
 
-        <details className="ws-changes">
-          <summary>
-            Changes <span className="sheet-meta">({history.at})</span>
-          </summary>
-          <ol>
-            {history.versions.map((v, i) => (
-              <li key={i} data-undone={i > history.at || undefined}>
-                <button
-                  type="button"
-                  className="ws-change"
-                  aria-current={i === history.at ? 'step' : undefined}
-                  disabled={busy}
-                  onClick={() => move((h) => goTo(h, i), `Back to: ${v.summary}.`)}
-                >
-                  {v.summary}
-                </button>
-              </li>
-            ))}
-          </ol>
-          {history.dropped > 0 && (
-            <p className="hint">
-              {history.dropped} earlier {history.dropped === 1 ? 'change' : 'changes'} can’t be
-              undone separately any more, to save memory.
-            </p>
-          )}
-        </details>
+        {/* Nothing to list before the first change: the open tool gets the room. */}
+        {history.versions.length > 1 && (
+          <details className="ws-changes">
+            <summary>
+              Changes <span className="sheet-meta">({history.at})</span>
+            </summary>
+            <ol>
+              {history.versions.map((v, i) => (
+                <li key={i} data-undone={i > history.at || undefined}>
+                  <button
+                    type="button"
+                    className="ws-change"
+                    aria-current={i === history.at ? 'step' : undefined}
+                    disabled={busy || edits.count > 0}
+                    onClick={() => move((h) => goTo(h, i), `Back to: ${v.summary}.`)}
+                  >
+                    {v.summary}
+                  </button>
+                </li>
+              ))}
+            </ol>
+            {history.dropped > 0 && (
+              <p className="hint">
+                {history.dropped} earlier {history.dropped === 1 ? 'change' : 'changes'} can’t be
+                undone separately any more, to save memory.
+              </p>
+            )}
+          </details>
+        )}
 
         <div className="ws-download">
           <button
@@ -738,6 +870,11 @@ function Desk({ name, history, setHistory, onClose }: DeskProps) {
           {unapplied.length > 0 && (
             <p className="hint ws-unapplied">
               Not in the download yet: {unapplied.join(', ')}. Choose Apply first.
+            </p>
+          )}
+          {version.covers && (
+            <p className="hint ws-unapplied">
+              A cover box only hides what is under it. The text stays in the file.
             </p>
           )}
           {passwordBlocks && (
@@ -773,6 +910,14 @@ function ApplyButton({
       {label}
     </button>
   );
+}
+
+/** Form fields, comments and links show on top of a cover (the same words as Edit PDF). */
+function coverNote(count: number): string | undefined {
+  if (count === 0) return undefined;
+  return count === 1
+    ? 'A form field, comment or link overlaps a cover box. It still shows on top of the cover.'
+    : `${count} form fields, comments or links overlap cover boxes. They still show on top of the covers.`;
 }
 
 /** "Pages rearranged", "2 pages deleted, 1 turned" and so on, for the list of changes. */

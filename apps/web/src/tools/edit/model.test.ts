@@ -17,6 +17,7 @@ import {
   widthInFont,
   widthInLocal,
   withoutRoute,
+  summarize,
 } from './model.ts';
 
 const made = {
@@ -267,5 +268,17 @@ describe('keepRoutes', () => {
   });
   it('withoutRoute strips the tie from a pasted copy', () => {
     expect(withoutRoute(box({ squeeze: 95 }) as DrawnItem)).not.toHaveProperty('inPlace');
+  });
+});
+
+describe('summarize', () => {
+  const box = { x: 0.1, y: 0.1, width: 0.2, height: 0.1, color: '#ffffff' };
+  it('names one item, counts several, and never calls a cover a removal', () => {
+    const mark = { id: 1, page: 0, kind: 'highlight' as const, ...box };
+    const cover = { id: 2, page: 3, kind: 'cover' as const, ...box };
+    expect(summarize([mark])).toBe('Added Highlight, page 1');
+    expect(summarize([{ ...mark, page: 2 }, mark, cover])).toBe(
+      'Added 2 items, pages 1, 3; Covered area, page 4 (covers, does not remove)',
+    );
   });
 });

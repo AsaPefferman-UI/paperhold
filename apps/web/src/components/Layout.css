@@ -43,8 +43,8 @@
       flex: 1;
       min-width: 0;
 
-      /* On phones the tabs take their own row, below the logo and the theme toggle. */
-      @media (max-width: 40rem) {
+      /* On phones and small tablets the tabs take their own row, below the logo and the theme toggle. */
+      @media (max-width: 50rem) {
         flex-basis: 100%;
         order: 1;
       }
@@ -66,7 +66,7 @@
     }
 
     /* Only where the logo shares the tab row, so the tab can join the page below it. */
-    @media (min-width: 40.0625rem) {
+    @media (min-width: 50.0625rem) {
       &[aria-current='page'] {
         color: var(--ink);
 
@@ -144,17 +144,17 @@
   .tab-group {
     position: relative;
 
-    @media (max-width: 40rem) {
+    @media (max-width: 50rem) {
       position: static;
     }
   }
 
   /* The words after the first in a group tab's label: off screen (but read out) on the
-     narrowest phones, where four full labels overflow the row. */
+     narrow screens, where five full labels overflow the row. */
   .tab-label-more {
     white-space: pre;
 
-    @media (max-width: 26rem) {
+    @media (max-width: 34rem) {
       position: absolute;
       width: 1px;
       height: 1px;
@@ -185,19 +185,24 @@
     text-decoration: none;
     cursor: pointer;
 
-    @media (max-width: 40rem) {
+    @media (max-width: 50rem) {
       padding-inline: var(--space-2);
     }
 
-    /* The narrowest phones: tighter still, so all four tabs fit the row down to 320px. */
-    @media (max-width: 22.5rem) {
+    /* Phones: tighter still, so all five tabs fit the row down to 320px. */
+    @media (max-width: 27.5rem) {
+      gap: 0;
       padding-inline: var(--space-1);
     }
-    @media (max-width: 21rem) {
-      gap: 0;
+    @media (max-width: 22.5rem) {
+      font-size: 0.8125rem;
     }
 
     & .icon {
+      @media (max-width: 25rem) {
+        display: none;
+      }
+
       transition: transform 160ms var(--ease-out);
     }
 
@@ -266,7 +271,7 @@
     box-shadow: var(--shadow);
 
     /* On narrow screens each menu spans the tab row, so none runs off screen. */
-    @media (max-width: 40rem) {
+    @media (max-width: 50rem) {
       right: 0;
       min-width: 0;
       border-radius: var(--radius);

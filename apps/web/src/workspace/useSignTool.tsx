@@ -9,28 +9,10 @@ import {
 } from 'react';
 import { SIGN_NOTICE, useSignature } from '../tools/options/signature.tsx';
 import type { Version } from './history.ts';
+import { pageElements, pageInView } from './pages.ts';
 
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
 const MIN_WIDTH = 0.05;
-
-/** The page elements shown, in order (Workspace.tsx renders one per page). */
-const pageElements = () => [...document.querySelectorAll<HTMLElement>('.ws-page')];
-
-/** The page nearest the middle of the window: where the person is looking. */
-function pageInView(): number {
-  const middle = window.innerHeight / 2;
-  let best = 0;
-  let distance = Infinity;
-  pageElements().forEach((el, i) => {
-    const r = el.getBoundingClientRect();
-    const d = middle < r.top ? r.top - middle : middle > r.bottom ? middle - r.bottom : 0;
-    if (d < distance) {
-      best = i;
-      distance = d;
-    }
-  });
-  return best;
-}
 
 /** Keep the whole signature on its page. */
 function fit(place: SignaturePlacement, page: HTMLElement, aspect: number): SignaturePlacement {

@@ -131,8 +131,8 @@ export function Layout({ path, children }: { path: string; children: ReactNode }
 }
 
 /**
- * A group tab's label. On the narrowest phones only its first word shows ("Sign" for "Sign &
- * secure"), so all four tabs fit the row; the rest stays for screen readers, so the name still
+ * A group tab's label. On narrow screens only its first word shows ("Sign" for "Sign &
+ * secure"), so all five tabs fit the row; the rest stays for screen readers, so the name still
  * contains the word shown.
  */
 function TabLabel({ text }: { text: string }) {

@@ -1,17 +1,20 @@
 import { toOpError, type OpError } from '@pdf-tools/core';
 import { useEffect, useRef, useState } from 'react';
+import type { PageInfo } from './thumbnails.ts';
 
 export interface Thumbnails {
   pageCount: number | null;
   /** False while `keep` shows the pages of the file before this one. */
   current?: boolean;
   urls: (string | undefined)[];
+  /** Each drawn page's size, as displayed. */
+  infos: (PageInfo | undefined)[];
   error: OpError | null;
 }
 
 const FIRST_BATCH = 20;
 const THUMB_WIDTH = 160;
-const EMPTY: Thumbnails = { pageCount: null, urls: [], error: null };
+const EMPTY: Thumbnails = { pageCount: null, urls: [], infos: [], error: null };
 
 /**
  * Open a PDF and render its thumbnails: the first 20 straight away, the rest progressively
@@ -45,6 +48,7 @@ export function useThumbnails(file: File | null, width = THUMB_WIDTH, keep = fal
     };
     let cancelled = false;
     const urls: (string | undefined)[] = [];
+    const infos: (PageInfo | undefined)[] = [];
     let destroy: (() => void) | undefined;
     const setState = (next: Thumbnails | ((s: Thumbnails) => Thumbnails)) =>
       setStateFor((prev) => ({
@@ -57,24 +61,26 @@ export function useThumbnails(file: File | null, width = THUMB_WIDTH, keep = fal
       const doc = opened.doc;
       destroy = () => void opened.destroy();
       if (cancelled) return destroy();
-      if (!keep) setState({ pageCount: doc.numPages, urls: [], error: null });
+      if (!keep) setState({ pageCount: doc.numPages, urls: [], infos: [], error: null });
       const first = Math.min(FIRST_BATCH, doc.numPages);
       for (let n = 1; n <= doc.numPages && !cancelled; n++) {
         try {
-          urls[n - 1] = (await renderThumbnail(doc, n, width)).url;
+          const drawn = await renderThumbnail(doc, n, width);
+          urls[n - 1] = drawn.url;
+          infos[n - 1] = drawn.info;
         } catch {
           urls[n - 1] = undefined; // a page that fails to render keeps its placeholder
         }
         if (cancelled) break;
         if (keep && n < first) continue;
         if (n <= FIRST_BATCH || n % 10 === 0 || n === doc.numPages) {
-          setState((s) => ({ ...s, pageCount: doc.numPages, urls: [...urls] }));
+          setState((s) => ({ ...s, pageCount: doc.numPages, urls: [...urls], infos: [...infos] }));
           if (n === first) dropStale();
         }
         if (n >= FIRST_BATCH) await new Promise((r) => setTimeout(r, 0));
       }
     })().catch((err: unknown) => {
-      if (!cancelled) setState({ pageCount: null, urls: [], error: toOpError(err) });
+      if (!cancelled) setState({ pageCount: null, urls: [], infos: [], error: toOpError(err) });
     });
     return () => {
       cancelled = true;

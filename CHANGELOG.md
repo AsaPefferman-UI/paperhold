@@ -10,8 +10,10 @@ All notable changes to this project are documented here. The format is based on
 
 - **Workspace** (`/workspace`): open one PDF and use several tools on it without opening it
   again. The pages stay on the left; the tools, the chosen tool's settings and Download are on
-  the right. Organize, Page numbers, Watermark, OCR, Fill form, Sign and Compress change the open
-  PDF in place, with undo and redo, and Protect adds a password to the download. Form fields are
+  the right. Edit, Organize, Page numbers, Watermark, OCR, Fill form, Sign and Compress change the
+  open PDF in place, with undo and redo, and Protect adds a password to the download. Edit adds
+  text, images, shapes, marks and covers to any page; removing, redacting or changing existing
+  text stays on the Edit PDF page, one button away. Form fields are
   filled in on the page itself, and a signature is dragged to its place on any page. Signing is
   the last change: undo it to change the document again. Split and PDF to images make files from
   the PDF as it is now and leave it open. Earlier versions stay in this tab's memory only.

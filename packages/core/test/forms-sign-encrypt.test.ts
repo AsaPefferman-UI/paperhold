@@ -1,8 +1,8 @@
-import { degrees, PDFDocument } from 'pdf-lib';
+import { degrees, PDFDocument, PDFName, PDFNumber, PDFString } from 'pdf-lib';
 import { describe, expect, it } from 'vitest';
 import { ENCRYPTED_PASSWORD, fixtureBuffer, readFixture } from '../fixtures/corpus.ts';
 import { runOp } from './run-op.ts';
-import type { FormField } from '../src/ops/forms.ts';
+import type { FormField, PlacedField } from '../src/ops/forms.ts';
 import type { OpContext } from '../src/protocol.ts';
 import {
   expectMatchesGolden,
@@ -42,6 +42,90 @@ describe('forms', () => {
 
   it('returns no fields for a PDF without a form', async () => {
     expect((await runOp('inspectForm', { file: file('simple.pdf') }, noopCtx)).data).toEqual([]);
+  });
+
+  it('says where each field shows, agreeing with pdf.js on turned and cropped pages', async () => {
+    for (const angle of [0, 90, 180, 270]) {
+      const doc = await PDFDocument.load(fixtureBuffer('acroform.pdf'));
+      const page = doc.getPage(0);
+      page.setRotation(degrees(angle));
+      page.setCropBox(20, 30, 560, 700);
+      const bytes = await doc.save();
+      const out = await runOp(
+        'inspectForm',
+        { file: bytesFile('turned.pdf', bytes), places: true },
+        noopCtx,
+      );
+      const fields = out.data as PlacedField[];
+      expect(fields.find((f) => f.name === 'size')!.places.map((p) => p.option)).toEqual([
+        'S',
+        'M',
+        'L',
+      ]);
+
+      const task = openWithPdfjs(bytes);
+      const shown = await (await task.promise).getPage(1);
+      const viewport = shown.getViewport({ scale: 1 });
+      const annots = await shown.getAnnotations();
+      for (const field of fields) {
+        const theirs = annots.filter((a) => a.fieldName === field.name);
+        expect(field.places).toHaveLength(theirs.length);
+        theirs.forEach((a, i) => {
+          const [x1, y1] = viewport.convertToViewportPoint(a.rect[0], a.rect[1]) as number[];
+          const [x2, y2] = viewport.convertToViewportPoint(a.rect[2], a.rect[3]) as number[];
+          const place = field.places[i]!;
+          expect(place.page).toBe(0);
+          expect(place.x).toBeCloseTo(Math.min(x1!, x2!) / viewport.width, 3);
+          expect(place.y).toBeCloseTo(Math.min(y1!, y2!) / viewport.height, 3);
+          expect(place.width).toBeCloseTo(Math.abs(x2! - x1!) / viewport.width, 3);
+          expect(place.height).toBeCloseTo(Math.abs(y2! - y1!) / viewport.height, 3);
+        });
+      }
+      await task.destroy();
+    }
+  });
+
+  it('names radio buttons by the option they choose, not their internal state', async () => {
+    const doc = await PDFDocument.load(fixtureBuffer('acroform.pdf'));
+    // Export names that differ from the buttons' own state names.
+    const group = doc.getForm().getRadioGroup('size');
+    group.acroField.setOpt([PDFString.of('Small'), PDFString.of('Medium'), PDFString.of('Large')]);
+    const bytes = await doc.save();
+    const inspect = async (b: Uint8Array) =>
+      (await runOp('inspectForm', { file: bytesFile('radio.pdf', b), places: true }, noopCtx))
+        .data as PlacedField[];
+    const places = (await inspect(bytes)).find((f) => f.name === 'size')!.places;
+    expect(places.map((p) => p.option)).toEqual(['Small', 'Medium', 'Large']);
+
+    // Choosing the middle option turns on the button in the middle.
+    const filled = await runOp(
+      'fillForm',
+      { file: bytesFile('radio.pdf', bytes), values: { size: places[1]!.option! }, flatten: false },
+      noopCtx,
+    );
+    const again = await PDFDocument.load(filled.files[0]!.bytes);
+    const states = again
+      .getForm()
+      .getRadioGroup('size')
+      .acroField.getWidgets()
+      .map((w) => String(w.getAppearanceState()) !== '/Off');
+    expect(states).toEqual([false, true, false]);
+  });
+
+  it('leaves hidden fields off the page but keeps them in the list', async () => {
+    const doc = await PDFDocument.load(fixtureBuffer('acroform.pdf'));
+    doc
+      .getForm()
+      .getTextField('notes')
+      .acroField.getWidgets()[0]!
+      .dict.set(PDFName.of('F'), PDFNumber.of(2));
+    const out = await runOp(
+      'inspectForm',
+      { file: bytesFile('hidden.pdf', await doc.save()), places: true },
+      noopCtx,
+    );
+    const notes = (out.data as PlacedField[]).find((f) => f.name === 'notes')!;
+    expect(notes.places).toEqual([]);
   });
 
   it('fills every field type and keeps the form editable', async () => {

@@ -1,5 +1,8 @@
 // The workspace: one PDF stays open while several tools change it in place, with undo and one
 // download at the end.
+import type { Page } from '@playwright/test';
+import { PDFDict, PDFDocument, PDFName } from 'pdf-lib';
+import { readFileSync } from 'node:fs';
 import AxeBuilder from './axe.ts';
 import { expect, fixture, test } from './fixtures.ts';
 
@@ -106,6 +109,162 @@ test('the pages stay on screen while a change is drawn', async ({ page }) => {
   ).toBe(false);
 });
 
+async function downloaded(page: Page): Promise<PDFDocument> {
+  const pending = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Download PDF' }).click();
+  return PDFDocument.load(readFileSync(await (await pending).path()));
+}
+
+/** Which pages have a picture on them (simple.pdf has none of its own). */
+const picturesOn = (doc: PDFDocument) =>
+  doc
+    .getPages()
+    .map(
+      (p) => (p.node.Resources()?.lookupMaybe(PDFName.of('XObject'), PDFDict)?.keys() ?? []).length,
+    )
+    .map((n) => n > 0);
+
+const toolButton = (page: Page, name: string) =>
+  page
+    .getByRole('navigation', { name: 'Choose a tool' })
+    .getByRole('button', { name, exact: true });
+
+test('sign: drag the signature to another page, apply, and later changes are locked', async ({
+  page,
+}) => {
+  await page.goto('/workspace');
+  await page.getByLabel('Choose a PDF or drop it here').setInputFiles(fixture('simple.pdf'));
+  await expect(page.getByRole('img', { name: 'Page 2' })).toBeVisible();
+  await toolButton(page, 'Sign').click();
+  await expect(page.getByRole('note')).toContainText(
+    'not a certified or cryptographic e-signature',
+  );
+  await page.getByRole('radio', { name: 'Type' }).check();
+  await page.getByLabel('Your name').fill('Ada Lovelace');
+  const sig = page.getByRole('slider', { name: /Signature position/ });
+  await expect(sig).toHaveAttribute('aria-valuetext', /^Page 1,/);
+  await expect(page.getByText('Not in the download yet: the signature.')).toBeVisible();
+
+  // Bring the gap between pages 1 and 2 into view, then drag across it.
+  await page.getByRole('img', { name: 'Page 2' }).evaluate((el) => {
+    el.scrollIntoView({ block: 'center' });
+  });
+  await sig.evaluate((el) => el.scrollIntoView({ block: 'nearest' }));
+  const from = (await sig.boundingBox())!;
+  const pageTwo = (await page.getByRole('img', { name: 'Page 2' }).boundingBox())!;
+  await page.mouse.move(from.x + 10, from.y + from.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(pageTwo.x + 60, pageTwo.y + 40, { steps: 12 });
+  await page.mouse.up();
+  await expect(sig).toHaveAttribute('aria-valuetext', /^Page 2,/);
+  // Let go means let go: moving on doesn't carry it along.
+  const rested = await sig.getAttribute('aria-valuetext');
+  await page.mouse.move(pageTwo.x + 200, pageTwo.y + 90);
+  await expect(sig).toHaveAttribute('aria-valuetext', rested!);
+
+  // Keys and the size slider keep it whole on the page.
+  await sig.focus();
+  for (let i = 0; i < 30; i++) await page.keyboard.press('Shift+ArrowRight');
+  await page.getByLabel(/^Size:/).fill('60');
+  const shown = (await sig.boundingBox())!;
+  const on = (await page.getByRole('img', { name: 'Page 2' }).boundingBox())!;
+  expect(shown.x + shown.width).toBeLessThanOrEqual(on.x + on.width + 1);
+  expect(shown.y + shown.height).toBeLessThanOrEqual(on.y + on.height + 1);
+
+  await page.getByRole('button', { name: 'Apply' }).click();
+  await expect(page.getByText('Changes (1)')).toBeVisible();
+  await expect(sig).toHaveCount(0);
+  expect(picturesOn(await downloaded(page))).toEqual([false, true, false]);
+
+  // Signing is the last change: other tools are closed until it is undone.
+  await toolButton(page, 'Numbers').click();
+  await expect(page.getByText('Signing is the last change.')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Apply' })).toHaveCount(0);
+  await page.getByRole('button', { name: 'Undo' }).click();
+  await expect(page.getByRole('button', { name: 'Apply' })).toBeVisible();
+
+  // The signature is still there to use, now on every page, and more than once.
+  await toolButton(page, 'Sign').click();
+  await expect(sig).toBeVisible();
+  await page.getByLabel('Same place on every page').check();
+  await page.getByRole('button', { name: 'Apply' }).click();
+  await expect(page.getByText('Changes (1)')).toBeVisible();
+  expect(picturesOn(await downloaded(page))).toEqual([true, true, true]);
+  await page.getByRole('button', { name: 'Add another signature' }).click();
+  await expect(sig).toBeVisible();
+});
+
+test('fill form: on the page and in the list, kept until applied', async ({ page }) => {
+  await page.goto('/workspace');
+  await page.getByLabel('Choose a PDF or drop it here').setInputFiles(fixture('acroform.pdf'));
+  await toolButton(page, 'Fill form').click();
+
+  // The page and the list are the same fields.
+  const onPage = page.getByLabel('full_name, on page 1');
+  const inList = page.getByLabel('full_name', { exact: true });
+  await onPage.fill('Ada Lovelace');
+  await expect(inList).toHaveValue('Ada Lovelace');
+  await inList.fill('Ada King');
+  await expect(onPage).toHaveValue('Ada King');
+  await page.getByLabel('agree, on page 1').check();
+  await page.getByLabel('color, on page 1').selectOption('Blue');
+  await page.getByLabel('M: size, on page 1').check();
+  await expect(page.getByRole('radio', { name: 'M', exact: true })).toBeChecked();
+  await page.getByLabel('notes', { exact: true }).fill('First line\nSecond line');
+
+  // Each box on the page lies over the field's own box (72, 600, 300 x 24 on a 612 x 792 page).
+  const sheet = (await page.getByRole('img', { name: 'Page 1' }).boundingBox())!;
+  const field = (await onPage.boundingBox())!;
+  expect((field.x - sheet.x) / sheet.width).toBeCloseTo(72 / 612, 1);
+  expect((field.y - sheet.y) / sheet.height).toBeCloseTo((792 - 624) / 792, 1);
+
+  // Another tool's change keeps the answers, and the download says they aren't in it.
+  const missing = page.getByText('Not in the download yet: form answers.');
+  await expect(missing).toBeVisible();
+  await toolButton(page, 'Numbers').click();
+  await page.getByRole('button', { name: 'Apply' }).click();
+  await expect(page.getByText('Changes (1)')).toBeVisible();
+  await expect(missing).toBeVisible();
+  await toolButton(page, 'Fill form').click();
+  await expect(onPage).toHaveValue('Ada King');
+
+  await page.getByRole('button', { name: 'Apply' }).click();
+  await expect(page.getByText('Changes (2)')).toBeVisible();
+  await expect(missing).toHaveCount(0);
+  await expect(onPage).toHaveValue('Ada King');
+  const form = (await downloaded(page)).getForm();
+  expect(form.getTextField('full_name').getText()).toBe('Ada King');
+  expect(form.getCheckBox('agree').isChecked()).toBe(true);
+  expect(form.getDropdown('color').getSelected()).toEqual(['Blue']);
+  expect(form.getRadioGroup('size').getSelected()).toBe('M');
+  expect(form.getTextField('notes').getText()).toBe('First line\nSecond line');
+
+  // Undo brings back the empty form; Redo the answers.
+  await page.getByRole('button', { name: 'Undo' }).click();
+  await expect(onPage).toHaveValue('');
+  await page.getByRole('button', { name: 'Redo' }).click();
+  await expect(onPage).toHaveValue('Ada King');
+
+  await page.getByLabel(/^Flatten/).check();
+  await page.getByRole('button', { name: 'Apply' }).click();
+  await expect(page.getByText('This PDF has no form fields to fill in.')).toBeVisible();
+  expect((await downloaded(page)).getForm().getFields()).toHaveLength(0);
+});
+
+test('asks before leaving with answers that were never applied', async ({ page }) => {
+  await page.goto('/workspace');
+  await page.getByLabel('Choose a PDF or drop it here').setInputFiles(fixture('acroform.pdf'));
+  await toolButton(page, 'Fill form').click();
+  await page.getByLabel('full_name, on page 1').fill('Ada');
+  await page.getByText('More tools').click();
+  const asked = page.waitForEvent('dialog');
+  const click = page.getByRole('button', { name: 'Split PDF' }).click();
+  await (await asked).dismiss();
+  await click;
+  await expect(page).toHaveURL((url) => url.pathname === '/workspace');
+  await expect(page.getByLabel('full_name, on page 1')).toHaveValue('Ada');
+});
+
 test('asks before leaving with changes', async ({ page }) => {
   await page.goto('/workspace');
   await page.getByLabel('Choose a PDF or drop it here').setInputFiles(fixture('simple.pdf'));
@@ -119,22 +278,33 @@ test('asks before leaving with changes', async ({ page }) => {
 });
 
 for (const width of [1280, 320]) {
-  test(`no axe violations or sideways scroll with a file open at ${width}px`, async ({ page }) => {
-    await page.setViewportSize({ width, height: 800 });
-    await page.goto('/workspace');
-    await page.getByLabel('Choose a PDF or drop it here').setInputFiles(fixture('simple.pdf'));
-    await page.getByRole('button', { name: 'Watermark' }).click();
-    await expect(page.getByRole('heading', { name: 'Watermark', level: 2 })).toBeVisible();
-    await page.evaluate(() =>
-      Promise.all(document.getAnimations().map((a) => a.finished.catch(() => undefined))),
-    );
-    const results = await new AxeBuilder({ page })
-      .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
-      .options({ resultTypes: ['violations'] })
-      .analyze();
-    expect(results.violations).toEqual([]);
-    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(
-      width,
-    );
-  });
+  for (const tool of ['Watermark', 'Sign', 'Fill form']) {
+    test(`no axe violations or sideways scroll with ${tool} open at ${width}px`, async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width, height: 800 });
+      await page.goto('/workspace');
+      await page.getByLabel('Choose a PDF or drop it here').setInputFiles(fixture('acroform.pdf'));
+      await expect(page.getByRole('img', { name: 'Page 1' })).toBeVisible();
+      await toolButton(page, tool).click();
+      if (tool === 'Sign') {
+        await page.getByRole('radio', { name: 'Type' }).check();
+        await page.getByLabel('Your name').fill('Ada Lovelace');
+        await expect(page.getByRole('slider', { name: /Signature position/ })).toBeVisible();
+      }
+      if (tool === 'Fill form')
+        await page.getByLabel('full_name', { exact: true }).fill('Ada Lovelace');
+      await page.evaluate(() =>
+        Promise.all(document.getAnimations().map((a) => a.finished.catch(() => undefined))),
+      );
+      const results = await new AxeBuilder({ page })
+        .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
+        .options({ resultTypes: ['violations'] })
+        .analyze();
+      expect(results.violations).toEqual([]);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(
+        width,
+      );
+    });
+  }
 }

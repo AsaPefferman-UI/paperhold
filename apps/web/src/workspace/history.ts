@@ -6,6 +6,8 @@ export interface Version {
   bytes: Uint8Array;
   /** What made this version, e.g. "Opened report.pdf" or "Page numbers, bottom centre". */
   summary: string;
+  /** A signature is in this version, from this change or an earlier one. */
+  signed?: boolean;
 }
 
 export interface History {

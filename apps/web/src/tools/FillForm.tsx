@@ -7,119 +7,7 @@ import { urlParam } from '../lib/params.ts';
 import { isPdf, type PickedFile } from '../lib/files.ts';
 import { useOperation } from '../lib/useOperation.ts';
 import type { ToolMeta } from '../tools.ts';
-import './FillForm.css';
-
-type Editable = Exclude<FormField, { type: 'unsupported' }>;
-
-function FieldInput({
-  field,
-  value,
-  onChange,
-}: {
-  field: Editable;
-  value: FieldValue;
-  onChange: (v: FieldValue) => void;
-}) {
-  const id = `field-${field.name}`;
-  const label = <span>{field.name}</span>;
-  switch (field.type) {
-    case 'checkbox':
-      return (
-        <label className="check field-wide" htmlFor={id}>
-          <input
-            id={id}
-            type="checkbox"
-            checked={value === true}
-            disabled={field.readOnly}
-            onChange={(e) => onChange(e.target.checked)}
-          />
-          {label}
-        </label>
-      );
-    case 'radio':
-      return (
-        <fieldset className="field field-wide radio-row">
-          <legend>{field.name}</legend>
-          {field.options.map((o) => (
-            <label key={o} className="check">
-              <input
-                type="radio"
-                name={id}
-                value={o}
-                checked={value === o}
-                disabled={field.readOnly}
-                onChange={() => onChange(o)}
-              />
-              <span>{o}</span>
-            </label>
-          ))}
-        </fieldset>
-      );
-    case 'dropdown':
-      return (
-        <label className="field" htmlFor={id}>
-          {label}
-          <select
-            id={id}
-            value={value as string}
-            disabled={field.readOnly}
-            onChange={(e) => onChange(e.target.value)}
-          >
-            <option value="">(none)</option>
-            {field.options.map((o) => (
-              <option key={o} value={o}>
-                {o}
-              </option>
-            ))}
-          </select>
-        </label>
-      );
-    case 'list':
-      return (
-        <label className="field" htmlFor={id}>
-          {label}
-          <select
-            id={id}
-            multiple
-            value={value as string[]}
-            disabled={field.readOnly}
-            onChange={(e) => onChange([...e.target.selectedOptions].map((o) => o.value))}
-          >
-            {field.options.map((o) => (
-              <option key={o} value={o}>
-                {o}
-              </option>
-            ))}
-          </select>
-        </label>
-      );
-    case 'text':
-      return (
-        <label className={`field${field.multiline ? ' field-wide' : ''}`} htmlFor={id}>
-          {label}
-          {field.multiline ? (
-            <textarea
-              id={id}
-              rows={4}
-              value={value as string}
-              maxLength={field.maxLength}
-              readOnly={field.readOnly}
-              onChange={(e) => onChange(e.target.value)}
-            />
-          ) : (
-            <input
-              id={id}
-              type="text"
-              value={value as string}
-              maxLength={field.maxLength}
-              readOnly={field.readOnly}
-              onChange={(e) => onChange(e.target.value)}
-            />
-          )}
-        </label>
-      );
-  }
-}
+import { FieldInput, isEditable, type Editable } from './options/field-input.tsx';
 
 export default function FillForm({ tool }: { tool: ToolMeta }) {
   const [file, setFile] = useState<PickedFile | null>(null);
@@ -140,7 +28,7 @@ export default function FillForm({ tool }: { tool: ToolMeta }) {
 
   const fields =
     file && inspect.state.status === 'done' ? (inspect.state.data as FormField[]) : null;
-  const editable = (fields ?? []).filter((f): f is Editable => f.type !== 'unsupported');
+  const editable = (fields ?? []).filter(isEditable);
   const valueOf = (f: Editable): FieldValue => values.get(f.name) ?? f.value;
 
   const save = () =>

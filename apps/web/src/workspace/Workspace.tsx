@@ -15,7 +15,7 @@ import { PageGrid, type PageItem } from '../components/PageGrid.tsx';
 import { ToolIcon } from '../components/ToolIcon.tsx';
 import { startBusy } from '../lib/busy.ts';
 import { isPdf, pickFiles } from '../lib/files.ts';
-import { setHandoff } from '../lib/handoff.ts';
+import { clearHandoff, setHandoff } from '../lib/handoff.ts';
 import { useThumbnails } from '../lib/useThumbnails.ts';
 import { navigate, setLeaveGuard } from '../router.tsx';
 import { SITE } from '../site.ts';
@@ -39,6 +39,8 @@ import {
   undo,
   type History,
 } from './history.ts';
+import { useFormTool } from './useFormTool.tsx';
+import { useSignTool } from './useSignTool.tsx';
 import './Workspace.css';
 
 const meta = (path: string): ToolMeta => TOOLS.find((t) => t.path === path)!;
@@ -49,13 +51,18 @@ const PANEL_TOOLS = [
   '/page-numbers',
   '/watermark',
   '/ocr',
+  '/fill-form',
+  '/sign',
   '/compress',
   '/protect',
 ] as const;
 type PanelTool = (typeof PANEL_TOOLS)[number];
 
 /** Tools not in the workspace yet: they open the current version on their own page. */
-const ELSEWHERE = ['/edit', '/sign', '/fill-form', '/split', '/pdf-to-images'];
+const ELSEWHERE = ['/edit', '/split', '/pdf-to-images'];
+
+/** Tools that still work once the document is signed: signing is the last change to it. */
+const AFTER_SIGNING: readonly string[] = ['/sign', '/protect'];
 
 const PAGE_WIDTH = 640;
 
@@ -83,20 +90,6 @@ export default function Workspace() {
     setHistory(start(new Uint8Array(await f.arrayBuffer()), f.name));
   };
 
-  // Leaving loses the versions: ask first, once anything has changed.
-  const handingOff = useRef(false);
-  const changed = !!history && history.versions.length > 1;
-  useEffect(() => {
-    if (!changed) return;
-    const remove = setLeaveGuard(() => (handingOff.current ? null : LEAVE_MESSAGE));
-    const onBeforeUnload = (e: BeforeUnloadEvent) => e.preventDefault();
-    window.addEventListener('beforeunload', onBeforeUnload);
-    return () => {
-      remove();
-      window.removeEventListener('beforeunload', onBeforeUnload);
-    };
-  }, [changed]);
-
   return (
     <ErrorBoundary>
       {history ? (
@@ -104,20 +97,7 @@ export default function Workspace() {
           name={name}
           history={history}
           setHistory={setHistory}
-          onClose={() => {
-            if (
-              !changed ||
-              window.confirm(LEAVE_MESSAGE.replace('Leave the workspace', 'Close this file'))
-            ) {
-              setHistory(null);
-            }
-          }}
-          onHandOff={(path, file) => {
-            handingOff.current = true;
-            setHandoff(file, path);
-            navigate(path);
-            handingOff.current = false;
-          }}
+          onClose={() => setHistory(null)}
         />
       ) : (
         <div className="workspace-empty">
@@ -156,11 +136,10 @@ interface DeskProps {
   history: History;
   setHistory: (update: (h: History | null) => History | null) => void;
   onClose: () => void;
-  onHandOff: (path: string, file: File) => void;
 }
 
 /** The workspace with a file open: pages on the left, tools and download on the right. */
-function Desk({ name, history, setHistory, onClose, onHandOff }: DeskProps) {
+function Desk({ name, history, setHistory, onClose }: DeskProps) {
   const version = current(history);
   const file = useMemo(
     () => new File([version.bytes as Uint8Array<ArrayBuffer>], name, { type: 'application/pdf' }),
@@ -169,7 +148,10 @@ function Desk({ name, history, setHistory, onClose, onHandOff }: DeskProps) {
   const thumbs = useThumbnails(file, PAGE_WIDTH, true);
   // The pages shown are an earlier version's while the new one draws.
   const fresh = thumbs.current === true;
-  const [tool, setTool] = useState<PanelTool | null>(null);
+  const [chosen, setChosen] = useState<PanelTool | null>(null);
+  // The person signing saw the final document, so nothing changes it afterwards.
+  const closedBySignature = !!version.signed && !!chosen && !AFTER_SIGNING.includes(chosen);
+  const tool = closedBySignature ? null : chosen;
   const [job, setJob] = useState<{ label: string; progress: number | null } | null>(null);
   const [error, setError] = useState<OpError | null>(null);
   const [announce, setAnnounce] = useState('');
@@ -207,21 +189,31 @@ function Desk({ name, history, setHistory, onClose, onHandOff }: DeskProps) {
   }, []);
 
   /** Run one op on the worker pool against the current version. */
-  const apply = <K extends OpName>(op: K, args: Omit<OpArgs[K], 'file'>, summary: string) =>
-    applyWith(summary, (signal, onProgress) => {
-      // The worker takes the buffer it is given: send a copy and keep the version.
-      const bytes = version.bytes.slice().buffer;
-      return pool().run(op, { ...args, file: { name, bytes } } as OpArgs[K], {
-        transfer: [bytes],
-        signal,
-        onProgress,
-      });
-    });
+  const apply = <K extends OpName>(
+    op: K,
+    args: Omit<OpArgs[K], 'file'>,
+    summary: string,
+    onDone?: () => void,
+  ) =>
+    applyWith(
+      summary,
+      (signal, onProgress) => {
+        // The worker takes the buffer it is given: send a copy and keep the version.
+        const bytes = version.bytes.slice().buffer;
+        return pool().run(op, { ...args, file: { name, bytes } } as OpArgs[K], {
+          transfer: [bytes],
+          signal,
+          onProgress,
+        });
+      },
+      { signed: op === 'sign', onDone },
+    );
 
   /** Run a change and keep its result as the new version. */
   async function applyWith(
     summary: string,
     task: (signal: AbortSignal, onProgress: (f: number) => void) => Promise<OpOutput>,
+    { signed = false, onDone }: { signed?: boolean; onDone?: (() => void) | undefined } = {},
   ) {
     const ctl = new AbortController();
     controller.current = ctl;
@@ -236,8 +228,11 @@ function Desk({ name, history, setHistory, onClose, onHandOff }: DeskProps) {
       const [result] = out.files;
       if (!result || out.files.length !== 1) throw new PdfToolsError('internal');
       const before = version.bytes.byteLength;
-      setHistory((h) => h && push(h, { bytes: result.bytes, summary }));
+      setHistory(
+        (h) => h && push(h, { bytes: result.bytes, summary, signed: signed || !!version.signed }),
+      );
       setArranged(null);
+      onDone?.();
       setAnnounce(
         `${summary}: applied. ${formatBytes(before)} to ${formatBytes(result.bytes.byteLength)}.`,
       );
@@ -252,6 +247,63 @@ function Desk({ name, history, setHistory, onClose, onHandOff }: DeskProps) {
   }
 
   const busy = job !== null;
+  const applyButton = (props: { disabled: boolean; onClick: () => void }) => (
+    <ApplyButton busy={busy} {...props} />
+  );
+  const signing = useSignTool({
+    open: tool === '/sign',
+    version,
+    pageCount: thumbs.pageCount ?? 0,
+    fresh,
+    busy,
+    apply: (image, placements, summary) => void apply('sign', { image, placements }, summary),
+    applyButton,
+  });
+  const form = useFormTool({
+    open: tool === '/fill-form',
+    version,
+    name,
+    fresh,
+    busy,
+    apply: (values, flatten, summary, onDone) =>
+      void apply('fillForm', { values, flatten }, summary, onDone),
+    applyButton,
+  });
+
+  // What was started but is not in the document, and so not in the download.
+  const unapplied = [
+    form.pending && 'form answers',
+    signing.pending && 'the signature',
+    rearranged && 'the new page order',
+  ].filter((x) => x !== false);
+
+  // Leaving loses the versions, and anything not applied: ask first.
+  const handingOff = useRef(false);
+  const unsaved = history.versions.length > 1 || form.pending || rearranged;
+  useEffect(() => {
+    if (!unsaved) return;
+    const remove = setLeaveGuard(() => (handingOff.current ? null : LEAVE_MESSAGE));
+    const onBeforeUnload = (e: BeforeUnloadEvent) => e.preventDefault();
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => {
+      remove();
+      window.removeEventListener('beforeunload', onBeforeUnload);
+    };
+  }, [unsaved]);
+  const close = () => {
+    const question = LEAVE_MESSAGE.replace('Leave the workspace', 'Close this file');
+    if (!unsaved || window.confirm(question)) onClose();
+  };
+  /** Open the current version on another tool's own page. */
+  const handOff = (path: string) => {
+    // The applied changes go along; anything not applied would be lost, so then it asks.
+    handingOff.current = !form.pending && !rearranged;
+    setHandoff(file, path);
+    navigate(path);
+    handingOff.current = false;
+    if (window.location.pathname !== path) clearHandoff();
+  };
+
   const move = (update: (h: History) => History, said: string) => {
     setError(null);
     setHistory((h) => h && update(h));
@@ -416,7 +468,9 @@ function Desk({ name, history, setHistory, onClose, onHandOff }: DeskProps) {
         <div className="ws-file">
           <span className="sheet-name">{name}</span>
           <span className="sheet-meta">
-            {thumbs.pageCount === null ? '' : `${thumbs.pageCount} pages · `}
+            {thumbs.pageCount === null
+              ? ''
+              : `${thumbs.pageCount} ${thumbs.pageCount === 1 ? 'page' : 'pages'} · `}
             {formatBytes(version.bytes.byteLength)}
             {!fresh && thumbs.pageCount !== null && ' · Updating pages…'}
           </span>
@@ -439,7 +493,7 @@ function Desk({ name, history, setHistory, onClose, onHandOff }: DeskProps) {
             >
               Redo
             </button>
-            <button type="button" className="button button-quiet" disabled={busy} onClick={onClose}>
+            <button type="button" className="button button-quiet" disabled={busy} onClick={close}>
               Close file
             </button>
           </span>
@@ -465,6 +519,8 @@ function Desk({ name, history, setHistory, onClose, onHandOff }: DeskProps) {
                 ) : (
                   <span className="ws-page-placeholder" role="img" aria-label={`Page ${i + 1}`} />
                 )}
+                {signing.overlay(i)}
+                {form.overlay(i)}
                 <span className="ws-page-number" aria-hidden="true">
                   {i + 1}
                 </span>
@@ -482,11 +538,12 @@ function Desk({ name, history, setHistory, onClose, onHandOff }: DeskProps) {
                 <button
                   type="button"
                   className="ws-tool"
-                  aria-pressed={tool === path}
+                  aria-pressed={chosen === path}
                   disabled={busy}
                   onClick={() => {
                     setError(null);
-                    setTool(tool === path ? null : path);
+                    setChosen(chosen === path ? null : path);
+                    if (path === '/sign') signing.toPageInView();
                   }}
                 >
                   <ToolIcon path={path} />
@@ -507,8 +564,8 @@ function Desk({ name, history, setHistory, onClose, onHandOff }: DeskProps) {
                   <button
                     type="button"
                     className="ws-tool ws-tool-away"
-                    disabled={busy}
-                    onClick={() => onHandOff(path, file)}
+                    disabled={busy || (path === '/edit' && !!version.signed)}
+                    onClick={() => handOff(path)}
                   >
                     <ToolIcon path={path} />
                     <span>{meta(path).name}</span>
@@ -519,15 +576,15 @@ function Desk({ name, history, setHistory, onClose, onHandOff }: DeskProps) {
           </details>
         </nav>
 
-        <section className="ws-panel" aria-label={tool ? meta(tool).name : 'Tool'}>
-          {tool ? (
-            <>
-              <h2>{meta(tool).name}</h2>
-              {panel}
-            </>
-          ) : (
-            <p className="hint">Choose a tool above. Its settings open here.</p>
+        <section className="ws-panel" aria-label={chosen ? meta(chosen).name : 'Tool'}>
+          {chosen && <h2>{meta(chosen).name}</h2>}
+          {closedBySignature && (
+            <p>Signing is the last change. Undo the signature to change the document again.</p>
           )}
+          {panel}
+          {signing.panel}
+          {form.panel}
+          {!chosen && <p className="hint">Choose a tool above. Its settings open here.</p>}
           {job && (
             <div className="run stack">
               <div className="run-line">
@@ -599,6 +656,11 @@ function Desk({ name, history, setHistory, onClose, onHandOff }: DeskProps) {
                 ? 'Download with password'
                 : 'Download PDF'}
           </button>
+          {unapplied.length > 0 && (
+            <p className="hint ws-unapplied">
+              Not in the download yet: {unapplied.join(', ')}. Choose Apply first.
+            </p>
+          )}
           {passwordBlocks && (
             <p className="hint">In Protect, type the same password twice or clear both fields.</p>
           )}
@@ -623,7 +685,7 @@ function ApplyButton({
   return (
     <button
       type="button"
-      className="button button-primary button-wide"
+      className="button button-primary button-wide ws-apply"
       disabled={busy || disabled}
       onClick={onClick}
     >

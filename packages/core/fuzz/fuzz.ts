@@ -113,6 +113,7 @@ const CASES: Case[] = [
   },
   { op: 'compress', input: 'pdf', args: (f) => ({ file: one(f), preset: 'smallest' }) },
   { op: 'inspectForm', input: 'pdf', args: (f) => ({ file: one(f) }) },
+  { op: 'inspectForm', input: 'pdf', args: (f) => ({ file: one(f), places: true }) },
   { op: 'fillForm', input: 'pdf', args: (f) => ({ file: one(f), values: {}, flatten: true }) },
   {
     op: 'sign',

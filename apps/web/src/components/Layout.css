@@ -135,6 +135,10 @@
     position: relative;
     display: flex;
     gap: var(--space-1);
+
+    @media (max-width: 25rem) {
+      gap: 0;
+    }
     margin: 0;
     padding: 0;
     list-style: none;
@@ -154,7 +158,7 @@
   .tab-label-more {
     white-space: pre;
 
-    @media (max-width: 34rem) {
+    @media (max-width: 50rem) {
       position: absolute;
       width: 1px;
       height: 1px;
@@ -189,17 +193,18 @@
       padding-inline: var(--space-2);
     }
 
-    /* Phones: tighter still, so all five tabs fit the row down to 320px. */
-    @media (max-width: 27.5rem) {
+    /* Phones: tighter still, so all five tabs fit the row down to 320px, with wide fonts too. */
+    @media (max-width: 34rem) {
       gap: 0;
       padding-inline: var(--space-1);
     }
-    @media (max-width: 22.5rem) {
-      font-size: 0.8125rem;
+    /* 0.75rem leaves room for wide Linux fonts (DejaVu Sans) at 320px. */
+    @media (max-width: 25rem) {
+      font-size: 0.75rem;
     }
 
     & .icon {
-      @media (max-width: 25rem) {
+      @media (max-width: 30rem) {
         display: none;
       }
 

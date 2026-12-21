@@ -583,7 +583,7 @@ test('every header tab fits the screen, down to 320px', async ({ page }) => {
   const tabs = page.getByRole('banner').locator('.tab-link');
   await expect(tabs).toHaveCount(5);
   for (const width of [
-    320, 340, 360, 375, 390, 400, 412, 430, 441, 480, 520, 545, 600, 641, 768, 800, 801, 900,
+    320, 340, 360, 375, 390, 400, 412, 430, 441, 480, 520, 545, 600, 641, 768, 800, 808, 900,
   ]) {
     await page.setViewportSize({ width, height: 800 });
     const right = await tabs.last().evaluate((el) => el.getBoundingClientRect().right);

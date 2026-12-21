@@ -2,6 +2,7 @@
 // download at the end.
 import type { Page } from '@playwright/test';
 import { PDFDict, PDFDocument, PDFName } from 'pdf-lib';
+import { unzipSync } from 'fflate';
 import { readFileSync } from 'node:fs';
 import AxeBuilder from './axe.ts';
 import { expect, fixture, test } from './fixtures.ts';
@@ -59,8 +60,8 @@ test('a tool not in the workspace yet opens the current version on its own page'
   await page.getByRole('button', { name: 'Apply' }).click();
   await expect(page.getByText('Changes (1)')).toBeVisible();
   await page.getByText('More tools').click();
-  await page.getByRole('button', { name: 'Split PDF' }).click();
-  await expect(page).toHaveURL(/\/split$/);
+  await page.getByRole('button', { name: 'Edit PDF' }).click();
+  await expect(page).toHaveURL(/\/edit$/);
   await expect(page.getByText('simple.pdf', { exact: true })).toBeVisible();
 });
 
@@ -251,6 +252,87 @@ test('fill form: on the page and in the list, kept until applied', async ({ page
   expect((await downloaded(page)).getForm().getFields()).toHaveLength(0);
 });
 
+/** Click a button that downloads a file, and read what it saved. */
+async function fileFrom(page: Page, button: string) {
+  const pending = page.waitForEvent('download');
+  await page.getByRole('button', { name: button }).click();
+  const file = await pending;
+  return { name: file.suggestedFilename(), bytes: new Uint8Array(readFileSync(await file.path())) };
+}
+
+test('split: makes files from the current version, even when signed, and changes nothing', async ({
+  page,
+}) => {
+  await page.goto('/workspace');
+  await page.getByLabel('Choose a PDF or drop it here').setInputFiles(fixture('simple.pdf'));
+  await toolButton(page, 'Split').click();
+  const go = page.getByRole('button', { name: 'Split and download' });
+  await expect(go).toBeDisabled();
+  await page.getByRole('textbox', { name: 'Pages' }).fill('7');
+  await go.click();
+  await expect(page.getByRole('alert')).toContainText('goes past the last page');
+
+  // Before any change it keeps the file's own name.
+  await page.getByRole('textbox', { name: 'Pages' }).fill('3, 1');
+  const one = await fileFrom(page, 'Split and download');
+  expect(one.name).toBe('simple-pages-3,1.pdf');
+  expect((await PDFDocument.load(one.bytes)).getPageCount()).toBe(2);
+  await expect(page.getByRole('alert')).toHaveCount(0);
+  await expect(page.getByText(/^Downloaded simple-pages-3,1\.pdf \(/)).toBeVisible();
+  await expect(page.getByText('Changes (0)')).toBeVisible();
+
+  // Sign page 1, then split: signing doesn't close it, and the signature is in the first file.
+  await toolButton(page, 'Sign').click();
+  await page.getByRole('radio', { name: 'Type' }).check();
+  await page.getByLabel('Your name').fill('Ada Lovelace');
+  await page.getByRole('button', { name: 'Apply' }).click();
+  await expect(page.getByText('Changes (1)')).toBeVisible();
+  await toolButton(page, 'Split').click();
+  await page.getByLabel('Split every N pages').check();
+  await page.getByLabel('Pages per file').fill('1');
+  const zip = await fileFrom(page, 'Split and download');
+  expect(zip.name).toBe('simple-edited-split.zip');
+  const parts = Object.values(unzipSync(zip.bytes));
+  expect(parts).toHaveLength(3);
+  const signed = [];
+  for (const part of parts) signed.push(...picturesOn(await PDFDocument.load(part)));
+  expect(signed).toEqual([true, false, false]);
+  await expect(page.getByText('Changes (1)')).toBeVisible();
+});
+
+test('PDF to images: saves the current pages, and says what they leave out', async ({ page }) => {
+  await page.goto('/workspace');
+  await page.getByLabel('Choose a PDF or drop it here').setInputFiles(fixture('simple.pdf'));
+  await toolButton(page, 'Organize').click();
+  await page.getByRole('button', { name: 'Delete page 3' }).click();
+  await toolButton(page, 'Images').click();
+  // An arrangement that isn't applied isn't in the images, and nor is a password.
+  await expect(page.getByText('These files won’t have the new page order')).toBeVisible();
+  await toolButton(page, 'Organize').click();
+  await page.getByRole('button', { name: 'Apply' }).click();
+  await expect(page.getByText('Changes (1)')).toBeVisible();
+  await toolButton(page, 'Protect').click();
+  await page.getByLabel('Password', { exact: true }).fill('correct horse');
+  await toolButton(page, 'Images').click();
+  await expect(page.getByText('These files won’t have')).toHaveCount(0);
+  await expect(page.getByText('The password from Protect isn’t added')).toBeVisible();
+
+  await page.getByLabel('Resolution').selectOption('72');
+  const zip = await fileFrom(page, 'Download images');
+  expect(zip.name).toBe('simple-edited-images.zip');
+  expect(Object.keys(unzipSync(zip.bytes))).toEqual([
+    'simple-edited-page-1.png',
+    'simple-edited-page-2.png',
+  ]);
+
+  await page.getByLabel('Format').selectOption('jpeg');
+  await page.getByLabel('Only these pages (optional)').fill('2');
+  const jpg = await fileFrom(page, 'Download images');
+  expect(jpg.name).toBe('simple-edited-page-2.jpg');
+  expect([...jpg.bytes.subarray(0, 2)]).toEqual([0xff, 0xd8]);
+  await expect(page.getByText('Changes (1)')).toBeVisible();
+});
+
 test('asks before leaving with answers that were never applied', async ({ page }) => {
   await page.goto('/workspace');
   await page.getByLabel('Choose a PDF or drop it here').setInputFiles(fixture('acroform.pdf'));
@@ -258,7 +340,7 @@ test('asks before leaving with answers that were never applied', async ({ page }
   await page.getByLabel('full_name, on page 1').fill('Ada');
   await page.getByText('More tools').click();
   const asked = page.waitForEvent('dialog');
-  const click = page.getByRole('button', { name: 'Split PDF' }).click();
+  const click = page.getByRole('button', { name: 'Edit PDF' }).click();
   await (await asked).dismiss();
   await click;
   await expect(page).toHaveURL((url) => url.pathname === '/workspace');
@@ -278,7 +360,7 @@ test('asks before leaving with changes', async ({ page }) => {
 });
 
 for (const width of [1280, 320]) {
-  for (const tool of ['Watermark', 'Sign', 'Fill form']) {
+  for (const tool of ['Watermark', 'Sign', 'Fill form', 'Split', 'Images']) {
     test(`no axe violations or sideways scroll with ${tool} open at ${width}px`, async ({
       page,
     }) => {

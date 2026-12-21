@@ -6,6 +6,7 @@ import {
   type OpError,
   type OpName,
   type OpOutput,
+  type OutputFile,
 } from '@pdf-tools/core';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { ErrorBoundary } from '../components/ErrorBoundary.tsx';
@@ -23,7 +24,9 @@ import { makeSearchable } from '../lib/ocr.ts';
 import { useCompressOptions } from '../tools/options/compress.tsx';
 import { useOcrOptions } from '../tools/options/ocr.tsx';
 import { usePageNumberOptions } from '../tools/options/page-numbers.tsx';
+import { useImageOptions } from '../tools/options/pdf-to-images.tsx';
 import { useProtectOptions } from '../tools/options/protect.tsx';
+import { useSplitOptions } from '../tools/options/split.tsx';
 import { useWatermarkOptions } from '../tools/options/watermark.tsx';
 import { TOOLS, type ToolMeta } from '../tools.ts';
 import { pool } from '../worker/pool.ts';
@@ -45,7 +48,7 @@ import './Workspace.css';
 
 const meta = (path: string): ToolMeta => TOOLS.find((t) => t.path === path)!;
 
-/** Tools that work on the open document in place. */
+/** Tools with a panel here. All but the last two change the open document; those make files from it. */
 const PANEL_TOOLS = [
   '/organize',
   '/page-numbers',
@@ -55,16 +58,20 @@ const PANEL_TOOLS = [
   '/sign',
   '/compress',
   '/protect',
+  '/split',
+  '/pdf-to-images',
 ] as const;
 type PanelTool = (typeof PANEL_TOOLS)[number];
 
 /** Tools not in the workspace yet: they open the current version on their own page. */
-const ELSEWHERE = ['/edit', '/split', '/pdf-to-images'];
+const ELSEWHERE = ['/edit'];
 
 /** Tools that still work once the document is signed: signing is the last change to it. */
-const AFTER_SIGNING: readonly string[] = ['/sign', '/protect'];
+const AFTER_SIGNING: readonly string[] = ['/sign', '/protect', '/split', '/pdf-to-images'];
 
 const PAGE_WIDTH = 640;
+
+type Task = (signal: AbortSignal, onProgress: (f: number) => void) => Promise<OpOutput>;
 
 const naturalOrder = (count: number): PageItem[] =>
   Array.from({ length: count }, (_, i) => ({ key: `p${i}`, index: i, rotate: 0 }));
@@ -155,6 +162,13 @@ function Desk({ name, history, setHistory, onClose }: DeskProps) {
   const [job, setJob] = useState<{ label: string; progress: number | null } | null>(null);
   const [error, setError] = useState<OpError | null>(null);
   const [announce, setAnnounce] = useState('');
+  // The last file Split or PDF to images made, said in its panel.
+  const [exported, setExported] = useState<{
+    version: typeof version;
+    tool: PanelTool | null;
+    name: string;
+    size: number;
+  } | null>(null);
   const controller = useRef<AbortController | null>(null);
 
   // Organize's arrangement belongs to the version it was made on.
@@ -173,6 +187,8 @@ function Desk({ name, history, setHistory, onClose }: DeskProps) {
   const compress = useCompressOptions(meta('/compress'));
   const ocr = useOcrOptions(meta('/ocr'), job !== null);
   const protect = useProtectOptions();
+  const splitting = useSplitOptions(meta('/split'), thumbs.pageCount);
+  const images = useImageOptions(meta('/pdf-to-images'));
 
   useEffect(() => () => controller.current?.abort(), []);
 
@@ -210,23 +226,12 @@ function Desk({ name, history, setHistory, onClose }: DeskProps) {
     );
 
   /** Run a change and keep its result as the new version. */
-  async function applyWith(
+  const applyWith = (
     summary: string,
-    task: (signal: AbortSignal, onProgress: (f: number) => void) => Promise<OpOutput>,
+    task: Task,
     { signed = false, onDone }: { signed?: boolean; onDone?: (() => void) | undefined } = {},
-  ) {
-    const ctl = new AbortController();
-    controller.current = ctl;
-    setError(null);
-    setJob({ label: summary, progress: null });
-    const endBusy = startBusy();
-    try {
-      const out = await task(ctl.signal, (progress) => {
-        if (!ctl.signal.aborted) setJob({ label: summary, progress });
-      });
-      if (ctl.signal.aborted) throw new PdfToolsError('cancelled');
-      const [result] = out.files;
-      if (!result || out.files.length !== 1) throw new PdfToolsError('internal');
+  ) =>
+    runJob(summary, task, (result) => {
       const before = version.bytes.byteLength;
       setHistory(
         (h) => h && push(h, { bytes: result.bytes, summary, signed: signed || !!version.signed }),
@@ -236,6 +241,32 @@ function Desk({ name, history, setHistory, onClose }: DeskProps) {
       setAnnounce(
         `${summary}: applied. ${formatBytes(before)} to ${formatBytes(result.bytes.byteLength)}.`,
       );
+    });
+
+  /** Make a file from the current version and save it. The open document stays as it is. */
+  const exportWith = (label: string, task: Task) =>
+    runJob(label, task, (result) => {
+      save(new Blob([result.bytes as Uint8Array<ArrayBuffer>], { type: result.mime }), result.name);
+      setExported({ version, tool, name: result.name, size: result.bytes.byteLength });
+      setAnnounce(`Downloaded ${result.name}.`);
+    });
+
+  /** One job at a time, with progress and Cancel. `finish` gets the one file it made. */
+  async function runJob(label: string, task: Task, finish: (result: OutputFile) => void) {
+    const ctl = new AbortController();
+    controller.current = ctl;
+    setError(null);
+    setExported(null);
+    setJob({ label, progress: null });
+    const endBusy = startBusy();
+    try {
+      const out = await task(ctl.signal, (progress) => {
+        if (!ctl.signal.aborted) setJob({ label, progress });
+      });
+      if (ctl.signal.aborted) throw new PdfToolsError('cancelled');
+      const [result] = out.files;
+      if (!result || out.files.length !== 1) throw new PdfToolsError('internal');
+      finish(result);
     } catch (err) {
       const e = toOpError(err);
       if (e.code !== 'cancelled') setError(e);
@@ -310,11 +341,11 @@ function Desk({ name, history, setHistory, onClose }: DeskProps) {
     setAnnounce(said);
   };
 
-  const save = (blob: Blob) => {
+  const save = (blob: Blob, as = downloadName(name, history)) => {
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = downloadName(name, history);
+    a.download = as;
     a.click();
     setTimeout(() => URL.revokeObjectURL(url), 60_000);
   };
@@ -457,6 +488,54 @@ function Desk({ name, history, setHistory, onClose }: DeskProps) {
     );
   }
 
+  if (tool === '/split' || tool === '/pdf-to-images') {
+    const isSplit = tool === '/split';
+    // Named after the download, so files made from an edited PDF say so.
+    const from = downloadName(name, history);
+    panel = (
+      <>
+        <p className="hint">
+          {isSplit
+            ? 'Makes new PDFs from the one open here, with the changes you applied.'
+            : 'Saves pages as pictures, with the changes you applied.'}{' '}
+          Several files download as one zip. The open PDF stays as it is.
+        </p>
+        {isSplit ? splitting.fields : images.fields}
+        {unapplied.length > 0 && (
+          <p className="hint">These files won’t have {unapplied.join(' or ')} until you Apply.</p>
+        )}
+        {protect.started && (
+          <p className="hint">The password from Protect isn’t added to these files.</p>
+        )}
+        <ApplyButton
+          busy={busy}
+          disabled={thumbs.pageCount === null || (isSplit && !splitting.ready)}
+          label={isSplit ? 'Split and download' : 'Download images'}
+          onClick={() =>
+            void exportWith(isSplit ? 'Splitting' : 'Drawing the pages', (signal, onProgress) => {
+              const bytes = version.bytes.slice().buffer;
+              return isSplit
+                ? pool().run(
+                    'split',
+                    { file: { name: from, bytes }, mode: splitting.mode },
+                    { transfer: [bytes], signal, onProgress },
+                  )
+                : images.convert(from, bytes, signal, onProgress);
+            })
+          }
+        />
+        {exported?.version === version && exported.tool === tool && (
+          <p className="stamp stamp-done">
+            <Icon name="check" />
+            <span>
+              Downloaded {exported.name} ({formatBytes(exported.size)}).
+            </span>
+          </p>
+        )}
+      </>
+    );
+  }
+
   return (
     <div className="workspace" ref={desk}>
       <h1 className="visually-hidden">Workspace: {name}</h1>
@@ -547,7 +626,7 @@ function Desk({ name, history, setHistory, onClose }: DeskProps) {
                   }}
                 >
                   <ToolIcon path={path} />
-                  <span>{meta(path).tab}</span>
+                  <span>{path === '/pdf-to-images' ? 'Images' : meta(path).tab}</span>
                 </button>
               </li>
             ))}
@@ -555,8 +634,8 @@ function Desk({ name, history, setHistory, onClose }: DeskProps) {
           <details className="ws-more">
             <summary>More tools</summary>
             <p className="hint">
-              These aren’t in the workspace yet. They open this version of the PDF on their own
-              page, and Undo stays behind.
+              Edit isn’t in the workspace yet. It opens this version of the PDF on its own page, and
+              Undo stays behind.
             </p>
             <ul>
               {ELSEWHERE.map((path) => (
@@ -676,10 +755,12 @@ function Desk({ name, history, setHistory, onClose }: DeskProps) {
 function ApplyButton({
   busy,
   disabled,
+  label = 'Apply',
   onClick,
 }: {
   busy: boolean;
   disabled: boolean;
+  label?: string;
   onClick: () => void;
 }) {
   return (
@@ -689,7 +770,7 @@ function ApplyButton({
       disabled={busy || disabled}
       onClick={onClick}
     >
-      Apply
+      {label}
     </button>
   );
 }

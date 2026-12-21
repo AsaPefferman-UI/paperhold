@@ -430,7 +430,13 @@ function Desk({ name, history, setHistory, removable, onClose }: DeskProps) {
       const found = (data as { found?: Found } | undefined)?.found;
       if (found && (found.remaining.length > 0 || found.truncated)) {
         setHeld({ version, where, tool, result, found, lock: lockKey });
-        setAnnounce(again('The same words can still be read in the file. Read the warning first.'));
+        setAnnounce(
+          again(
+            found.remaining.length > 0
+              ? 'The same words can still be read in the file. Read the warning first.'
+              : `Only the first ${SEARCH_PAGES} pages were searched. Read the warning first.`,
+          ),
+        );
         return;
       }
       deliver(result);
@@ -727,7 +733,8 @@ function Desk({ name, history, setHistory, removable, onClose }: DeskProps) {
           The password is added when you download. Until then the PDF here stays open, so you can
           keep changing it.
         </p>
-        {protect.fields}
+        {/* A download being made has the password as it was: no changing it meanwhile. */}
+        <div inert={busy}>{protect.fields}</div>
       </>
     );
   } else if (tool === '/compress') {
@@ -1092,7 +1099,7 @@ function Desk({ name, history, setHistory, removable, onClose }: DeskProps) {
               Not in the download yet: {unapplied.join(', ')}. Choose Apply first.
             </p>
           )}
-          {version.covers && (
+          {version.covers && !version.removed && (
             <p className="hint ws-unapplied">
               A cover box only hides what is under it. The text stays in the file.
             </p>

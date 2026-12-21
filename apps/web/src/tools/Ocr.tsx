@@ -1,14 +1,12 @@
-import { formatBytes, OCR_LANGUAGES, type OcrLanguage } from '@pdf-tools/core';
 import { useState } from 'react';
 import { RunPanel } from '../components/RunPanel.tsx';
 import { SingleFile } from '../components/SingleFile.tsx';
 import { ToolPage } from '../components/ToolPage.tsx';
-import { urlParam } from '../lib/params.ts';
 import { isPdf, type PickedFile } from '../lib/files.ts';
-import { downloadSize, makeSearchable, type OcrProgress } from '../lib/ocr.ts';
+import { makeSearchable, type OcrProgress } from '../lib/ocr.ts';
 import { useOperation } from '../lib/useOperation.ts';
 import type { ToolMeta } from '../tools.ts';
-import './Ocr.css';
+import { useOcrOptions } from './options/ocr.tsx';
 
 const isPhone = () => globalThis.matchMedia?.('(pointer: coarse)').matches ?? false;
 
@@ -25,14 +23,10 @@ function describe(p: OcrProgress | null): string {
 
 export default function Ocr({ tool }: { tool: ToolMeta }) {
   const [file, setFile] = useState<PickedFile | null>(null);
-  const [languages, setLanguages] = useState<OcrLanguage[]>(
-    () => (urlParam(tool, 'lang')?.split(',') as OcrLanguage[] | undefined) ?? ['eng'],
-  );
   const [progress, setProgress] = useState<OcrProgress | null>(null);
   const { state, runLocal, cancel, reset } = useOperation();
-
-  const toggle = (code: OcrLanguage, on: boolean) =>
-    setLanguages((prev) => (on ? [...prev, code] : prev.filter((l) => l !== code)));
+  const options = useOcrOptions(tool, state.status === 'running');
+  const { languages } = options;
 
   const go = () => {
     setProgress(null);
@@ -68,23 +62,7 @@ export default function Ocr({ tool }: { tool: ToolMeta }) {
       </section>
       <section className="sheet" aria-labelledby="step-lang">
         <h2 id="step-lang">2. Language of the text</h2>
-        <fieldset className="choices lang-choices stack" disabled={state.status === 'running'}>
-          <legend className="visually-hidden">Languages</legend>
-          {(Object.keys(OCR_LANGUAGES) as OcrLanguage[]).map((code) => (
-            <label key={code} className="check">
-              <input
-                type="checkbox"
-                checked={languages.includes(code)}
-                onChange={(e) => toggle(code, e.target.checked)}
-              />
-              <span>{OCR_LANGUAGES[code]}</span>
-            </label>
-          ))}
-        </fieldset>
-        <p className="hint">
-          The first run downloads the OCR engine and language data from this site (about{' '}
-          {formatBytes(downloadSize(languages))}). Pages are read on your device.
-        </p>
+        {options.fields}
         {state.status === 'running' && progress && (
           <p className="hint ocr-status" aria-live="polite">
             {describe(progress)}

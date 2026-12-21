@@ -348,6 +348,12 @@ export const PAGES: readonly PageMeta[] = [
       'Merge, split, compress, convert, sign and OCR PDFs in your browser. Your files never leave your device.',
   },
   {
+    path: '/workspace',
+    name: 'Workspace: use several tools on one PDF',
+    description:
+      'Open a PDF once, then organize, number, watermark and compress it without opening it again. Undo any step.',
+  },
+  {
     path: '/privacy',
     name: 'How to verify we never upload your files',
     description:

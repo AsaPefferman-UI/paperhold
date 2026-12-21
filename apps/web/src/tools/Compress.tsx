@@ -1,33 +1,30 @@
-import { formatBytes, type CompressPreset } from '@pdf-tools/core';
+import { formatBytes } from '@pdf-tools/core';
 import { useState } from 'react';
 import { RunPanel } from '../components/RunPanel.tsx';
 import { SingleFile } from '../components/SingleFile.tsx';
 import { ToolPage } from '../components/ToolPage.tsx';
-import { urlParam } from '../lib/params.ts';
 import { isPdf, type PickedFile } from '../lib/files.ts';
 import { useOperation } from '../lib/useOperation.ts';
 import type { ToolMeta } from '../tools.ts';
-
-const PRESETS: { value: CompressPreset; label: string; hint: string }[] = [
-  { value: 'high', label: 'High quality', hint: 'Light compression, images stay sharp' },
-  { value: 'balanced', label: 'Balanced', hint: 'Good for email and sharing' },
-  { value: 'smallest', label: 'Smallest file', hint: 'Strong compression, images get softer' },
-];
+import { useCompressOptions } from './options/compress.tsx';
 
 /** Large files on phones: say up front that it may take a while. */
 const SLOW_BYTES = 50 * 1024 * 1024;
 
 export default function Compress({ tool }: { tool: ToolMeta }) {
   const [file, setFile] = useState<PickedFile | null>(null);
-  const [preset, setPreset] = useState<CompressPreset>(
-    () => (urlParam(tool, 'level') as CompressPreset | undefined) ?? 'balanced',
-  );
   const { state, run, cancel, reset } = useOperation('compress');
+  const options = useCompressOptions(tool, () => {
+    if (state.status === 'done') reset();
+  });
 
   const go = () =>
     run(async () => {
       const bytes = await file!.file.arrayBuffer();
-      return { args: { file: { name: file!.file.name, bytes }, preset }, transfer: [bytes] };
+      return {
+        args: { file: { name: file!.file.name, bytes }, ...options.args },
+        transfer: [bytes],
+      };
     });
 
   const result = state.status === 'done' ? state.files[0] : undefined;
@@ -57,27 +54,7 @@ export default function Compress({ tool }: { tool: ToolMeta }) {
       </section>
       <section className="sheet" aria-labelledby="step-options">
         <h2 id="step-options">2. Compression level</h2>
-        <fieldset className="choices stack">
-          <legend className="visually-hidden">Compression level</legend>
-          {PRESETS.map((p) => (
-            <label key={p.value} className="choice">
-              <input
-                type="radio"
-                name="preset"
-                value={p.value}
-                checked={preset === p.value}
-                onChange={() => {
-                  setPreset(p.value);
-                  if (state.status === 'done') reset();
-                }}
-              />
-              <span>
-                <span className="choice-label">{p.label}</span>
-                <span className="choice-hint">{p.hint}</span>
-              </span>
-            </label>
-          ))}
-        </fieldset>
+        {options.fields}
         {result && (
           <p className="saving" role="status">
             {saved > 0.005

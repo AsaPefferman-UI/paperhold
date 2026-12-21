@@ -1,0 +1,646 @@
+import {
+  formatBytes,
+  PdfToolsError,
+  toOpError,
+  type OpArgs,
+  type OpError,
+  type OpName,
+  type OpOutput,
+} from '@pdf-tools/core';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { ErrorBoundary } from '../components/ErrorBoundary.tsx';
+import { FileDrop } from '../components/FileDrop.tsx';
+import { Icon } from '../components/Icon.tsx';
+import { PageGrid, type PageItem } from '../components/PageGrid.tsx';
+import { ToolIcon } from '../components/ToolIcon.tsx';
+import { startBusy } from '../lib/busy.ts';
+import { isPdf, pickFiles } from '../lib/files.ts';
+import { setHandoff } from '../lib/handoff.ts';
+import { useThumbnails } from '../lib/useThumbnails.ts';
+import { navigate, setLeaveGuard } from '../router.tsx';
+import { SITE } from '../site.ts';
+import { makeSearchable } from '../lib/ocr.ts';
+import { useCompressOptions } from '../tools/options/compress.tsx';
+import { useOcrOptions } from '../tools/options/ocr.tsx';
+import { usePageNumberOptions } from '../tools/options/page-numbers.tsx';
+import { useProtectOptions } from '../tools/options/protect.tsx';
+import { useWatermarkOptions } from '../tools/options/watermark.tsx';
+import { TOOLS, type ToolMeta } from '../tools.ts';
+import { pool } from '../worker/pool.ts';
+import {
+  canRedo,
+  canUndo,
+  current,
+  downloadName,
+  goTo,
+  push,
+  redo,
+  start,
+  undo,
+  type History,
+} from './history.ts';
+import './Workspace.css';
+
+const meta = (path: string): ToolMeta => TOOLS.find((t) => t.path === path)!;
+
+/** Tools that work on the open document in place. */
+const PANEL_TOOLS = [
+  '/organize',
+  '/page-numbers',
+  '/watermark',
+  '/ocr',
+  '/compress',
+  '/protect',
+] as const;
+type PanelTool = (typeof PANEL_TOOLS)[number];
+
+/** Tools not in the workspace yet: they open the current version on their own page. */
+const ELSEWHERE = ['/edit', '/sign', '/fill-form', '/split', '/pdf-to-images'];
+
+const PAGE_WIDTH = 640;
+
+const naturalOrder = (count: number): PageItem[] =>
+  Array.from({ length: count }, (_, i) => ({ key: `p${i}`, index: i, rotate: 0 }));
+
+const LEAVE_MESSAGE =
+  'Leave the workspace? Your changes are kept only on this page and will be lost unless you download the PDF first.';
+
+export default function Workspace() {
+  useEffect(() => {
+    document.title = `Workspace | ${SITE.name}`;
+  }, []);
+
+  const [name, setName] = useState('');
+  const [history, setHistory] = useState<History | null>(null);
+  const [refused, setRefused] = useState<string[]>([]);
+
+  const open = async (list: File[]) => {
+    const { picked, refused } = pickFiles(list.slice(0, 1), isPdf);
+    setRefused(refused);
+    const f = picked[0]?.file;
+    if (!f) return;
+    setName(f.name);
+    setHistory(start(new Uint8Array(await f.arrayBuffer()), f.name));
+  };
+
+  // Leaving loses the versions: ask first, once anything has changed.
+  const handingOff = useRef(false);
+  const changed = !!history && history.versions.length > 1;
+  useEffect(() => {
+    if (!changed) return;
+    const remove = setLeaveGuard(() => (handingOff.current ? null : LEAVE_MESSAGE));
+    const onBeforeUnload = (e: BeforeUnloadEvent) => e.preventDefault();
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => {
+      remove();
+      window.removeEventListener('beforeunload', onBeforeUnload);
+    };
+  }, [changed]);
+
+  return (
+    <ErrorBoundary>
+      {history ? (
+        <Desk
+          name={name}
+          history={history}
+          setHistory={setHistory}
+          onClose={() => {
+            if (
+              !changed ||
+              window.confirm(LEAVE_MESSAGE.replace('Leave the workspace', 'Close this file'))
+            ) {
+              setHistory(null);
+            }
+          }}
+          onHandOff={(path, file) => {
+            handingOff.current = true;
+            setHandoff(file, path);
+            navigate(path);
+            handingOff.current = false;
+          }}
+        />
+      ) : (
+        <div className="workspace-empty">
+          <h1>Workspace</h1>
+          <p className="lede">
+            Open one PDF and keep it open while you use several tools on it. Undo any step, then
+            download once at the end.
+          </p>
+          <p className="privacy-note">
+            <Icon name="lock" size={18} /> Your files stay on this device. Nothing is uploaded.
+          </p>
+          <section className="sheet">
+            <FileDrop
+              accept="application/pdf,.pdf"
+              multiple={false}
+              label="Choose a PDF or drop it here"
+              hint="One file. It stays open while you switch tools."
+              onFiles={(files) => void open(files)}
+            />
+            {refused.length > 0 && (
+              <ul className="refused" role="alert">
+                {refused.map((r) => (
+                  <li key={r}>{r}</li>
+                ))}
+              </ul>
+            )}
+          </section>
+        </div>
+      )}
+    </ErrorBoundary>
+  );
+}
+
+interface DeskProps {
+  name: string;
+  history: History;
+  setHistory: (update: (h: History | null) => History | null) => void;
+  onClose: () => void;
+  onHandOff: (path: string, file: File) => void;
+}
+
+/** The workspace with a file open: pages on the left, tools and download on the right. */
+function Desk({ name, history, setHistory, onClose, onHandOff }: DeskProps) {
+  const version = current(history);
+  const file = useMemo(
+    () => new File([version.bytes as Uint8Array<ArrayBuffer>], name, { type: 'application/pdf' }),
+    [version, name],
+  );
+  const thumbs = useThumbnails(file, PAGE_WIDTH, true);
+  // The pages shown are an earlier version's while the new one draws.
+  const fresh = thumbs.current === true;
+  const [tool, setTool] = useState<PanelTool | null>(null);
+  const [job, setJob] = useState<{ label: string; progress: number | null } | null>(null);
+  const [error, setError] = useState<OpError | null>(null);
+  const [announce, setAnnounce] = useState('');
+  const controller = useRef<AbortController | null>(null);
+
+  // Organize's arrangement belongs to the version it was made on.
+  const [arranged, setArranged] = useState<{ version: typeof version; items: PageItem[] } | null>(
+    null,
+  );
+  const items =
+    arranged?.version === version ? arranged.items : naturalOrder(thumbs.pageCount ?? 0);
+  const arrange = (next: PageItem[]) => setArranged({ version, items: next });
+  const rearranged =
+    thumbs.pageCount !== null &&
+    (items.length !== thumbs.pageCount || items.some((it, i) => it.index !== i || it.rotate));
+
+  const watermark = useWatermarkOptions(meta('/watermark'));
+  const numbers = usePageNumberOptions(meta('/page-numbers'));
+  const compress = useCompressOptions(meta('/compress'));
+  const ocr = useOcrOptions(meta('/ocr'), job !== null);
+  const protect = useProtectOptions();
+
+  useEffect(() => () => controller.current?.abort(), []);
+
+  // Where the desk starts on the page, so it can fill the window below that.
+  const desk = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const el = desk.current;
+    if (!el) return;
+    const measure = () =>
+      el.style.setProperty('--ws-top', `${el.getBoundingClientRect().top + window.scrollY}px`);
+    measure();
+    window.addEventListener('resize', measure);
+    return () => window.removeEventListener('resize', measure);
+  }, []);
+
+  /** Run one op on the worker pool against the current version. */
+  const apply = <K extends OpName>(op: K, args: Omit<OpArgs[K], 'file'>, summary: string) =>
+    applyWith(summary, (signal, onProgress) => {
+      // The worker takes the buffer it is given: send a copy and keep the version.
+      const bytes = version.bytes.slice().buffer;
+      return pool().run(op, { ...args, file: { name, bytes } } as OpArgs[K], {
+        transfer: [bytes],
+        signal,
+        onProgress,
+      });
+    });
+
+  /** Run a change and keep its result as the new version. */
+  async function applyWith(
+    summary: string,
+    task: (signal: AbortSignal, onProgress: (f: number) => void) => Promise<OpOutput>,
+  ) {
+    const ctl = new AbortController();
+    controller.current = ctl;
+    setError(null);
+    setJob({ label: summary, progress: null });
+    const endBusy = startBusy();
+    try {
+      const out = await task(ctl.signal, (progress) => {
+        if (!ctl.signal.aborted) setJob({ label: summary, progress });
+      });
+      if (ctl.signal.aborted) throw new PdfToolsError('cancelled');
+      const [result] = out.files;
+      if (!result || out.files.length !== 1) throw new PdfToolsError('internal');
+      const before = version.bytes.byteLength;
+      setHistory((h) => h && push(h, { bytes: result.bytes, summary }));
+      setArranged(null);
+      setAnnounce(
+        `${summary}: applied. ${formatBytes(before)} to ${formatBytes(result.bytes.byteLength)}.`,
+      );
+    } catch (err) {
+      const e = toOpError(err);
+      if (e.code !== 'cancelled') setError(e);
+    } finally {
+      endBusy();
+      if (controller.current === ctl) controller.current = null;
+      setJob(null);
+    }
+  }
+
+  const busy = job !== null;
+  const move = (update: (h: History) => History, said: string) => {
+    setError(null);
+    setHistory((h) => h && update(h));
+    setAnnounce(said);
+  };
+
+  const save = (blob: Blob) => {
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = downloadName(name, history);
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 60_000);
+  };
+
+  // A password is added to the download only, never to a version: the preview can't open an
+  // encrypted file, and nothing after it could change the document.
+  const [locking, setLocking] = useState(false);
+  const download = async () => {
+    if (!protect.ready) return save(file);
+    setLocking(true);
+    setError(null);
+    const endBusy = startBusy();
+    try {
+      const bytes = version.bytes.slice().buffer;
+      const out = await pool().run(
+        'protect',
+        { ...protect.args, file: { name, bytes } },
+        { transfer: [bytes] },
+      );
+      const [result] = out.files;
+      if (!result) throw new PdfToolsError('internal');
+      save(new Blob([result.bytes as Uint8Array<ArrayBuffer>], { type: 'application/pdf' }));
+      setAnnounce('Download ready, with a password.');
+    } catch (err) {
+      setError(toOpError(err));
+    } finally {
+      endBusy();
+      setLocking(false);
+    }
+  };
+  const passwordBlocks = protect.started && !protect.ready;
+
+  let panel: ReactNode = null;
+  if (tool === '/organize') {
+    panel = (
+      <>
+        <p className="hint">
+          Drag the pages on the left, or use the buttons under each page. {items.length} of{' '}
+          {thumbs.pageCount ?? '…'} pages kept.
+        </p>
+        <div className="cluster">
+          <button
+            type="button"
+            className="button button-quiet"
+            disabled={busy || !fresh || thumbs.pageCount === null}
+            onClick={() =>
+              arrange(
+                items.map((it) => ({
+                  ...it,
+                  rotate: ((it.rotate + 90) % 360) as PageItem['rotate'],
+                })),
+              )
+            }
+          >
+            Rotate all right
+          </button>
+          <button
+            type="button"
+            className="button button-quiet"
+            disabled={busy || !rearranged}
+            onClick={() => setArranged(null)}
+          >
+            Reset
+          </button>
+        </div>
+        <ApplyButton
+          busy={busy}
+          disabled={!fresh || !rearranged || items.length === 0}
+          onClick={() =>
+            void apply(
+              'organize',
+              { pages: items.map(({ index, rotate }) => ({ index, rotate })) },
+              describeArrangement(items, thumbs.pageCount ?? 0),
+            )
+          }
+        />
+      </>
+    );
+  } else if (tool === '/page-numbers') {
+    panel = (
+      <>
+        {numbers.fields}
+        <ApplyButton
+          busy={busy}
+          disabled={!numbers.ready}
+          onClick={() => void apply('pageNumbers', numbers.args, numbers.summary)}
+        />
+      </>
+    );
+  } else if (tool === '/watermark') {
+    panel = (
+      <>
+        {watermark.fields}
+        <ApplyButton
+          busy={busy}
+          disabled={!watermark.ready}
+          onClick={() => void apply('watermark', watermark.args, watermark.summary)}
+        />
+      </>
+    );
+  } else if (tool === '/ocr') {
+    panel = (
+      <>
+        <p className="hint">
+          Reads the words in scanned pages and adds them as invisible text, so the PDF can be
+          searched and copied from. The pages look the same.
+        </p>
+        {ocr.fields}
+        <ApplyButton
+          busy={busy}
+          disabled={!ocr.ready}
+          onClick={() =>
+            void applyWith(ocr.summary, (signal, onProgress) =>
+              makeSearchable(file, ocr.languages, signal, (p) => onProgress(p.fraction)),
+            )
+          }
+        />
+      </>
+    );
+  } else if (tool === '/protect') {
+    panel = (
+      <>
+        <p className="hint">
+          The password is added when you download. Until then the PDF here stays open, so you can
+          keep changing it.
+        </p>
+        {protect.fields}
+      </>
+    );
+  } else if (tool === '/compress') {
+    panel = (
+      <>
+        {compress.fields}
+        <ApplyButton
+          busy={busy}
+          disabled={!compress.ready}
+          onClick={() => void apply('compress', compress.args, compress.summary)}
+        />
+      </>
+    );
+  }
+
+  return (
+    <div className="workspace" ref={desk}>
+      <h1 className="visually-hidden">Workspace: {name}</h1>
+      <p className="visually-hidden" role="status">
+        {announce}
+      </p>
+
+      <section className="ws-doc" aria-label="Document">
+        <div className="ws-file">
+          <span className="sheet-name">{name}</span>
+          <span className="sheet-meta">
+            {thumbs.pageCount === null ? '' : `${thumbs.pageCount} pages · `}
+            {formatBytes(version.bytes.byteLength)}
+            {!fresh && thumbs.pageCount !== null && ' · Updating pages…'}
+          </span>
+          <span className="ws-file-actions">
+            <button
+              type="button"
+              className="button button-quiet"
+              disabled={busy || !canUndo(history)}
+              onClick={() => move(undo, `Undone: ${version.summary}.`)}
+            >
+              Undo
+            </button>
+            <button
+              type="button"
+              className="button button-quiet"
+              disabled={busy || !canRedo(history)}
+              onClick={() =>
+                move(redo, `Redone: ${history.versions[history.at + 1]?.summary ?? ''}.`)
+              }
+            >
+              Redo
+            </button>
+            <button type="button" className="button button-quiet" disabled={busy} onClick={onClose}>
+              Close file
+            </button>
+          </span>
+        </div>
+        {thumbs.error && (
+          <p className="stamp stamp-error" role="alert">
+            {thumbs.error.message}
+          </p>
+        )}
+        {tool === '/organize' && thumbs.pageCount !== null ? (
+          <PageGrid
+            items={items}
+            urls={thumbs.urls}
+            label="Pages, in the new order"
+            onChange={busy || !fresh ? undefined : arrange}
+          />
+        ) : (
+          <ol className="ws-pages" aria-label="Pages">
+            {Array.from({ length: thumbs.pageCount ?? 0 }, (_, i) => (
+              <li key={i} className="ws-page">
+                {thumbs.urls[i] ? (
+                  <img src={thumbs.urls[i]} alt={`Page ${i + 1}`} />
+                ) : (
+                  <span className="ws-page-placeholder" role="img" aria-label={`Page ${i + 1}`} />
+                )}
+                <span className="ws-page-number" aria-hidden="true">
+                  {i + 1}
+                </span>
+              </li>
+            ))}
+          </ol>
+        )}
+      </section>
+
+      <aside className="ws-side" aria-label="Tools">
+        <nav className="ws-tools" aria-label="Choose a tool">
+          <ul>
+            {PANEL_TOOLS.map((path) => (
+              <li key={path}>
+                <button
+                  type="button"
+                  className="ws-tool"
+                  aria-pressed={tool === path}
+                  disabled={busy}
+                  onClick={() => {
+                    setError(null);
+                    setTool(tool === path ? null : path);
+                  }}
+                >
+                  <ToolIcon path={path} />
+                  <span>{meta(path).tab}</span>
+                </button>
+              </li>
+            ))}
+          </ul>
+          <details className="ws-more">
+            <summary>More tools</summary>
+            <p className="hint">
+              These aren’t in the workspace yet. They open this version of the PDF on their own
+              page, and Undo stays behind.
+            </p>
+            <ul>
+              {ELSEWHERE.map((path) => (
+                <li key={path}>
+                  <button
+                    type="button"
+                    className="ws-tool ws-tool-away"
+                    disabled={busy}
+                    onClick={() => onHandOff(path, file)}
+                  >
+                    <ToolIcon path={path} />
+                    <span>{meta(path).name}</span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </details>
+        </nav>
+
+        <section className="ws-panel" aria-label={tool ? meta(tool).name : 'Tool'}>
+          {tool ? (
+            <>
+              <h2>{meta(tool).name}</h2>
+              {panel}
+            </>
+          ) : (
+            <p className="hint">Choose a tool above. Its settings open here.</p>
+          )}
+          {job && (
+            <div className="run stack">
+              <div className="run-line">
+                <span>
+                  {job.label}
+                  {job.progress === null ? '…' : ` ${Math.round(job.progress * 100)}%`}
+                </span>
+                <button
+                  type="button"
+                  className="button button-quiet"
+                  onClick={() => controller.current?.abort()}
+                >
+                  Cancel
+                </button>
+              </div>
+              <progress
+                className="progress"
+                max={1}
+                {...(job.progress === null ? {} : { value: job.progress })}
+              />
+            </div>
+          )}
+          {error && (
+            <p className="stamp stamp-error" role="alert">
+              <Icon name="alert" />
+              <span>{error.message}</span>
+            </p>
+          )}
+        </section>
+
+        <details className="ws-changes">
+          <summary>
+            Changes <span className="sheet-meta">({history.at})</span>
+          </summary>
+          <ol>
+            {history.versions.map((v, i) => (
+              <li key={i} data-undone={i > history.at || undefined}>
+                <button
+                  type="button"
+                  className="ws-change"
+                  aria-current={i === history.at ? 'step' : undefined}
+                  disabled={busy}
+                  onClick={() => move((h) => goTo(h, i), `Back to: ${v.summary}.`)}
+                >
+                  {v.summary}
+                </button>
+              </li>
+            ))}
+          </ol>
+          {history.dropped > 0 && (
+            <p className="hint">
+              {history.dropped} earlier {history.dropped === 1 ? 'change' : 'changes'} can’t be
+              undone separately any more, to save memory.
+            </p>
+          )}
+        </details>
+
+        <div className="ws-download">
+          <button
+            type="button"
+            className="button button-primary button-wide"
+            disabled={busy || locking || passwordBlocks}
+            onClick={() => void download()}
+          >
+            <Icon name="download" />{' '}
+            {locking
+              ? 'Adding the password…'
+              : protect.ready
+                ? 'Download with password'
+                : 'Download PDF'}
+          </button>
+          {passwordBlocks && (
+            <p className="hint">In Protect, type the same password twice or clear both fields.</p>
+          )}
+          <span className="sheet-meta">
+            {downloadName(name, history)} · {formatBytes(version.bytes.byteLength)}
+          </span>
+        </div>
+      </aside>
+    </div>
+  );
+}
+
+function ApplyButton({
+  busy,
+  disabled,
+  onClick,
+}: {
+  busy: boolean;
+  disabled: boolean;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      className="button button-primary button-wide"
+      disabled={busy || disabled}
+      onClick={onClick}
+    >
+      Apply
+    </button>
+  );
+}
+
+/** "Pages rearranged", "2 pages deleted, 1 turned" and so on, for the list of changes. */
+export function describeArrangement(items: PageItem[], count: number): string {
+  const deleted = count - items.length;
+  const turned = items.filter((it) => it.rotate).length;
+  const moved = items.some((it, i) => i > 0 && it.index < items[i - 1]!.index);
+  const parts = [
+    deleted && `${deleted} ${deleted === 1 ? 'page' : 'pages'} deleted`,
+    turned && `${turned} turned`,
+    moved && 'reordered',
+  ].filter(Boolean);
+  return `Pages: ${parts.join(', ') || 'unchanged'}`;
+}

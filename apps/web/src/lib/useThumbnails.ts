@@ -1,8 +1,10 @@
 import { toOpError, type OpError } from '@pdf-tools/core';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 export interface Thumbnails {
   pageCount: number | null;
+  /** False while `keep` shows the pages of the file before this one. */
+  current?: boolean;
   urls: (string | undefined)[];
   error: OpError | null;
 }
@@ -14,16 +16,33 @@ const EMPTY: Thumbnails = { pageCount: null, urls: [], error: null };
 /**
  * Open a PDF and render its thumbnails: the first 20 straight away, the rest progressively
  * (yielding between pages so the UI stays responsive). Cleans up URLs and the document.
+ *
+ * With `keep`, a new file's pages replace the previous file's only once its first pages are
+ * drawn, so a view that changes the file in place (the workspace) never blanks in between.
  */
-export function useThumbnails(file: File | null, width = THUMB_WIDTH): Thumbnails {
+export function useThumbnails(file: File | null, width = THUMB_WIDTH, keep = false): Thumbnails {
   // State is tagged with the file it belongs to, so a new file never shows stale pages.
   const [state, setStateFor] = useState<Thumbnails & { file: File | null }>({
     ...EMPTY,
     file: null,
   });
 
+  // With `keep`: the URLs still on screen from an earlier file, revoked once the next is shown.
+  const stale = useRef<(string | undefined)[]>([]);
+  useEffect(
+    () => () => {
+      for (const u of stale.current) if (u) URL.revokeObjectURL(u);
+      stale.current = [];
+    },
+    [],
+  );
+
   useEffect(() => {
     if (!file) return;
+    const dropStale = () => {
+      for (const u of stale.current) if (u) URL.revokeObjectURL(u);
+      stale.current = [];
+    };
     let cancelled = false;
     const urls: (string | undefined)[] = [];
     let destroy: (() => void) | undefined;
@@ -38,7 +57,8 @@ export function useThumbnails(file: File | null, width = THUMB_WIDTH): Thumbnail
       const doc = opened.doc;
       destroy = () => void opened.destroy();
       if (cancelled) return destroy();
-      setState({ pageCount: doc.numPages, urls: [], error: null });
+      if (!keep) setState({ pageCount: doc.numPages, urls: [], error: null });
+      const first = Math.min(FIRST_BATCH, doc.numPages);
       for (let n = 1; n <= doc.numPages && !cancelled; n++) {
         try {
           urls[n - 1] = (await renderThumbnail(doc, n, width)).url;
@@ -46,8 +66,10 @@ export function useThumbnails(file: File | null, width = THUMB_WIDTH): Thumbnail
           urls[n - 1] = undefined; // a page that fails to render keeps its placeholder
         }
         if (cancelled) break;
+        if (keep && n < first) continue;
         if (n <= FIRST_BATCH || n % 10 === 0 || n === doc.numPages) {
-          setState((s) => ({ ...s, urls: [...urls] }));
+          setState((s) => ({ ...s, pageCount: doc.numPages, urls: [...urls] }));
+          if (n === first) dropStale();
         }
         if (n >= FIRST_BATCH) await new Promise((r) => setTimeout(r, 0));
       }
@@ -57,9 +79,11 @@ export function useThumbnails(file: File | null, width = THUMB_WIDTH): Thumbnail
     return () => {
       cancelled = true;
       destroy?.();
-      for (const u of urls) if (u) URL.revokeObjectURL(u);
+      if (keep) stale.current.push(...urls);
+      else for (const u of urls) if (u) URL.revokeObjectURL(u);
     };
-  }, [file, width]);
+  }, [file, width, keep]);
 
-  return file && state.file === file ? state : EMPTY;
+  if (file && state.file === file) return { ...state, current: true };
+  return keep && file && state.file ? { ...state, current: false } : EMPTY;
 }

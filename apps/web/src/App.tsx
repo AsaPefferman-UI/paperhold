@@ -7,6 +7,7 @@ import { ROUTES } from './routes.tsx';
 import { TOOLS } from './tools.ts';
 
 const Privacy = lazy(() => import('./pages/Privacy.tsx'));
+const Workspace = lazy(() => import('./workspace/Workspace.tsx'));
 
 export function App() {
   const path = usePath().replace(/\/+$/, '') || '/';
@@ -19,6 +20,10 @@ export function App() {
       ) : path === '/privacy' ? (
         <Suspense fallback={<p className="loading">Loading…</p>}>
           <Privacy />
+        </Suspense>
+      ) : path === '/workspace' ? (
+        <Suspense fallback={<p className="loading">Loading…</p>}>
+          <Workspace />
         </Suspense>
       ) : render && tool ? (
         <Suspense fallback={<p className="loading">Loading tool…</p>}>{render(tool)}</Suspense>

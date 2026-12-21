@@ -49,6 +49,17 @@ export function Layout({ path, children }: { path: string; children: ReactNode }
           </Link>
           <nav aria-label="Tools" ref={nav} onKeyDown={onKeyDown}>
             <ul className="tabs">
+              <li className="tab-group">
+                <Link
+                  className="tab-link"
+                  href="/workspace"
+                  aria-current={path === '/workspace' ? 'page' : undefined}
+                  data-current={path === '/workspace' || undefined}
+                  onClick={() => setOpen(null)}
+                >
+                  <TabLabel text="Workspace" />
+                </Link>
+              </li>
               {TOOL_GROUPS.map((g, i) => {
                 const id = `menu-${i}`;
                 const expanded = open === String(i);

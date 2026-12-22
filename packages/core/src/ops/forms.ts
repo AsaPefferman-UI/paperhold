@@ -111,7 +111,8 @@ function describe(field: PDFField): FormField {
       name,
       type: 'radio',
       value: field.getSelected() ?? '',
-      options: field.getOptions(),
+      // Several buttons can give one answer (a page used twice).
+      options: [...new Set(field.getOptions())],
       readOnly,
     };
   }

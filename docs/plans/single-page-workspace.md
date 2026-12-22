@@ -269,7 +269,8 @@ It used `runOp` from `test/run-op.ts` and the shapes from `redact-generations.te
   may sit on top of a box, as ADR 0009 already allows for labels.
 - **Merge or insert pages:** safe for this document, but the redaction claims cover only the
   pages that existed when the redaction was made. The export copy says so.
-- **Organize:** safe. Deleted pages are gone. The page map keeps the history labels right.
+- **Organize:** safe. Deleted pages are gone, with every reference to them (`pages.ts`). The page
+  map keeps the history labels right.
 
 **A redaction coming after:**
 

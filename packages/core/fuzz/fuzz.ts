@@ -82,11 +82,24 @@ const one = (f: FileIn) => ({ name: f.name, bytes: buf(f.bytes) });
 
 const CASES: Case[] = [
   { op: 'merge', input: 'pdf', args: (f) => ({ files: [one(f), one(PDFS[0]!)] }) },
+  { op: 'merge', input: 'pdf', args: (f) => ({ files: [one(PDFS[0]!), one(f)], base: 1 }) },
   { op: 'split', input: 'pdf', args: (f) => ({ file: one(f), mode: { kind: 'every', every: 1 } }) },
   {
     op: 'organize',
     input: 'pdf',
     args: (f) => ({ file: one(f), pages: [{ index: 0, rotate: 90 }] }),
+  },
+  {
+    op: 'organize',
+    input: 'pdf',
+    args: (f) => ({
+      file: one(f),
+      pages: [
+        { index: 1, rotate: 0 },
+        { index: 0, rotate: 0 },
+        { index: 1, rotate: 180 },
+      ],
+    }),
   },
   {
     op: 'pageNumbers',

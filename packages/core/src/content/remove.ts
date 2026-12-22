@@ -318,11 +318,14 @@ function children(obj: PDFObject): PDFObject[] {
   return [];
 }
 
-/** At most this many objects are walked; real files stay far below. */
-const MAX_SWEEP = 5_000_000;
+/** The walk is as long as the file is large: a real one of hundreds of MB stays well below. */
+const MAX_SWEEP = 50_000_000;
 
 /** The refs reachable from the trailer. Throws `too_large` past MAX_SWEEP steps. */
-export function reachable(ctx: PDFContext): Set<string> {
+export function reachable(
+  ctx: PDFContext,
+  tooLarge = 'This PDF is too complex to remove text from safely.',
+): Set<string> {
   const seen = new Set<string>();
   const stack: PDFObject[] = [];
   const t = ctx.trailerInfo;
@@ -331,7 +334,7 @@ export function reachable(ctx: PDFContext): Set<string> {
   while (stack.length > 0) {
     if (++steps > MAX_SWEEP) {
       // Never a partial sweep: an object left unvisited could be a copy of removed text.
-      throw new PdfToolsError('too_large', 'This PDF is too complex to remove text from safely.');
+      throw new PdfToolsError('too_large', tooLarge);
     }
     const obj = stack.pop()!;
     if (obj instanceof PDFRef) {
@@ -348,8 +351,8 @@ export function reachable(ctx: PDFContext): Set<string> {
 }
 
 /** Delete indirect objects that nothing reachable from the trailer refers to. */
-export function sweepUnreachable(ctx: PDFContext): number {
-  const seen = reachable(ctx);
+export function sweepUnreachable(ctx: PDFContext, tooLarge?: string): number {
+  const seen = reachable(ctx, tooLarge);
   let deleted = 0;
   for (const [ref] of ctx.enumerateIndirectObjects()) {
     if (!seen.has(String(ref))) {

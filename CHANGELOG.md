@@ -27,10 +27,19 @@ All notable changes to this project are documented here. The format is based on
 
 ### Changed
 
+- **Organize** keeps the rest of the document: form fields and their values, bookmarks,
+  attachments, page labels, layers and properties (title, author). Before, only the pages were
+  kept, without saying so. A page used twice shows the same form fields twice. Taking a page out
+  takes its fields, comments and bookmarks with it, and the document's accessibility tags.
+  Merge and Images to PDF in the workspace keep all of this for the open PDF too; from added PDFs
+  only the pages are kept.
 - The header's **Edit** tab goes straight to Edit PDF instead of opening a menu with one item.
 
 ### Security
 
+- **Organize and Split** could leave a page you took out inside the saved file, unseen, when a page
+  that was kept linked to it, shared a form with it, or shared one list of pictures with it. Now
+  nothing of it is saved. Files made before with these tools may still hold such pages.
 - A crafted PDF can no longer freeze the tab by declaring a huge cross-reference stream. The
   check before opening now reads a NUL byte as a space, and the PDF library Paperhold uses is
   patched to read only what it needs from such a stream and to stop when its data runs out.

@@ -93,6 +93,9 @@ const AFTER_SIGNING: readonly string[] = ['/sign', '/protect', '/split', '/pdf-t
 /** Tools that don't change the PDF, so edits not applied yet can wait while they are used. */
 const WITH_EDITS: readonly string[] = ['/edit', '/protect', '/split', '/pdf-to-images'];
 
+/** Tools that leave the pages alone, so a new page order can wait while they are used. */
+const WITH_ORDER: readonly string[] = ['/organize', '/protect', '/split', '/pdf-to-images'];
+
 const NO_EDITS: EditState = { count: 0, canUndo: false, canRedo: false, ready: false };
 
 const PAGE_WIDTH = 640;
@@ -110,6 +113,8 @@ interface Held {
   version: Version;
   /** Protect's settings the file was made with ('' for none). */
   lock: string;
+  /** Split's or PDF to images' settings it was made with. */
+  settings: string;
   /** Where the warning shows: by the Download button, or in the open tool's panel. */
   where: 'download' | 'panel';
   tool: string | null;
@@ -126,6 +131,11 @@ const SIGNED_LOCK = 'Signing is the last change. Undo the signature to change th
 /** The same words again still change the live region, so they are read out again. */
 const again = (said: string) => (was: string) => (was === said ? `${said}\u00a0` : said);
 const EDITS_LOCK = 'Apply your edits first. This tool changes the pages they are on.';
+const ORDER_LOCK =
+  'Apply or reset the new page order first. This tool works on the pages as they are.';
+/** A change finished after the version it was made from had stopped being the current one. */
+const STALE_RESULT =
+  'The document changed while this was being made, so it was not applied. Try again.';
 /** R2's refusal, said when the file opens and on Edit's removal tools. */
 const REMOVAL_OFF =
   'This file can be read in more than one way, so Paperhold can’t remove text from it. Adding text, pages and stamps still works. Save it again in another PDF app and open that copy to remove text.';
@@ -526,7 +536,23 @@ function Desk({ name, history, setHistory, removable, onRefused, onClose }: Desk
     editorFor.version === version && editState.n === editorFor.n ? editState.state : NO_EDITS;
   // They sit at places on these pages, so nothing may change the pages under them.
   const closedByEdits = edits.count > 0 && !!chosen && !WITH_EDITS.includes(chosen);
-  const tool = closedBySignature || closedByEdits ? null : chosen;
+
+  // Organize's arrangement belongs to the version it was made on.
+  const [arranged, setArranged] = useState<{ version: typeof version; items: PageItem[] } | null>(
+    null,
+  );
+  const items =
+    arranged?.version === version ? arranged.items : naturalOrder(thumbs.pageCount ?? 0);
+  const arrange = (next: PageItem[]) => setArranged({ version, items: next });
+  const rearranged =
+    thumbs.pageCount !== null &&
+    (items.length !== thumbs.pageCount || items.some((it, i) => it.index !== i || it.rotate));
+  // A change to these pages would leave the new order behind: it is applied or reset first.
+  const closedByOrder = rearranged && !!chosen && !WITH_ORDER.includes(chosen);
+
+  const tool = closedBySignature || closedByEdits || closedByOrder ? null : chosen;
+  /** Nothing moves to another version while something made on this one waits. */
+  const pinned = edits.count > 0 || rearranged;
   const editorOpen = tool === '/edit' || edits.count > 0;
   const [job, setJob] = useState<{ label: string; progress: number | null } | null>(null);
   const [error, setError] = useState<OpError | null>(null);
@@ -539,17 +565,6 @@ function Desk({ name, history, setHistory, removable, onRefused, onClose }: Desk
     size: number;
   } | null>(null);
   const controller = useRef<AbortController | null>(null);
-
-  // Organize's arrangement belongs to the version it was made on.
-  const [arranged, setArranged] = useState<{ version: typeof version; items: PageItem[] } | null>(
-    null,
-  );
-  const items =
-    arranged?.version === version ? arranged.items : naturalOrder(thumbs.pageCount ?? 0);
-  const arrange = (next: PageItem[]) => setArranged({ version, items: next });
-  const rearranged =
-    thumbs.pageCount !== null &&
-    (items.length !== thumbs.pageCount || items.some((it, i) => it.index !== i || it.rotate));
 
   const watermark = useWatermarkOptions(meta('/watermark'));
   const numbers = usePageNumberOptions(meta('/page-numbers'));
@@ -564,6 +579,19 @@ function Desk({ name, history, setHistory, removable, onRefused, onClose }: Desk
       : '';
   const splitting = useSplitOptions(meta('/split'), thumbs.pageCount);
   const images = useImageOptions(meta('/pdf-to-images'));
+  /** The settings a file made in the open panel has. */
+  const settingsKey =
+    tool === '/split'
+      ? JSON.stringify(splitting.mode)
+      : tool === '/pdf-to-images'
+        ? JSON.stringify(images.settings)
+        : '';
+
+  // The history as it is now, for work that finishes later.
+  const latest = useRef(history);
+  useLayoutEffect(() => {
+    latest.current = history;
+  }, [history]);
 
   useEffect(() => () => controller.current?.abort(), []);
 
@@ -605,7 +633,7 @@ function Desk({ name, history, setHistory, removable, onRefused, onClose }: Desk
           onProgress,
         });
       },
-      { signed: op === 'sign', onDone },
+      { onDone },
     );
 
   /** Run a change and keep its result as the new version. */
@@ -628,6 +656,9 @@ function Desk({ name, history, setHistory, removable, onRefused, onClose }: Desk
     } = {},
   ) =>
     runJob(summary, task, (result, data) => {
+      // Nothing can change the version while a job runs. If something did, these bytes don't
+      // follow from it, and its history (what was removed, signed) wouldn't be theirs.
+      if (current(latest.current) !== version) throw new PdfToolsError('internal', STALE_RESULT);
       const before = version.bytes.byteLength;
       const saved = data as (Partial<EditResult> & { check?: RemovalCheck }) | undefined;
       const notes = [
@@ -637,7 +668,7 @@ function Desk({ name, history, setHistory, removable, onRefused, onClose }: Desk
       setHistory(
         (h) =>
           h &&
-          push(h, {
+          push(h, version, {
             bytes: result.bytes,
             summary,
             signed: signed || !!version.signed,
@@ -664,7 +695,7 @@ function Desk({ name, history, setHistory, removable, onRefused, onClose }: Desk
     runJob(label, task, (result, data) => {
       const found = (data as { found?: Found } | undefined)?.found;
       if (found && (found.remaining.length > 0 || found.truncated)) {
-        setHeld({ version, where, tool, result, found, lock: lockKey });
+        setHeld({ version, where, tool, result, found, lock: lockKey, settings: settingsKey });
         setAnnounce(
           again(
             found.remaining.length > 0
@@ -684,8 +715,14 @@ function Desk({ name, history, setHistory, removable, onRefused, onClose }: Desk
   };
   /** A file found to hold removed words, waiting for "Download anyway". */
   const [held, setHeld] = useState<Held | null>(null);
-  // The held file has the password as it was set then: once Protect changes, it is stale.
-  const holding = held?.version === version && held.lock === lockKey ? held : null;
+  // The held file was made with the password, ranges or format set then: once they change, it is
+  // not the file asked for any more.
+  const holding =
+    held?.version === version &&
+    held.lock === lockKey &&
+    (held.where === 'download' || (held.tool === tool && held.settings === settingsKey))
+      ? held
+      : null;
 
   /**
    * The checks before any download once a removal is in the history (R4), on exactly the bytes
@@ -722,6 +759,7 @@ function Desk({ name, history, setHistory, removable, onRefused, onClose }: Desk
     task: Task,
     finish: (result: OutputFile, data: unknown) => void,
   ) {
+    if (controller.current) return;
     const ctl = new AbortController();
     controller.current = ctl;
     setError(null);
@@ -757,7 +795,20 @@ function Desk({ name, history, setHistory, removable, onRefused, onClose }: Desk
     pageCount: thumbs.pageCount ?? 0,
     fresh,
     busy,
-    apply: (image, placements, summary) => void apply('sign', { image, placements }, summary),
+    apply: (image, placements, summary) =>
+      void applyWith(
+        summary,
+        async (signal, onProgress) => {
+          const picture = await image.arrayBuffer();
+          const bytes = version.bytes.slice().buffer;
+          return pool().run(
+            'sign',
+            { file: { name, bytes }, image: picture, placements },
+            { transfer: [bytes, picture], signal, onProgress },
+          );
+        },
+        { signed: true },
+      ),
     applyButton,
   });
   const insert = (summary: string, task: Task, onDone: (data: unknown) => void) =>
@@ -804,7 +855,7 @@ function Desk({ name, history, setHistory, removable, onRefused, onClose }: Desk
   // What was started but is not in the document, and so not in the download.
   const unapplied = [
     edits.count > 0 && 'the new edits',
-    form.pending && 'form answers',
+    form.pending && (form.stranded ? 'form answers whose fields are gone' : 'form answers'),
     merging.pending && 'the PDFs to add',
     pictures.pending && 'the images to add',
     signing.pending && 'the signature',
@@ -912,6 +963,14 @@ function Desk({ name, history, setHistory, removable, onRefused, onClose }: Desk
   };
   const passwordBlocks = protect.started && !protect.ready;
 
+  const canApplyOrder = !busy && fresh && rearranged && items.length > 0;
+  const applyOrder = () =>
+    void apply(
+      'organize',
+      { pages: items.map(({ index, rotate }) => ({ index, rotate })) },
+      describeArrangement(items, thumbs.pageCount ?? 0),
+    );
+
   let panel: ReactNode = null;
   if (tool === '/organize') {
     panel = (
@@ -945,17 +1004,7 @@ function Desk({ name, history, setHistory, removable, onRefused, onClose }: Desk
             Reset
           </button>
         </div>
-        <ApplyButton
-          busy={busy}
-          disabled={!fresh || !rearranged || items.length === 0}
-          onClick={() =>
-            void apply(
-              'organize',
-              { pages: items.map(({ index, rotate }) => ({ index, rotate })) },
-              describeArrangement(items, thumbs.pageCount ?? 0),
-            )
-          }
-        />
+        <ApplyButton busy={busy} disabled={!canApplyOrder} onClick={applyOrder} />
       </>
     );
   } else if (tool === '/page-numbers') {
@@ -1035,7 +1084,10 @@ function Desk({ name, history, setHistory, removable, onRefused, onClose }: Desk
             : 'Saves pages as pictures, with the changes you applied.'}{' '}
           Several files download as one zip. The open PDF stays as it is.
         </p>
-        {isSplit ? splitting.fields : images.fields}
+        {/* As in Protect: a file being made has the settings as they were. */}
+        <div className="ws-panel-part" inert={busy}>
+          {isSplit ? splitting.fields : images.fields}
+        </div>
         {unapplied.length > 0 && (
           <p className="hint">These files won’t have {unapplied.join(' or ')} until you Apply.</p>
         )}
@@ -1088,7 +1140,7 @@ function Desk({ name, history, setHistory, removable, onRefused, onClose }: Desk
             )
           }
         />
-        {holding?.where === 'panel' && holding.tool === tool && (
+        {holding?.where === 'panel' && (
           <CopiesWarning held={holding} onSave={() => deliver(holding.result)} />
         )}
         {exported?.version === version && exported.tool === tool && (
@@ -1146,7 +1198,7 @@ function Desk({ name, history, setHistory, removable, onRefused, onClose }: Desk
             <button
               type="button"
               className="button button-quiet"
-              disabled={busy || !(editUndo || (edits.count === 0 && canUndo(history)))}
+              disabled={busy || !(editUndo || (!pinned && canUndo(history)))}
               onClick={() =>
                 editUndo ? editActions.current?.undo() : move(undo, `Undone: ${version.summary}.`)
               }
@@ -1156,7 +1208,7 @@ function Desk({ name, history, setHistory, removable, onRefused, onClose }: Desk
             <button
               type="button"
               className="button button-quiet"
-              disabled={busy || !(editRedo || (edits.count === 0 && canRedo(history)))}
+              disabled={busy || !(editRedo || (!pinned && canRedo(history)))}
               onClick={() =>
                 editRedo
                   ? editActions.current?.redo()
@@ -1235,6 +1287,8 @@ function Desk({ name, history, setHistory, removable, onRefused, onClose }: Desk
                       setAnnounce(again(SIGNED_LOCK));
                     else if (next && edits.count > 0 && !WITH_EDITS.includes(next))
                       setAnnounce(again(EDITS_LOCK));
+                    else if (next && rearranged && !WITH_ORDER.includes(next))
+                      setAnnounce(again(ORDER_LOCK));
                     if (path === '/sign') signing.toPageInView();
                   }}
                 >
@@ -1279,6 +1333,29 @@ function Desk({ name, history, setHistory, removable, onRefused, onClose }: Desk
                   onClick={() => setChosen('/edit')}
                 >
                   Back to Edit
+                </button>
+              </div>
+            </>
+          )}
+          {closedByOrder && (
+            <>
+              <p>{ORDER_LOCK}</p>
+              <div className="cluster">
+                <button
+                  type="button"
+                  className="button button-primary"
+                  disabled={!canApplyOrder}
+                  onClick={applyOrder}
+                >
+                  Apply page order
+                </button>
+                <button
+                  type="button"
+                  className="button button-quiet"
+                  disabled={busy}
+                  onClick={() => setChosen('/organize')}
+                >
+                  Back to Organize
                 </button>
               </div>
             </>
@@ -1343,7 +1420,7 @@ function Desk({ name, history, setHistory, removable, onRefused, onClose }: Desk
                     type="button"
                     className="ws-change"
                     aria-current={i === history.at ? 'step' : undefined}
-                    disabled={busy || edits.count > 0}
+                    disabled={busy || pinned}
                     onClick={() => move((h) => goTo(h, i), `Back to: ${v.summary}.`)}
                   >
                     {v.summary}
@@ -1400,11 +1477,12 @@ function Desk({ name, history, setHistory, removable, onRefused, onClose }: Desk
                 <summary>What removal does and does not reach</summary>
                 <p>
                   Each removal was read back to check the text is gone from where it was, and the
-                  file is searched again for the removed words before it downloads. Removal does not
-                  reach words in pictures (such as scans), embedded graphics, form fields, comments,
-                  bookmarks, attachments, the document’s properties or hidden application data, and
-                  the file’s fonts may still hold the letter shapes they used. Text under a cover
-                  box can still be selected, copied or found by search.
+                  file is searched again for the removed words before it downloads. That search can
+                  miss very short or common words. Removal does not reach words in pictures (such as
+                  scans), embedded graphics, form fields, comments, bookmarks, attachments, the
+                  document’s properties or hidden application data, and the file’s fonts may still
+                  hold the letter shapes they used. Text under a cover box can still be selected,
+                  copied or found by search.
                 </p>
               </details>
             </div>

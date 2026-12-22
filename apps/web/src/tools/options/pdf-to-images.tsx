@@ -60,5 +60,5 @@ export function useImageOptions(tool: ToolMeta) {
     }
   };
 
-  return { fields, convert };
+  return { fields, convert, settings: { type, dpi, pages } };
 }

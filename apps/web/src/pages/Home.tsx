@@ -41,7 +41,6 @@ export default function Home() {
   useEffect(() => {
     document.title = `${SITE.name}: ${PAGES[0]!.name}`;
   }, []);
-  // The real policy this site is served with, so the claim on this page cannot drift from it.
   // The main way in: pick a PDF here and it opens in the workspace, with every tool beside it.
   const picker = useRef<HTMLInputElement>(null);
   const openInWorkspace = (file: File | undefined) => {
@@ -49,6 +48,7 @@ export default function Home() {
     setHandoff(file, '/workspace');
     navigate('/workspace');
   };
+  // The real policy this site is served with, so the claim on this page cannot drift from it.
   const connect = contentSecurityPolicy()
     .split('; ')
     .find((d) => d.startsWith('connect-src'));

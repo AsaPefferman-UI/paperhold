@@ -2141,6 +2141,8 @@ export default function Edit({ tool, embed }: { tool: ToolMeta; embed?: Embed })
     const url = embed ? embed.thumbs.urls[n] : view.url;
     return (
       <div
+        // On the Edit page one stage shows every page in turn; in the workspace each has its own.
+        key={embed ? n : 'page'}
         className="edit-stage"
         ref={active ? stage : undefined}
         tabIndex={-1}
@@ -2280,8 +2282,8 @@ export default function Edit({ tool, embed }: { tool: ToolMeta; embed?: Embed })
       ) : current?.kind === 'removeText' ? (
         <div className="edit-fields">
           <p className="hint">
-            This text will be taken out of the page when you save. The area it covered is shown
-            struck through.
+            This text will be taken out of the page when you {embed ? 'apply' : 'save'}. The area it
+            covered is shown struck through.
           </p>
           <div className="cluster edit-actions">
             <button type="button" className="button button-quiet" onClick={() => remove(current)}>

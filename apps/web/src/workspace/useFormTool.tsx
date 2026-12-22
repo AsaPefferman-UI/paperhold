@@ -71,6 +71,8 @@ export function useFormTool({ open, version, name, fresh, busy, apply, applyButt
   const valueOf = (f: Field): FieldValue => values.get(f.name) ?? f.value;
   const answered = fields.filter((f) => !f.readOnly && !same(valueOf(f), f.value));
   const set = (f: Field, v: FieldValue) => setValues((prev) => new Map(prev).set(f.name, v));
+  // Answers whose field a later change took out of the PDF (Merge does). Undo brings it back.
+  const stranded = read && [...values.keys()].some((name) => !fields.some((f) => f.name === name));
   const locked = busy || !read;
 
   /** The fields to fill in on page `index`. */
@@ -134,7 +136,25 @@ export function useFormTool({ open, version, name, fresh, busy, apply, applyButt
       ) : !form || (!read && fields.length === 0) ? (
         <p className="hint">Reading the form…</p>
       ) : fields.length === 0 ? (
-        <p>This PDF has no form fields to fill in.</p>
+        <>
+          <p>This PDF has no form fields to fill in.</p>
+          {stranded && (
+            <>
+              <p className="hint">
+                The answers you typed have no field to go in: a later change took the fields out.
+                Undo that change to bring them back.
+              </p>
+              <button
+                type="button"
+                className="button button-quiet"
+                disabled={busy}
+                onClick={() => setValues(new Map())}
+              >
+                Forget the answers
+              </button>
+            </>
+          )}
+        </>
       ) : (
         <>
           <p className="hint">
@@ -186,7 +206,9 @@ export function useFormTool({ open, version, name, fresh, busy, apply, applyButt
     panel,
     overlay,
     /** Answers typed but not in the document yet. */
-    pending: count > 0,
+    pending: count > 0 || stranded,
+    /** Some of them have no field in this version. */
+    stranded,
   };
 }
 

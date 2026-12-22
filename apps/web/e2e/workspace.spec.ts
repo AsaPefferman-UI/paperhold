@@ -1182,3 +1182,237 @@ test('unlock: Choose another file goes back to the drop', async ({ page }) => {
   await page.getByLabel('Choose a PDF or drop it here').setInputFiles(fixture('simple.pdf'));
   await expect(page.getByText('3 pages ·')).toBeVisible();
 });
+
+// ---------- Pre-merge review of #85 ----------
+
+const openSimple = async (page: Page) => {
+  await page.goto('/workspace');
+  await page.getByLabel('Choose a PDF or drop it here').setInputFiles(fixture('simple.pdf'));
+  await expect(page.getByRole('img', { name: 'Page 3' })).toBeVisible();
+};
+
+test('organize: a new page order waiting is never dropped by another tool', async ({ page }) => {
+  await openSimple(page);
+  // A change first, so Undo and the Changes list could move away from the version.
+  await toolButton(page, 'Watermark').click();
+  await page.getByRole('button', { name: 'Apply' }).click();
+  await expect(page.getByText('Changes (1)')).toBeVisible();
+  await expect(page.getByText('Updating pages…')).toHaveCount(0);
+  await toolButton(page, 'Organize').click();
+  await page.getByRole('button', { name: 'Delete page 2' }).press('Enter');
+  const waiting = page.getByText('Not in the download yet: the new page order.');
+  await expect(waiting).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Undo' })).toBeDisabled();
+  await page.getByText('Changes (1)').click();
+  await expect(page.getByRole('button', { name: 'Opened simple.pdf' })).toBeDisabled();
+
+  // Every tool that would change the pages is closed, and says why.
+  for (const name of [
+    'Edit',
+    'Merge',
+    'Add images',
+    'Numbers',
+    'Watermark',
+    'OCR',
+    'Fill form',
+    'Sign',
+    'Compress',
+  ]) {
+    await toolButton(page, name).click();
+    await expect(panel(page).getByText('Apply or reset the new page order first.')).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Apply', exact: true })).toHaveCount(0);
+  }
+  // The ones that don't stay open, with the order still waiting.
+  await toolButton(page, 'Split').click();
+  await expect(page.getByRole('button', { name: 'Split and download' })).toBeVisible();
+  await expect(waiting).toBeVisible();
+
+  await toolButton(page, 'Numbers').click();
+  await page.getByRole('button', { name: 'Apply page order' }).click();
+  await expect(page.getByText('Changes (2)')).toBeVisible();
+  await expect(waiting).toHaveCount(0);
+  await page.getByRole('button', { name: 'Apply', exact: true }).click();
+  await expect(page.getByText('Changes (3)')).toBeVisible();
+  const pending = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Download PDF' }).click();
+  const bytes = await savedBytes(pending);
+  expect(await pageCount(bytes)).toBe(2);
+  expect(await textOf(bytes, 1)).toContain('page 1');
+  expect(await textOf(bytes, 2)).toContain('page 3');
+});
+
+test('sign: a placed signature is still said to be missing from another tool', async ({ page }) => {
+  await openSimple(page);
+  await toolButton(page, 'Sign').click();
+  await page.getByRole('radio', { name: 'Type' }).check();
+  await page.getByLabel('Your name').fill('Ada Lovelace');
+  const missing = page.getByText('Not in the download yet: the signature.');
+  await expect(missing).toBeVisible();
+  await toolButton(page, 'Protect').click();
+  await expect(missing).toBeVisible();
+  let asked = 0;
+  page.once('dialog', (d) => {
+    asked++;
+    void d.dismiss();
+  });
+  await page.getByRole('button', { name: 'Close file' }).click();
+  expect(asked).toBe(1);
+  // Taking the signature back ends it.
+  await toolButton(page, 'Sign').click();
+  await page.getByLabel('Your name').fill('');
+  await expect(missing).toHaveCount(0);
+});
+
+test('sign: nothing gets in between Apply and the signed version', async ({ page }) => {
+  // The browser's storage is slow to remember the signature.
+  await page.addInitScript(() => {
+    const open = indexedDB.open.bind(indexedDB);
+    let slow = false;
+    (window as unknown as { slowStorage: () => void }).slowStorage = () => (slow = true);
+    indexedDB.open = (...args: Parameters<typeof open>) => {
+      const req = open(...args);
+      if (!slow) return req;
+      Object.defineProperty(req, 'onsuccess', {
+        set: (f: (e: Event) => void) =>
+          req.addEventListener('success', (e) => setTimeout(() => f.call(req, e), 1500)),
+      });
+      return req;
+    };
+  });
+  await openBytes(page, 'secret.pdf', await rawPdf([SECRET]));
+  await toolButton(page, 'Edit').click();
+  await removeExisting(page, 'SECRET 4711');
+  await page.getByRole('button', { name: 'Apply' }).click();
+  await expect(page.getByText('Changes (1)')).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByText('Updating pages…')).toHaveCount(0);
+  await page.getByRole('button', { name: 'Undo' }).click();
+  await expect(page.getByText('Updating pages…')).toHaveCount(0);
+  await toolButton(page, 'Sign').click();
+  await page.getByRole('radio', { name: 'Type' }).check();
+  await page.getByLabel('Your name').fill('Ada Lovelace');
+  await page.getByLabel(/^Remember this signature/).check();
+  await expect(page.getByRole('button', { name: 'Apply' })).toBeEnabled();
+  await page.evaluate(async () => {
+    (window as unknown as { slowStorage: () => void }).slowStorage();
+    const button = (name: string) =>
+      [...document.querySelectorAll('button')].find((b) => b.textContent?.trim() === name)!;
+    button('Apply').click();
+    await new Promise((r) => setTimeout(r, 50));
+    button('Redo').click();
+  });
+  await page.waitForTimeout(2500);
+  // The signature is on the file that still has the text, and nothing says otherwise.
+  await expect(page.getByText('Changes (1)')).toBeVisible();
+  await page.getByText('Changes (1)').click();
+  await expect(page.getByRole('button', { name: 'Signature, page 1' })).toBeVisible();
+  await expect(page.getByRole('button', { name: /^Removed text/ })).toHaveCount(0);
+});
+
+test('split and images: a held file goes when the settings it was made with change', async ({
+  page,
+}) => {
+  const line = 'BT /F1 18 Tf 72 700 Td (VISIBLESECRET) Tj ET';
+  await openBytes(page, 'h.pdf', await rawPdf([line, line, line]));
+  await toolButton(page, 'Edit').click();
+  await removeExisting(page, 'VISIBLESECRET');
+  await page.getByRole('button', { name: 'Apply' }).click();
+  await expect(page.getByText('Changes (1)')).toBeVisible({ timeout: 30_000 });
+  const anyway = panel(page).getByRole('button', { name: 'Download anyway' });
+
+  await toolButton(page, 'Split').click();
+  await panel(page).getByLabel('Pages', { exact: true }).fill('2');
+  await page.getByRole('button', { name: 'Split and download' }).click();
+  await expect(anyway).toBeVisible();
+  await panel(page).getByLabel('Pages', { exact: true }).fill('2-3');
+  await expect(anyway).toHaveCount(0);
+  await page.getByRole('button', { name: 'Split and download' }).click();
+  const [d] = await Promise.all([page.waitForEvent('download'), anyway.click()]);
+  expect(await pageCount(await savedBytes(Promise.resolve(d)))).toBe(2);
+
+  await toolButton(page, 'Images').click();
+  await page.getByRole('button', { name: 'Download images' }).click();
+  await expect(anyway).toBeVisible();
+  await panel(page).getByLabel('Format').selectOption('jpeg');
+  await expect(anyway).toHaveCount(0);
+});
+
+test('closing the file, or leaving, lets go of every page picture', async ({ page }) => {
+  await page.addInitScript(() => {
+    const live = new Set<string>();
+    (window as unknown as { live: Set<string> }).live = live;
+    const make = URL.createObjectURL.bind(URL);
+    const revoke = URL.revokeObjectURL.bind(URL);
+    URL.createObjectURL = (o: Blob) => {
+      const url = make(o);
+      live.add(url);
+      return url;
+    };
+    URL.revokeObjectURL = (url) => {
+      live.delete(url);
+      revoke(url);
+    };
+  });
+  const live = () => page.evaluate(() => (window as unknown as { live: Set<string> }).live.size);
+  await openSimple(page);
+  await toolButton(page, 'Watermark').click();
+  await page.getByRole('button', { name: 'Apply' }).click();
+  await expect(page.getByText('Changes (1)')).toBeVisible();
+  await expect(page.getByText('Updating pages…')).toHaveCount(0);
+  // The three pages shown; the version before let go of its own.
+  await expect.poll(live).toBe(3);
+  page.on('dialog', (d) => void d.accept());
+  await page.getByRole('button', { name: 'Close file' }).click();
+  await expect(page.getByLabel('Choose a PDF or drop it here')).toBeVisible();
+  await expect.poll(live).toBe(0);
+
+  await page.getByLabel('Choose a PDF or drop it here').setInputFiles(fixture('simple.pdf'));
+  await expect(page.getByRole('img', { name: 'Page 3' })).toBeVisible();
+  await expect.poll(live).toBe(3);
+  await page.getByRole('link', { name: 'Edit', exact: true }).click();
+  await expect(page).toHaveURL(/\/edit$/);
+  await expect.poll(live).toBe(0);
+});
+
+test('download: a short removed name is searched for as a whole', async ({ page }) => {
+  await openBytes(
+    page,
+    'names.pdf',
+    await rawPdf([
+      'BT /F1 18 Tf 72 700 Td (Ann Lee) Tj ET',
+      'BT /F1 12 Tf 72 300 Td (Lee and Ann) Tj ET',
+      'BT /F1 12 Tf 72 300 Td (Signed by Ann) Tj ET BT /F1 12 Tf 160 300 Td (Lee) Tj ET',
+    ]),
+  );
+  await toolButton(page, 'Edit').click();
+  await removeExisting(page, 'Ann Lee');
+  await page.getByRole('button', { name: 'Apply' }).click();
+  await expect(page.getByText('Changes (1)')).toBeVisible({ timeout: 30_000 });
+  await page.getByRole('button', { name: 'Download PDF' }).click();
+  await expect(page.locator('.ws-download').getByRole('alert')).toContainText(
+    'names-edited.pdf: page 3.',
+  );
+});
+
+test('fill form: answers whose fields a merge took out are still said to be missing', async ({
+  page,
+}) => {
+  await page.goto('/workspace');
+  await page.getByLabel('Choose a PDF or drop it here').setInputFiles(fixture('acroform.pdf'));
+  await toolButton(page, 'Fill form').click();
+  await page.getByLabel('full_name, on page 1').fill('Ada Lovelace');
+  await toolButton(page, 'Merge').click();
+  await panel(page)
+    .getByLabel('Choose PDFs or drop them here')
+    .setInputFiles(fixture('simple.pdf'));
+  await page.getByRole('button', { name: 'Apply' }).click();
+  await expect(page.getByText('Changes (1)')).toBeVisible();
+  await toolButton(page, 'Fill form').click();
+  await expect(panel(page).getByText('The answers you typed have no field to go in')).toBeVisible();
+  const missing = page.getByText('Not in the download yet: form answers whose fields are gone.');
+  await expect(missing).toBeVisible();
+  await page.getByRole('button', { name: 'Undo' }).click();
+  await expect(page.getByLabel('full_name, on page 1')).toHaveValue('Ada Lovelace');
+  await page.getByRole('button', { name: 'Redo' }).click();
+  await page.getByRole('button', { name: 'Forget the answers' }).click();
+  await expect(missing).toHaveCount(0);
+});

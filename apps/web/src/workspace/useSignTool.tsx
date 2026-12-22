@@ -34,7 +34,8 @@ interface Options {
   /** The pages shown are this version's. */
   fresh: boolean;
   busy: boolean;
-  apply: (image: ArrayBuffer, placements: SignaturePlacement[], summary: string) => void;
+  /** `image` is read once the change has started, so nothing else can change in between. */
+  apply: (image: Blob, placements: SignaturePlacement[], summary: string) => void;
   applyButton: (props: { disabled: boolean; onClick: () => void }) => ReactNode;
 }
 
@@ -174,13 +175,13 @@ export function useSignTool({
     );
   };
 
-  const go = async () => {
+  const go = () => {
     if (!signature.active) return;
-    await signature.keep();
-    const image = await signature.active.arrayBuffer();
     const pages = allPages ? [...Array(pageCount).keys()] : [page];
+    // Signing doesn't wait for the browser's storage, which may be slow.
+    void signature.keep();
     apply(
-      image,
+      signature.active,
       pages.map((p) => ({ ...place, page: p })),
       allPages ? 'Signature, every page' : `Signature, page ${page + 1}`,
     );
@@ -260,7 +261,7 @@ export function useSignTool({
         )}
         {applyButton({
           disabled: !fresh || !signature.active || pageCount === 0,
-          onClick: () => void go(),
+          onClick: go,
         })}
       </div>
     </div>
@@ -269,8 +270,8 @@ export function useSignTool({
   return {
     panel,
     overlay,
-    /** A signature is on the page but not in the document yet. */
-    pending: open && placing && signature.active !== null,
+    /** A signature is placed but not in the document yet, also while another tool is open. */
+    pending: opened && placing && signature.active !== null,
     /** Put the signature on the page being looked at. Call when Sign opens. */
     toPageInView,
   };

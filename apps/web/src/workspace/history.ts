@@ -67,10 +67,12 @@ export const current = (h: History): Version => h.versions[h.at]!;
 const total = (vs: Version[]) => vs.reduce((n, v) => n + v.bytes.byteLength, 0);
 
 /**
- * Add a version after the current one. Undone versions go. While the versions in between the
+ * Add a version made from `base` after it. If `base` is no longer the current version, nothing
+ * changes: the new bytes would sit in a history that doesn't describe them. Undone versions go. While the versions in between the
  * original and the new one weigh more than the budget, the oldest of them goes first.
  */
-export function push(h: History, v: Version, budget = BUDGET_BYTES): History {
+export function push(h: History, base: Version, v: Version, budget = BUDGET_BYTES): History {
+  if (current(h) !== base) return h;
   const versions = [...h.versions.slice(0, h.at + 1), v];
   let dropped = h.dropped;
   while (versions.length > 2 && total(versions.slice(1, -1)) > budget) {

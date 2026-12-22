@@ -32,13 +32,6 @@ export function useThumbnails(file: File | null, width = THUMB_WIDTH, keep = fal
 
   // With `keep`: the URLs still on screen from an earlier file, revoked once the next is shown.
   const stale = useRef<(string | undefined)[]>([]);
-  useEffect(
-    () => () => {
-      for (const u of stale.current) if (u) URL.revokeObjectURL(u);
-      stale.current = [];
-    },
-    [],
-  );
 
   useEffect(() => {
     if (!file) return;
@@ -66,6 +59,11 @@ export function useThumbnails(file: File | null, width = THUMB_WIDTH, keep = fal
       for (let n = 1; n <= doc.numPages && !cancelled; n++) {
         try {
           const drawn = await renderThumbnail(doc, n, width);
+          if (cancelled) {
+            // Drawn after the cleanup below: nothing else would let go of it.
+            URL.revokeObjectURL(drawn.url);
+            break;
+          }
           urls[n - 1] = drawn.url;
           infos[n - 1] = drawn.info;
         } catch {
@@ -89,6 +87,16 @@ export function useThumbnails(file: File | null, width = THUMB_WIDTH, keep = fal
       else for (const u of urls) if (u) URL.revokeObjectURL(u);
     };
   }, [file, width, keep]);
+
+  // After the effect above: on unmount, cleanups run in this order, and that one's cleanup adds
+  // the pages on screen to `stale`.
+  useEffect(
+    () => () => {
+      for (const u of stale.current) if (u) URL.revokeObjectURL(u);
+      stale.current = [];
+    },
+    [],
+  );
 
   if (file && state.file === file) return { ...state, current: true };
   return keep && file && state.file ? { ...state, current: false } : EMPTY;

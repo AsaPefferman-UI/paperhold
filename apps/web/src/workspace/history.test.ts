@@ -9,9 +9,14 @@ import {
   redo,
   start,
   undo,
+  type History,
+  type Version,
 } from './history.ts';
 
 const v = (n: number, summary = `step ${n}`) => ({ bytes: new Uint8Array(n), summary });
+
+/** Add a version made from the current one. */
+const add = (h: History, next: Version) => push(h, current(h), next);
 
 describe('workspace history', () => {
   it('starts at the opened file', () => {
@@ -22,7 +27,7 @@ describe('workspace history', () => {
   });
 
   it('undoes and redoes along the list', () => {
-    let h = push(push(start(new Uint8Array(1), 'a.pdf'), v(2)), v(3));
+    let h = add(add(start(new Uint8Array(1), 'a.pdf'), v(2)), v(3));
     expect(current(h).summary).toBe('step 3');
     h = undo(h);
     expect(current(h).summary).toBe('step 2');
@@ -34,15 +39,23 @@ describe('workspace history', () => {
   });
 
   it('drops what was undone when a new change is applied', () => {
-    let h = push(push(start(new Uint8Array(1), 'a.pdf'), v(2)), v(3));
-    h = push(undo(undo(h)), v(4, 'other'));
+    let h = add(add(start(new Uint8Array(1), 'a.pdf'), v(2)), v(3));
+    h = add(undo(undo(h)), v(4, 'other'));
     expect(h.versions.map((x) => x.summary)).toEqual(['Opened a.pdf', 'other']);
     expect(canRedo(h)).toBe(false);
   });
 
+  it('refuses a version made from one that is no longer current', () => {
+    const h = add(add(start(new Uint8Array(1), 'a.pdf'), v(2)), v(3));
+    const base = current(undo(h));
+    // Redone while the change was being made: its bytes don't follow from what is shown now.
+    expect(push(h, base, v(4))).toBe(h);
+    expect(push(undo(h), base, v(4)).versions).toHaveLength(3);
+  });
+
   it('lets the oldest versions in between go over the budget, never the original or current', () => {
     let h = start(new Uint8Array(1), 'a.pdf');
-    for (let i = 0; i < 5; i++) h = push(h, v(10, `s${i}`), 25);
+    for (let i = 0; i < 5; i++) h = push(h, current(h), v(10, `s${i}`), 25);
     expect(h.versions.map((x) => x.summary)).toEqual(['Opened a.pdf', 's2', 's3', 's4']);
     expect(h.dropped).toBe(2);
     expect(h.at).toBe(3);
@@ -51,6 +64,6 @@ describe('workspace history', () => {
   it('names the download after the opened file', () => {
     const h = start(new Uint8Array(1), 'Report.PDF');
     expect(downloadName('Report.PDF', h)).toBe('Report.PDF');
-    expect(downloadName('Report.PDF', push(h, v(1)))).toBe('Report-edited.pdf');
+    expect(downloadName('Report.PDF', add(h, v(1)))).toBe('Report-edited.pdf');
   });
 });

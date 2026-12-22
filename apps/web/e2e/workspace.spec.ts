@@ -652,6 +652,20 @@ test('asks before leaving with a signature that was never applied', async ({ pag
   await expect(page).toHaveURL(/\/workspace$/);
 });
 
+const changesInASecond = (page: Page) =>
+  page.evaluate(
+    () =>
+      new Promise<number>((resolve) => {
+        let n = 0;
+        const seen = new MutationObserver((records) => (n += records.length));
+        seen.observe(document.body, { subtree: true, childList: true, attributes: true });
+        setTimeout(() => {
+          seen.disconnect();
+          resolve(n);
+        }, 1000);
+      }),
+  );
+
 test('edit: the page is quiet while nothing happens', async ({ page }) => {
   await page.goto('/workspace');
   await page.getByLabel('Choose a PDF or drop it here').setInputFiles(fixture('simple.pdf'));
@@ -661,20 +675,11 @@ test('edit: the page is quiet while nothing happens', async ({ page }) => {
   // Also with the editor hidden behind a tool that works alongside waiting edits.
   for (const tool of ['Edit', 'Split']) {
     if (tool !== 'Edit') await toolButton(page, tool).click();
-    await page.waitForTimeout(300);
-    const changes = await page.evaluate(
-      () =>
-        new Promise<number>((resolve) => {
-          let n = 0;
-          const seen = new MutationObserver((records) => (n += records.length));
-          seen.observe(document.body, { subtree: true, childList: true, attributes: true });
-          setTimeout(() => {
-            seen.disconnect();
-            resolve(n);
-          }, 1000);
-        }),
-    );
-    expect(changes, `with ${tool} open`).toBeLessThan(20);
+    // Drawing the panel once is about 27 changes, and on a slow machine that can come late. A page
+    // that keeps drawing never has a quiet second.
+    await expect
+      .poll(() => changesInASecond(page), { message: `with ${tool} open`, timeout: 15_000 })
+      .toBeLessThan(20);
   }
 });
 
@@ -1393,7 +1398,8 @@ test('download: a short removed name is searched for as a whole', async ({ page 
   );
 });
 
-test('fill form: answers whose fields a merge took out are still said to be missing', async ({
+// The open PDF keeps its form when pages are added, moved or turned.
+test('fill form: fields and answers survive a merge and a turn, and go with their page', async ({
   page,
 }) => {
   await page.goto('/workspace');
@@ -1401,18 +1407,41 @@ test('fill form: answers whose fields a merge took out are still said to be miss
   await toolButton(page, 'Fill form').click();
   await page.getByLabel('full_name, on page 1').fill('Ada Lovelace');
   await toolButton(page, 'Merge').click();
+  await expect(panel(page).getByText('The open PDF keeps its form fields')).toBeVisible();
   await panel(page)
     .getByLabel('Choose PDFs or drop them here')
     .setInputFiles(fixture('simple.pdf'));
+  await panel(page).getByLabel('Before the first page').check();
   await page.getByRole('button', { name: 'Apply' }).click();
   await expect(page.getByText('Changes (1)')).toBeVisible();
+  await toolButton(page, 'Organize').click();
+  await page.getByRole('button', { name: 'Rotate all right' }).click();
+  await page.getByRole('button', { name: 'Apply' }).click();
+  await expect(page.getByText('Changes (2)')).toBeVisible();
+
+  // The answer typed before both is still there, on the page's new place, and goes in.
+  await toolButton(page, 'Fill form').click();
+  await expect(page.getByLabel('full_name, on page 4')).toHaveValue('Ada Lovelace');
+  await page.getByRole('button', { name: 'Apply' }).click();
+  await expect(page.getByText('Changes (3)')).toBeVisible();
+  const doc = await downloaded(page);
+  expect(doc.getPageCount()).toBe(4);
+  expect(doc.getForm().getTextField('full_name').getText()).toBe('Ada Lovelace');
+
+  // Taking the page out takes its fields: an answer not applied yet is said to be missing.
+  await page.getByLabel('full_name, on page 4').fill('Ada King');
+  await toolButton(page, 'Organize').click();
+  await page.getByRole('button', { name: 'Delete page 4' }).click();
+  await page.getByRole('button', { name: 'Apply' }).click();
+  await expect(page.getByText('Changes (4)')).toBeVisible();
   await toolButton(page, 'Fill form').click();
   await expect(panel(page).getByText('The answers you typed have no field to go in')).toBeVisible();
   const missing = page.getByText('Not in the download yet: form answers whose fields are gone.');
   await expect(missing).toBeVisible();
   await page.getByRole('button', { name: 'Undo' }).click();
-  await expect(page.getByLabel('full_name, on page 1')).toHaveValue('Ada Lovelace');
+  await expect(page.getByLabel('full_name, on page 4')).toHaveValue('Ada King');
   await page.getByRole('button', { name: 'Redo' }).click();
   await page.getByRole('button', { name: 'Forget the answers' }).click();
   await expect(missing).toHaveCount(0);
+  expect((await downloaded(page)).getForm().getFields()).toHaveLength(0);
 });

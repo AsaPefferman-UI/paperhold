@@ -2974,9 +2974,9 @@ export default function Edit({ tool, embed }: { tool: ToolMeta; embed?: Embed })
             </label>
             <p className="hint" id="edit-keep-help">
               Stored only in this browser, never the PDF itself: the changes you make, including
-              text you type and images you add. Deleted when you save or press Forget. After{' '}
-              {KEEP_DAYS} days they are no longer offered, and are deleted the next time you open a
-              file here.
+              text you type, images you add and the words you remove or change. Deleted when you
+              save or press Forget. After {KEEP_DAYS} days they are no longer offered, and are
+              deleted the next time you open a file here.
             </p>
             {(keep || anyKept) && (
               <button

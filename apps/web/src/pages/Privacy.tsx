@@ -132,18 +132,18 @@ export default function Privacy() {
         passwords. Saved signatures, if you choose to save one, stay in this browser until you press{' '}
         <em>Forget my signature</em>. If you tick <em>Keep my edits on this device until I save</em>{' '}
         in Edit PDF, your changes stay in this browser, never the PDF itself: the text you type, the
-        images you place, the boxes, shapes and highlights you draw, and the words of any line you
-        change with Edit text, as the file had them. With them go a fingerprint of the file (its
-        SHA-256 hash) and its page count, so they are offered back only for that same file. They are
-        deleted when you save that file, press <em>Forget kept edits</em> or turn the option off.
-        After 7 days they are no longer offered, and they are deleted the next time you open a file
-        in Edit PDF; clearing this site&rsquo;s data in your browser removes them at once. Edit in
-        the workspace never keeps edits this way. If you pick light or dark mode with the button in
-        the header, that choice is kept in this browser too, and so is a note of which tools you
-        have already rated, so the feedback question is not asked twice. The workspace keeps earlier
-        versions of your file in this tab’s memory so you can undo, and the words you removed, to
-        search the file for them again before you download it; they are gone when you close the tab
-        or leave the workspace.
+        images you place, the boxes, shapes and highlights you draw, the words you mark for removal,
+        and the words of any line you change with Edit text, as the file had them. With them go a
+        fingerprint of the file (its SHA-256 hash) and its page count, so they are offered back only
+        for that same file. They are deleted when you save that file, press{' '}
+        <em>Forget kept edits</em> or turn the option off. After 7 days they are no longer offered,
+        and they are deleted the next time you open a file in Edit PDF; clearing this site&rsquo;s
+        data in your browser removes them at once. Edit in the workspace never keeps edits this way.
+        If you pick light or dark mode with the button in the header, that choice is kept in this
+        browser too, and so is a note of which tools you have already rated, so the feedback
+        question is not asked twice. The workspace keeps earlier versions of your file in this tab’s
+        memory so you can undo, and the words you removed, to search the file for them again before
+        you download it; they are gone when you close the tab or leave the workspace.
       </p>
       <p className="doc-contact">
         Found something that contradicts this page? Please report it privately:{' '}

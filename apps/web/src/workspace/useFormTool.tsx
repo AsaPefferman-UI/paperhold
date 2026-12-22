@@ -71,7 +71,7 @@ export function useFormTool({ open, version, name, fresh, busy, apply, applyButt
   const valueOf = (f: Field): FieldValue => values.get(f.name) ?? f.value;
   const answered = fields.filter((f) => !f.readOnly && !same(valueOf(f), f.value));
   const set = (f: Field, v: FieldValue) => setValues((prev) => new Map(prev).set(f.name, v));
-  // Answers whose field a later change took out of the PDF (Merge does). Undo brings it back.
+  // Answers whose field a later change took out of the PDF, with its page. Undo brings it back.
   const stranded = read && [...values.keys()].some((name) => !fields.some((f) => f.name === name));
   const locked = busy || !read;
 

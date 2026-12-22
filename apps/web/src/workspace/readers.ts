@@ -16,10 +16,3 @@ export async function readersAgree(
   );
   return (out.data as CheckReadersResult).removable;
 }
-
-/** Whether a file that joined the session lets removal stay on; a check that fails says no. */
-export const passes = (bytes: Uint8Array | ArrayBuffer, signal?: AbortSignal) =>
-  readersAgree(bytes, signal).catch((err: unknown) => {
-    if (signal?.aborted) throw err;
-    return false;
-  });

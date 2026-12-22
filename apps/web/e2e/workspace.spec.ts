@@ -1049,6 +1049,10 @@ test('merge: an added PDF read in more than one way turns removal off for the se
     });
   await page.getByRole('button', { name: 'Apply' }).click();
   await expect(page.getByText('Changes (1)')).toBeVisible();
+  // Said at once, in the Merge panel too.
+  await expect(panel(page).getByRole('note')).toContainText(
+    'two.pdf can be read in more than one way',
+  );
   // Undoing the merge doesn't bring removal back: the file was in the session (R2).
   await page.getByRole('button', { name: 'Undo' }).click();
   await toolButton(page, 'Edit').click();
@@ -1076,4 +1080,25 @@ test('merge after a removal: the scope line says so, and added copies are found'
   await expect(page.locator('.ws-download')).toContainText('(or pages added after it)');
   await page.getByRole('button', { name: 'Download PDF' }).click();
   await expect(page.locator('.ws-download').getByRole('alert')).toContainText('page 4');
+});
+
+// Review of Merge, blocker: a file that never joined (the merge failed) leaves removal on.
+test('merge: a file that can’t be added leaves removal on, and isn’t called read two ways', async ({
+  page,
+}) => {
+  await page.goto('/workspace');
+  await page.getByLabel('Choose a PDF or drop it here').setInputFiles(fixture('simple.pdf'));
+  await toolButton(page, 'Merge').click();
+  await panel(page)
+    .getByLabel('Choose PDFs or drop them here')
+    .setInputFiles({ name: 'junk.pdf', mimeType: 'application/pdf', buffer: Buffer.from('hello') });
+  await page.getByRole('button', { name: 'Apply' }).click();
+  await expect(panel(page).getByRole('alert')).toContainText('junk.pdf');
+  await expect(page.getByText('more than one way')).toHaveCount(0);
+  await toolButton(page, 'Edit').click();
+  await expect(
+    panel(page)
+      .getByRole('group', { name: 'Hide or remove' })
+      .getByRole('button', { name: 'Existing text', exact: true }),
+  ).not.toHaveAttribute('aria-disabled', 'true');
 });

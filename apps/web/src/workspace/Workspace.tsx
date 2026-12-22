@@ -133,6 +133,11 @@ const removalOffFor = (file: string) =>
   `${file} can be read in more than one way, so Paperhold can’t remove text from this document any more. Adding text, pages and stamps still works. Save ${file} again in another PDF app and use that copy to remove text.`;
 const REMOVAL_UNCHECKED =
   'This file couldn’t be checked, so Paperhold can’t remove text from it. Adding text, pages and stamps still works.';
+const uncheckedFor = (file: string) =>
+  `${file} couldn’t be checked, so Paperhold can’t remove text from this document any more. Adding text, pages and stamps still works.`;
+/** Why removal went off for a file that joined: refused by the check, or not checked at all. */
+export const refusalFor = (file: string, unchecked: boolean) =>
+  unchecked ? uncheckedFor(file) : removalOffFor(file);
 /** At download (R4): a file made from a removal that no longer passes the readers' check. */
 const EXPORT_TWO_WAYS =
   'The file to download can be read in more than one way, so it isn’t offered: text you removed could still be read in another PDF app. Undo the last change, or save the original again in another PDF app and start from that copy.';
@@ -220,7 +225,10 @@ export default function Workspace() {
         try {
           ok = await readersAgree(src.bytes);
         } catch {
-          next = { ok: false, reason: REMOVAL_UNCHECKED };
+          next = {
+            ok: false,
+            reason: sources.length > 1 ? uncheckedFor(src.name) : REMOVAL_UNCHECKED,
+          };
           break;
         }
         if (!ok) {
@@ -260,7 +268,7 @@ export default function Workspace() {
           history={history}
           setHistory={setHistory}
           removable={removable}
-          onRefused={(file) => setRemovable({ ok: false, reason: removalOffFor(file) })}
+          onRefused={(reason) => setRemovable({ ok: false, reason })}
           onClose={() => {
             opened.current++;
             setHistory(null);
@@ -283,11 +291,10 @@ export default function Workspace() {
               hint="It stays open while you switch tools. Several PDFs are combined into one; images become the pages of a new PDF."
               onFiles={(files) => void open(files)}
             />
-            {opening && (
-              <p className="hint" role="status">
-                Opening…
-              </p>
-            )}
+            {/* Mounted before it says anything, so the words are read out. */}
+            <p className="hint" role="status">
+              {opening ? 'Opening…' : ''}
+            </p>
             {openError && (
               <p className="stamp stamp-error" role="alert">
                 <Icon name="alert" />
@@ -314,7 +321,7 @@ interface DeskProps {
   setHistory: (update: (h: History | null) => History | null) => void;
   removable: Removability;
   /** A PDF added to the open one fails the readers' check (R2). */
-  onRefused: (file: string) => void;
+  onRefused: (reason: string) => void;
   onClose: () => void;
 }
 
@@ -461,7 +468,7 @@ function Desk({ name, history, setHistory, removable, onRefused, onClose }: Desk
       removes?: boolean;
       /** Pages from elsewhere are added. */
       inserts?: boolean;
-      onDone?: (() => void) | undefined;
+      onDone?: ((data: unknown) => void) | undefined;
     } = {},
   ) =>
     runJob(summary, task, (result, data) => {
@@ -485,7 +492,7 @@ function Desk({ name, history, setHistory, removable, onRefused, onClose }: Desk
           }),
       );
       setArranged(null);
-      onDone?.();
+      onDone?.(data);
       setAnnounce(
         `${summary}: applied. ${formatBytes(before)} to ${formatBytes(result.bytes.byteLength)}.`,
       );
@@ -596,8 +603,14 @@ function Desk({ name, history, setHistory, removable, onRefused, onClose }: Desk
     apply: (image, placements, summary) => void apply('sign', { image, placements }, summary),
     applyButton,
   });
-  const insert = (summary: string, task: Task, onDone: () => void) =>
+  const insert = (summary: string, task: Task, onDone: (data: unknown) => void) =>
     void applyWith(summary, task, { inserts: true, onDone });
+  /** Removal goes off for a file that joined (R2): said at once, and shown in the panel. */
+  const refuse = (file: string, unchecked: boolean) => {
+    const reason = refusalFor(file, unchecked);
+    onRefused(reason);
+    setAnnounce(again(reason));
+  };
   const merging = useInsertTool({
     kind: 'pdfs',
     open: tool === '/merge',
@@ -606,7 +619,7 @@ function Desk({ name, history, setHistory, removable, onRefused, onClose }: Desk
     fresh,
     busy,
     apply: insert,
-    onRefused,
+    onRefused: refuse,
     applyButton,
   });
   const pictures = useInsertTool({
@@ -617,7 +630,7 @@ function Desk({ name, history, setHistory, removable, onRefused, onClose }: Desk
     fresh,
     busy,
     apply: insert,
-    onRefused,
+    onRefused: refuse,
     applyButton,
   });
   const form = useFormTool({
@@ -1125,7 +1138,7 @@ function Desk({ name, history, setHistory, removable, onRefused, onClose }: Desk
           {merging.panel}
           {pictures.panel}
           {!chosen && <p className="hint">Choose a tool above. Its settings open here.</p>}
-          {!chosen && removable.ok === false && history.versions.length === 1 && (
+          {(!chosen || chosen === '/merge') && removable.ok === false && (
             <p className="notice" role="note">
               {removable.reason}
             </p>

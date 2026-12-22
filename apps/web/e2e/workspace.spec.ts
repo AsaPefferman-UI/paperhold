@@ -1053,6 +1053,9 @@ test('merge: an added PDF read in more than one way turns removal off for the se
   await expect(panel(page).getByRole('note')).toContainText(
     'two.pdf can be read in more than one way',
   );
+  await expect(page.getByRole('status').filter({ hasText: 'applied.' })).toContainText(
+    'two.pdf can be read in more than one way',
+  );
   // Undoing the merge doesn't bring removal back: the file was in the session (R2).
   await page.getByRole('button', { name: 'Undo' }).click();
   await toolButton(page, 'Edit').click();

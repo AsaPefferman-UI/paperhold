@@ -120,8 +120,8 @@ export function useInsertTool({
   const panel = open && (
     <>
       <p className="hint">
-        The pages are combined into a new PDF. Form fields, bookmarks and document properties of the
-        open PDF aren’t kept; Undo brings them back.
+        The pages are combined into a new PDF. Form fields, bookmarks, attachments and document
+        properties aren’t kept, from the open PDF or the added ones; Undo brings them back.
       </p>
       {/* Nothing changes while a change is being made: what is added now would be lost. */}
       <div className="stack" inert={busy}>

@@ -492,10 +492,11 @@ function Desk({ name, history, setHistory, removable, onRefused, onClose }: Desk
           }),
       );
       setArranged(null);
-      onDone?.(data);
       setAnnounce(
         `${summary}: applied. ${formatBytes(before)} to ${formatBytes(result.bytes.byteLength)}.`,
       );
+      // After the announcement, so what it adds is read out with it.
+      onDone?.(data);
     });
 
   /**
@@ -609,7 +610,7 @@ function Desk({ name, history, setHistory, removable, onRefused, onClose }: Desk
   const refuse = (file: string, unchecked: boolean) => {
     const reason = refusalFor(file, unchecked);
     onRefused(reason);
-    setAnnounce(again(reason));
+    setAnnounce((was) => `${was} ${reason}`);
   };
   const merging = useInsertTool({
     kind: 'pdfs',

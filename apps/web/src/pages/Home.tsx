@@ -2,7 +2,7 @@ import { useEffect, useRef, type MouseEvent } from 'react';
 import { contentSecurityPolicy } from '../../security-headers.ts';
 import { Icon } from '../components/Icon.tsx';
 import { ToolIcon } from '../components/ToolIcon.tsx';
-import { setHandoff } from '../lib/handoff.ts';
+import { setPicked } from '../lib/handoff.ts';
 import { Link, navigate } from '../router.tsx';
 import { SITE } from '../site.ts';
 import { PAGES, TOOL_GROUPS, type ToolGroup } from '../tools.ts';
@@ -45,7 +45,7 @@ export default function Home() {
   const picker = useRef<HTMLInputElement>(null);
   const openInWorkspace = (file: File | undefined) => {
     if (!file) return;
-    setHandoff(file, '/workspace');
+    setPicked(file, '/workspace');
     navigate('/workspace');
   };
   // The real policy this site is served with, so the claim on this page cannot drift from it.

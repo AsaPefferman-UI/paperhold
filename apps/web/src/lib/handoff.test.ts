@@ -1,5 +1,13 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { clearHandoff, dropIfElsewhere, route, setHandoff, takeHandoff } from './handoff.ts';
+import {
+  clearHandoff,
+  dropIfElsewhere,
+  route,
+  setHandoff,
+  setPicked,
+  takeHandoff,
+  takePicked,
+} from './handoff.ts';
 
 const at = (pathname: string) => {
   (globalThis as { window?: unknown }).window = { location: { pathname } };
@@ -53,5 +61,17 @@ describe('handoff', () => {
     setHandoff(file('a.pdf'), '/sign');
     at('/sign/');
     expect(takeHandoff()?.name).toBe('a.pdf');
+  });
+
+  // Only a result is offered back as a download ("The file from the tool before").
+  it('keeps a file picked from the device apart from a tool’s result', () => {
+    at('/workspace');
+    setPicked(file('a.pdf'), '/workspace');
+    expect(takeHandoff()).toBeNull();
+    expect(takePicked()).toBeNull();
+    setPicked(file('a.pdf'), '/workspace');
+    expect(takePicked()?.name).toBe('a.pdf');
+    setHandoff(file('b.pdf'), '/workspace');
+    expect(takePicked()).toBeNull();
   });
 });

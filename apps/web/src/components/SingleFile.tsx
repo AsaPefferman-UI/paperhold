@@ -84,7 +84,8 @@ export function SingleFile({ accept, isAccepted, label, hint, file, onChange }: 
             <Icon name="download" /> Download {keep.name}
           </a>
           <span className="hint">
-            From the tool before. It is only on this page until you download it.
+            The file from the tool before, without anything done here. Download it if you still need
+            it.
           </span>
         </div>
       )}

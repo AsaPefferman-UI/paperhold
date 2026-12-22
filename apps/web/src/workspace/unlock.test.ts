@@ -10,6 +10,15 @@ describe('mentionsEncrypt', () => {
   it('finds it at the very end', () => {
     expect(mentionsEncrypt(bytes('xx/Encrypt'))).toBe(true);
   });
+  it('reads #xx escapes in the name', () => {
+    expect(mentionsEncrypt(bytes('<< /Encr#79pt 5 0 R >>'))).toBe(true);
+    expect(mentionsEncrypt(bytes('<</#45#6E#63rypt 5 0 R>>'))).toBe(true);
+    expect(mentionsEncrypt(bytes('<< /Encr#7Apt 5 0 R >>'))).toBe(false);
+  });
+  it('wants the whole name', () => {
+    expect(mentionsEncrypt(bytes('<< /EncryptMetadata false >>'))).toBe(false);
+    expect(mentionsEncrypt(bytes('<< /XEncrypt 1 >>'))).toBe(false);
+  });
   it('is false without it, or with only part of it', () => {
     expect(mentionsEncrypt(bytes('%PDF-1.7\ntrailer << /Root 1 0 R >>'))).toBe(false);
     expect(mentionsEncrypt(bytes('/Encryp'))).toBe(false);

@@ -132,6 +132,10 @@ const REMOVAL_OFF =
 /** R2's refusal for a file that joined the session with others, or later. */
 const removalOffFor = (file: string) =>
   `${file} can be read in more than one way, so Paperhold can’t remove text from this document any more. Adding text, pages and stamps still works. Save ${file} again in another PDF app and use that copy to remove text.`;
+/** Under the download, while the first version is Unlock's output. */
+const PASSWORD_OFF = 'This copy has no password. To download it with one, use Protect.';
+const RESTRICTIONS_OFF =
+  'This copy has no restrictions on printing, copying or changes. To download it with a password, use Protect.';
 const REMOVAL_UNCHECKED =
   'This file couldn’t be checked, so Paperhold can’t remove text from it. Adding text, pages and stamps still works.';
 const uncheckedFor = (file: string) =>
@@ -167,6 +171,8 @@ export default function Workspace() {
   // A protected PDF waits here for its password (Unlock is the way in).
   const [locked, setLocked] = useState<{ n: number; name: string; bytes: Uint8Array } | null>(null);
   const [password, setPassword] = useState('');
+  const passwordField = useRef<HTMLInputElement>(null);
+  const drop = useRef<HTMLDivElement>(null);
   const [wrongPassword, setWrongPassword] = useState(false);
 
   /**
@@ -181,6 +187,7 @@ export default function Workspace() {
     if (picked.length === 0) return;
     const n = ++opened.current;
     setLocked(null);
+    setPassword('');
     setOpening(true);
     try {
       const buffers = await Promise.all(picked.map((p) => p.file.arrayBuffer()));
@@ -204,13 +211,23 @@ export default function Workspace() {
           }
           if (unlocked) {
             bytes = unlocked;
-            summary = `Opened ${fileName} and removed its limits on printing and copying`;
+            summary = `Opened ${fileName} and removed its restrictions`;
+            await begin(n, bytes, fileName, summary, [{ name: fileName, bytes }], RESTRICTIONS_OFF);
+            return;
           }
         }
         await begin(n, bytes, fileName, summary, [{ name: fileName, bytes }]);
         return;
       } else if (asPdfs) {
         const files = names.map((name, i) => ({ name, bytes: buffers[i]!.slice(0) }));
+        const protectedOne = files.find((f) => mentionsEncrypt(new Uint8Array(f.bytes)));
+        if (protectedOne) {
+          // Possibly protected: one at a time, so it can be unlocked as the way in.
+          throw new PdfToolsError(
+            'invalid_input',
+            `${protectedOne.name} may have a password. Open it on its own first, then add the others with Merge.`,
+          );
+        }
         const out = await pool().run(
           'merge',
           { files, outputName: 'merged.pdf' },
@@ -247,7 +264,7 @@ export default function Workspace() {
 
   /** The protected PDF waiting, opened with the password typed: its unlocked copy is version 1. */
   const unlock = async () => {
-    if (!locked) return;
+    if (!locked || opening) return;
     const { n, name: fileName, bytes } = locked;
     setOpenError('');
     setWrongPassword(false);
@@ -257,14 +274,22 @@ export default function Workspace() {
       if (n !== opened.current) return;
       if (unlocked === 'password') {
         setWrongPassword(true);
+        // Back to the field, its text selected, for another try.
+        setOpening(false);
+        requestAnimationFrame(() => passwordField.current?.select());
         return;
       }
       setLocked(null);
       setPassword('');
       const made = unlocked ?? bytes;
-      await begin(n, made, fileName, `Opened ${fileName} and removed its password`, [
-        { name: fileName, bytes: made },
-      ]);
+      await begin(
+        n,
+        made,
+        fileName,
+        `Opened ${fileName} and removed its password`,
+        [{ name: fileName, bytes: made }],
+        unlocked ? PASSWORD_OFF : undefined,
+      );
     } catch (err) {
       if (n === opened.current) setOpenError(toOpError(err).message);
     } finally {
@@ -282,11 +307,12 @@ export default function Workspace() {
     fileName: string,
     summary: string,
     sources: { name: string; bytes: Uint8Array | ArrayBuffer }[],
+    unlocked?: string,
   ) => {
     if (n !== opened.current) return;
     setName(fileName);
     setRemovable({ ok: null, reason: '' });
-    setHistory(start(bytes, fileName, summary));
+    setHistory(start(bytes, fileName, summary, unlocked));
     setOpening(false);
     {
       let next: Removability = { ok: true, reason: '' };
@@ -351,7 +377,7 @@ export default function Workspace() {
           <p className="privacy-note">
             <Icon name="lock" size={18} /> Your files stay on this device. Nothing is uploaded.
           </p>
-          <section className="sheet">
+          <section className="sheet" ref={drop}>
             <FileDrop
               accept="application/pdf,.pdf,image/*,.heic,.heif,.avif"
               label="Choose a PDF or drop it here"
@@ -375,10 +401,13 @@ export default function Workspace() {
                 <label className="field">
                   <span>Password</span>
                   <input
+                    ref={passwordField}
                     type="password"
-                    autoComplete="current-password"
+                    // The PDF's password, not one for this site: no offer to save it.
+                    autoComplete="off"
                     value={password}
-                    disabled={opening}
+                    // Read-only rather than disabled while checking, so focus stays here.
+                    readOnly={opening}
                     aria-invalid={wrongPassword || undefined}
                     aria-describedby={wrongPassword ? 'ws-unlock-wrong' : undefined}
                     onChange={(e) => {
@@ -407,6 +436,10 @@ export default function Workspace() {
                       opened.current++;
                       setLocked(null);
                       setPassword('');
+                      setOpening(false);
+                      requestAnimationFrame(() =>
+                        drop.current?.querySelector<HTMLElement>('input, button')?.focus(),
+                      );
                     }}
                   >
                     Choose another file
@@ -1381,6 +1414,9 @@ function Desk({ name, history, setHistory, removable, onRefused, onClose }: Desk
           )}
           {passwordBlocks && (
             <p className="hint">In Protect, type the same password twice or clear both fields.</p>
+          )}
+          {history.versions[0]!.unlocked && !protect.ready && (
+            <p className="hint">{history.versions[0]!.unlocked}</p>
           )}
           <span className="sheet-meta">
             {downloadName(name, history)} · {formatBytes(version.bytes.byteLength)}

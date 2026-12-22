@@ -574,7 +574,9 @@ week.
 
 - **Laundering (R2):** a session opened on each `redact-generations` and `versions` shape keeps
   removal off after Watermark, Organize and Compress. The same holds when such a file joins the
-  session through Merge, Insert pages or Unlock.
+  session through Merge or Insert pages. Unlock is different: qpdf rewrites the file into one
+  version that every reader resolves alike, and R2 runs on that output (4.3), as accepted for
+  Compress.
 - **`checkReaders` and `edit` agree:** for every gate fixture, `checkReaders` refuses exactly
   when `edit` refuses a removal.
 - **Leave guard:** with the Edit panel open and closed, leaving the workspace with changes still

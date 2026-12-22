@@ -1147,10 +1147,14 @@ test('unlock: a protected PDF asks for its password, and the unlocked copy is ve
   await page.getByRole('button', { name: 'Open', exact: true }).click();
   await expect(page.getByRole('alert')).toContainText('password is not correct');
   await expect(field).toHaveAttribute('aria-invalid', 'true');
+  await expect(field).toBeFocused();
 
   await field.fill('correct horse battery');
   await page.getByRole('button', { name: 'Open', exact: true }).click();
   await expect(page.getByText('3 pages ·')).toBeVisible();
+  // Said before any change, and the download isn't named like the original.
+  await expect(page.getByText('This copy has no password.')).toBeVisible();
+  await expect(page.getByText('simple-protected-unlocked.pdf ·')).toBeVisible();
   // Unlock's output went through the readers' check (R2): removal is on.
   await toolButton(page, 'Edit').click();
   await expect(
@@ -1174,6 +1178,7 @@ test('unlock: Choose another file goes back to the drop', async ({ page }) => {
   await openProtected(page, await protectedPdf(page));
   await page.getByRole('button', { name: 'Choose another file' }).click();
   await expect(page.getByRole('heading', { name: /has a password/ })).toHaveCount(0);
+  await expect(page.locator('.workspace-empty .sheet :focus')).toHaveCount(1);
   await page.getByLabel('Choose a PDF or drop it here').setInputFiles(fixture('simple.pdf'));
   await expect(page.getByText('3 pages ·')).toBeVisible();
 });

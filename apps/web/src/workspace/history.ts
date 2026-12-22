@@ -3,6 +3,11 @@
 // Versions live in this tab's memory only and go when the workspace closes.
 
 export interface Version {
+  /**
+   * Only on the first version, when it isn't the file as opened: what Unlock took off. The
+   * download is then named as changed even before any change.
+   */
+  unlocked?: string;
   bytes: Uint8Array;
   /** What made this version, e.g. "Opened report.pdf" or "Page numbers, bottom centre". */
   summary: string;
@@ -46,8 +51,13 @@ export interface History {
 /** Memory kept for versions between the original and the current one. */
 export const BUDGET_BYTES = 300 * 1024 * 1024;
 
-export const start = (bytes: Uint8Array, name: string, summary = `Opened ${name}`): History => ({
-  versions: [{ bytes, summary }],
+export const start = (
+  bytes: Uint8Array,
+  name: string,
+  summary = `Opened ${name}`,
+  unlocked?: string,
+): History => ({
+  versions: [unlocked ? { bytes, summary, unlocked } : { bytes, summary }],
   at: 0,
   dropped: 0,
 });
@@ -79,4 +89,8 @@ export const goTo = (h: History, at: number): History =>
 
 /** The download's name: the opened name, or "-edited" added once anything changed. */
 export const downloadName = (name: string, h: History): string =>
-  h.at === 0 ? name : `${name.replace(/\.pdf$/i, '')}-edited.pdf`;
+  h.at > 0
+    ? `${name.replace(/\.pdf$/i, '')}-edited.pdf`
+    : h.versions[0]?.unlocked
+      ? `${name.replace(/\.pdf$/i, '')}-unlocked.pdf`
+      : name;

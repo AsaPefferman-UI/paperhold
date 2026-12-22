@@ -440,6 +440,48 @@ test('edit: kept edits come back after a reload, and are deleted when saved', as
   await expect(page.getByRole('button', { name: 'Restore edits' })).toHaveCount(0);
 });
 
+test('edit: kept edits restored after a save are not lost with it', async ({ page }) => {
+  const dialogs: string[] = [];
+  page.on('dialog', (d) => {
+    dialogs.push(d.type());
+    void d.accept();
+  });
+  await page.goto('/edit');
+  await page.getByLabel(PICK).setInputFiles(fixture('simple.pdf'));
+  await expect(page.getByRole('img', { name: 'Page 1 of 3' })).toBeVisible();
+  await place(page, 'Text');
+  await page.locator('#edit-text').fill(TYPED);
+  await page.getByLabel('Keep my edits on this device until I save').check();
+  await expect.poll(() => kept(page)).toBe('1/0');
+
+  // Other edits are saved while the kept ones are still on offer.
+  await page.reload();
+  await page.getByLabel(PICK).setInputFiles(fixture('simple.pdf'));
+  const restore = page.getByRole('button', { name: 'Restore edits' });
+  await expect(restore).toBeVisible();
+  await place(page, 'Text');
+  await page.locator('#edit-text').fill('Something else');
+  await page.getByRole('button', { name: 'Save edited PDF' }).click();
+  await expect(page.getByText(DONE)).toBeVisible();
+
+  await restore.click();
+  await expect(page.locator('.edit-text')).toHaveText(TYPED);
+  // Not in the saved file, so no longer shown as saved, and still kept.
+  await expect(page.getByText(DONE)).toHaveCount(0);
+  await page.waitForTimeout(1000); // longer than the draft's write delay
+  expect(await kept(page)).toBe('1/0');
+  await page.reload();
+  await page.getByLabel(PICK).setInputFiles(fixture('simple.pdf'));
+  await restore.click();
+  await expect(page.locator('.edit-text')).toHaveText(TYPED);
+  expect(dialogs).toEqual([]);
+
+  // Saved, they are deleted as usual.
+  await page.getByRole('button', { name: 'Save edited PDF' }).click();
+  await expect(page.getByText(DONE)).toBeVisible();
+  await expect.poll(() => kept(page)).toBe('0/0');
+});
+
 test('edit: nothing is kept unless asked, and Forget deletes what was', async ({ page }) => {
   await page.goto('/edit');
   await page.getByLabel(PICK).setInputFiles(fixture('simple.pdf'));

@@ -98,26 +98,51 @@ const fixedDist = huffmanTable(new Uint8Array(30).fill(5));
 export const zlibHeader = (d: Uint8Array) =>
   d.length >= 2 && (d[0]! & 0x0f) === 8 && ((d[0]! << 8) | d[1]!) % 31 === 0 && !(d[1]! & 0x20);
 
+/** How far back deflate data can copy from: the most output `pdfjsInflate` must hold on to. */
+const WINDOW = 32768;
+/** Output held at a time when it is handed on in pieces; a stored block (64 KB) fits. */
+const PIECE = 1024 * 1024;
+
 /**
  * Inflate `data` (zlib, header included) exactly as pdf.js's FlateStream does, or throw
  * `FlateFormatError` where pdf.js would stop early or read bytes the data doesn't define, and
  * `FlateCapError` past `cap` bytes. The caller checks the header (`zlibHeader`).
+ *
+ * With `sink`, the output goes there in pieces, each valid only during the call, and little of it
+ * is held at a time; the result is empty. What the sink got before an error must not be used.
  */
-export function pdfjsInflate(data: Uint8Array, cap: number): Uint8Array {
+export function pdfjsInflate(
+  data: Uint8Array,
+  cap: number,
+  sink?: (piece: Uint8Array) => void,
+): Uint8Array {
   if (!zlibHeader(data)) throw new FlateFormatError('no zlib header pdf.js accepts');
   let pos = 2; // the input position (pdf.js's Stream.pos)
   let codeBuf = 0;
   let codeSize = 0;
-  let out = new Uint8Array(Math.min(Math.max(1024, data.length * 4), cap + 1));
+  const most = sink ? WINDOW + PIECE : cap + 1;
+  let out = new Uint8Array(Math.min(Math.max(1024, data.length * 4), most));
   let outLen = 0;
+  /** With `sink`: output no longer in `out`, and how much at the start of `out` was handed on. */
+  let gone = 0;
+  let handed = 0;
   let eof = false;
 
   const ensure = (requested: number) => {
-    if (requested > cap) throw new FlateCapError();
+    if (gone + requested > cap) throw new FlateCapError();
     if (requested <= out.length) return;
+    if (sink && requested > most) {
+      // Callers ask for at most 64 KB more, which fits once all but the window is let go.
+      sink(out.subarray(handed, outLen));
+      out.copyWithin(0, outLen - WINDOW, outLen);
+      requested -= outLen - WINDOW;
+      gone += outLen - WINDOW;
+      outLen = handed = WINDOW;
+      if (requested <= out.length) return;
+    }
     let size = out.length;
     while (size < requested) size *= 2;
-    const next = new Uint8Array(Math.min(size, cap + 1));
+    const next = new Uint8Array(Math.min(size, most));
     next.set(out.subarray(0, outLen));
     out = next;
   };
@@ -264,5 +289,9 @@ export function pdfjsInflate(data: Uint8Array, cap: number): Uint8Array {
   };
 
   while (!eof) readBlock();
+  if (sink) {
+    sink(out.subarray(handed, outLen));
+    return new Uint8Array(0);
+  }
   return out.subarray(0, outLen);
 }

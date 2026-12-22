@@ -22,12 +22,11 @@ import {
   type PDFPage,
   PDFPageLeaf,
   PDFPageTree,
-  PDFRawStream,
   PDFRef,
   PDFStream,
   PDFString,
 } from 'pdf-lib';
-import { decodeChecked, decodeStream, MAX_CONTENT_BYTES } from './content/page.ts';
+import { decodePieces, decodeStream, MAX_CONTENT_BYTES } from './content/page.ts';
 import { sweepUnreachable } from './content/remove.ts';
 import { PdfToolsError } from './errors.ts';
 import { stampMetadata } from './pdf.ts';
@@ -40,6 +39,11 @@ const MAX_DEPTH = 100;
 const MAX_STEPS = 50_000_000;
 /** For telling what is drawn, where graphics that all lead to each other multiply. */
 const MAX_LOOKUPS = 20_000_000;
+/**
+ * Drawing instructions read past `MAX_CONTENT_BYTES` a stream, over the whole document. Far more
+ * than real files have; past it the file is refused, as pictures of a page taken out could stay.
+ */
+const MAX_LARGE_BYTES = 2 * 1024 * 1024 * 1024;
 const tooComplex = () =>
   new PdfToolsError('too_large', 'This PDF is too complex to change its pages safely.');
 
@@ -644,6 +648,10 @@ function cutRemaining(
 // ---------------------------------------------------------------------------------------------
 // What a kept page lists but doesn't use
 
+/** Names in content, and one that runs to the end of the text. */
+const NAMES = /\/([^\0\t\n\f\r /[\]()<>{}%]*)/g;
+const OPEN_NAME = /^\/[^\0\t\n\f\r /[\]()<>{}%]*$/;
+
 /** Lists whose entries can hold what another page shows. Fonts and colours are left whole. */
 const LISTS = ['XObject', 'Pattern', 'Shading', 'ExtGState', 'Properties'];
 
@@ -668,6 +676,7 @@ function separate(doc: PDFDocument): void {
   };
   /** Every name some list has. Content is full of others, bitmap fonts above all. */
   const listed = new Set<string>();
+  let longest = 0;
   const listsRead = new Set<PDFDict>();
   for (const [, top] of ctx.enumerateIndirectObjects())
     eachInside(top, (d) => {
@@ -675,25 +684,40 @@ function separate(doc: PDFDocument): void {
         const list = dictAt(d, key);
         if (!list || listsRead.has(list)) continue;
         listsRead.add(list);
-        for (const k of list.keys()) listed.add(unescaped(String(k).slice(1)));
+        for (const k of list.keys()) {
+          const name = unescaped(String(k).slice(1));
+          listed.add(name);
+          longest = Math.max(longest, name.length);
+        }
       }
     });
+  let large = 0;
   /** Every name in a stream's content, wherever it stands: more than is drawn, never less. */
   const namesIn = (s: PDFStream): Set<string> | null => {
     const known = names.get(s);
     if (known !== undefined) return known;
-    let bytes: Uint8Array | null | string = decodeStream(ctx, s, MAX_CONTENT_BYTES);
-    if (typeof bytes === 'string')
-      bytes =
-        s instanceof PDFRawStream && bytes === 'content-filter' ? decodeChecked(ctx, s) : null;
-    let found: Set<string> | null = null;
-    if (bytes) {
-      found = new Set();
-      for (const m of latin1(bytes).matchAll(/\/([^\0\t\n\f\r /[\]()<>{}%]*)/g)) {
+    const seen = new Set<string>();
+    let size = 0;
+    /** A name the last piece ended in, which may go on in the next. */
+    let open = '';
+    const read = (text: string) => {
+      for (const m of text.matchAll(NAMES)) {
         const name = unescaped(m[1]!);
-        if (listed.has(name)) found.add(name);
+        if (listed.has(name)) seen.add(name);
       }
-    }
+    };
+    const readable = decodePieces(ctx, s, (piece) => {
+      const before = Math.max(size, MAX_CONTENT_BYTES);
+      size += piece.length;
+      if (size > before && (large += size - before) > MAX_LARGE_BYTES) throw tooComplex();
+      const text = open + latin1(piece);
+      open = OPEN_NAME.exec(text.slice(text.lastIndexOf('/')))?.[0] ?? '';
+      read(open ? text.slice(0, -open.length) : text);
+      // An escaped letter takes at most 9 characters: this is longer than any name listed.
+      if (open.length > longest * 9 + 1) open = '';
+    });
+    read(open);
+    const found = readable ? seen : null;
     names.set(s, found);
     return found;
   };

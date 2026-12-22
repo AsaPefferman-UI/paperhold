@@ -6,6 +6,18 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Fixed
+
+- **Edit PDF**: kept edits restored after a save were deleted from this device and not shown.
+  **Restore edits** now brings them back as unsaved changes, and they stay kept until saved.
+
+### Security
+
+- **Organize, Split and the workspace**: pictures and graphics from a page you took out no longer
+  stay in the file because the drawing instructions of a page you keep are over 32 MB unpacked.
+  A file with more than 2 GB of them past that size is refused. When the instructions can't be
+  read at all, such graphics can still stay if the two pages share one list of them.
+
 ## [1.7.0] - 2026-12-22
 
 ### Added

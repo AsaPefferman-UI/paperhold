@@ -240,6 +240,9 @@ const CASES: Case[] = [
   },
   // References with the wrong generation, read by object number as pdf.js does (refs.ts).
   { op: 'inspectText', input: 'generations', args: (f) => ({ file: one(f) }) },
+  // The removal gate on its own (checkReaders): never a throw other than a typed error.
+  { op: 'checkReaders', input: 'generations', args: (f) => ({ file: one(f) }) },
+  { op: 'checkReaders', input: 'pdf', args: (f) => ({ file: one(f) }) },
   {
     op: 'edit',
     input: 'generations',

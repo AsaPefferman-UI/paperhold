@@ -25,6 +25,7 @@ export type {
   TextRunReason,
 } from './ops/inspect-text.ts';
 export type { FontRefusal, PreparedFontInfo } from './ops/prepare-font.ts';
+export type { CheckReadersResult, ReaderFault } from './ops/check-readers.ts';
 export type { HarfBuzzSubset } from './content/harfbuzz.ts';
 export type { AnnotationKind } from './content/redact.ts';
 export * from './ocr.ts';

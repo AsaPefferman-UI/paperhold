@@ -61,6 +61,7 @@ import {
   verifyRemovals,
 } from '../content/remove.ts';
 import { checkRefs, type RefReport, refsUnsafe } from '../content/refs.ts';
+import { preRemovalFaults } from './check-readers.ts';
 import { READ_TWO_WAYS } from '../proof.ts';
 
 import { pictureProblem, readersDisagree, versionsDisagree } from '../content/versions.ts';
@@ -637,7 +638,8 @@ export async function edit(args: EditArgs, ctx: OpContext): Promise<OpOutput> {
         kind === 'rewriteText'
       );
     });
-    if (removing && (refsUnsafe(refs) || readers !== null)) {
+    // The same verdict checkReaders gives (ops/check-readers.ts).
+    if (removing && preRemovalFaults(refs, readers).length > 0) {
       throw bad(READ_TWO_WAYS);
     }
     // A removal needs the viewer's page list: without it, text could stay on a page only one

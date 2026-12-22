@@ -679,6 +679,14 @@ describe.each(KEEP_FIRST)('%s: a kept page still draws what it drew', (_, keepFi
     }),
   );
 
+  it('a picture and a colour called SD, next to a D', () =>
+    page('/SD cs 1 scn 0 0 90 90 re f /D Do /SD Do', (c, square) => {
+      const tint = { FunctionType: 2, Domain: [0, 1], C0: [1, 1, 1], C1: [0, 0, 1], N: 1 };
+      const blank = c.register(c.stream('', { Subtype: 'Form', BBox: [0, 0, 1, 1] }));
+      const colour = c.obj(['Separation', 'Spot', 'DeviceRGB', tint]);
+      return { ColorSpace: { D: 'DeviceRGB', SD: colour }, XObject: { D: blank, SD: square } };
+    }));
+
   it('a spot colour whose kind is written elsewhere', () =>
     page('/C cs 1 scn 0 0 150 150 re f', (c) => {
       const tint = { FunctionType: 2, Domain: [0, 1], C0: [1, 1, 1], C1: [1, 0, 0], N: 1 };
@@ -921,6 +929,19 @@ describe('found in review', () => {
     a.node.set(N('Contents'), c.register(c.stream(content)));
     await expect(organize(doc, [0])).rejects.toMatchObject({ code: 'too_large' });
   }, 60_000);
+
+  it('one font under very many names is read once', async () => {
+    const doc = await PDFDocument.create();
+    const [a] = [doc.addPage(SIZE), doc.addPage(SIZE)];
+    const c = doc.context;
+    const letter = c.register(c.stream('9 0 d0 /P Do'));
+    const many = (v: unknown) =>
+      Object.fromEntries(Array.from({ length: 20_000 }, (_, i) => [`x${i}`, v]));
+    const font = c.register(c.obj({ Subtype: 'Type3', CharProcs: many(letter) } as never));
+    const pic = c.register(c.stream('% PIC', { Subtype: 'Form', BBox: [0, 0, 1, 1] }));
+    a.node.set(N('Resources'), c.obj({ Font: many(font), XObject: { P: pic, Q: pic } } as never));
+    for (const [, keep] of KEEP_FIRST) expect(await raw(await keep(doc))).toContain('% PIC');
+  });
 
   it('a long document with bitmap fonts on every page is no trouble', async () => {
     const doc = await PDFDocument.create();

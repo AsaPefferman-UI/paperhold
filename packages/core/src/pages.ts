@@ -662,6 +662,10 @@ function separate(doc: PDFDocument): void {
   const names = new Map<PDFStream, Set<string> | null>();
   /** Names looked up to tell what is drawn, over the whole document. */
   let looked = 0;
+  const count = (n: number) => {
+    looked += n;
+    if (looked > MAX_LOOKUPS) throw tooComplex();
+  };
   /** Every name some list has. Content is full of others, bitmap fonts above all. */
   const listed = new Set<string>();
   const listsRead = new Set<PDFDict>();
@@ -709,16 +713,17 @@ function separate(doc: PDFDocument): void {
     }
     return map;
   };
-  const drawn = new Map<PDFDict, PDFObject[]>();
+  const drawn = new Map<PDFDict | null, PDFObject[]>();
   /** The letters of a font of drawings that may use a list, worked out once: pages share fonts. */
   const glyphs = (font: PDFDict): PDFObject[] => {
-    let some = drawn.get(font);
+    const all = dictAt(font, 'CharProcs');
+    let some = drawn.get(all);
     if (!some) {
-      some = (dictAt(font, 'CharProcs')?.values() ?? []).filter((v) => {
+      some = (all?.values() ?? []).filter((v) => {
         const glyph = ctx.lookup(v);
         return !(glyph instanceof PDFStream) || namesIn(glyph)?.size !== 0;
       });
-      drawn.set(font, some);
+      drawn.set(all, some);
     }
     return some;
   };
@@ -735,11 +740,15 @@ function separate(doc: PDFDocument): void {
     const read = new Map<PDFObject, Set<PDFDict | null>>();
     /** What is drawn, each with the list of its own it looks in first. */
     const todo: { v: PDFObject; own: PDFDict | null }[] = contents.map((v) => ({ v, own: null }));
+    const fonts = new Set<PDFDict>();
     const addGlyphs = (f: PDFObject | undefined) => {
       const font = ctx.lookup(f);
-      if (!(font instanceof PDFDict)) return;
+      if (!(font instanceof PDFDict) || fonts.has(font)) return;
+      fonts.add(font);
       const own = dictAt(font, 'Resources');
-      for (const v of glyphs(font)) todo.push({ v, own });
+      const letters = glyphs(font);
+      count(letters.length);
+      for (const v of letters) todo.push({ v, own });
     };
     for (const f of dictAt(res, 'Font')?.values() ?? []) addGlyphs(f);
     while (todo.length > 0) {
@@ -757,8 +766,7 @@ function separate(doc: PDFDocument): void {
         return null;
       }
       // The empty ones count too.
-      looked += found.size + 1;
-      if (looked > MAX_LOOKUPS) throw tooComplex();
+      count(found.size + 1);
       for (const name of found) {
         for (const key of LISTS) {
           const mine = own && dictAt(own, key);
@@ -777,7 +785,7 @@ function separate(doc: PDFDocument): void {
               x = ctx.lookup(dictAt(x, 'SMask')?.get(N('G')));
             }
             if (x instanceof PDFStream && !isImage(x)) {
-              looked += 4; // reading it again costs more than a name
+              count(4); // reading it again costs more than a name
               todo.push({ v: x, own: dictAt(x.dict, 'Resources') ?? own });
             }
           }
@@ -836,7 +844,10 @@ function separate(doc: PDFDocument): void {
     eachInside(top, (d) => {
       d.delete(N('PieceInfo'));
       // The tag a place leads to, beside the place itself.
-      if (d.has(N('D')) || ctx.lookup(d.get(N('S'))) === N('GoTo')) d.delete(N('SD'));
+      // Told by its shape: a picture can be called SD, and a colour is a list that starts with
+      // a name.
+      const tag = arrayAt(d, 'SD');
+      if (tag && !(ctx.lookup(tag.asArray()[0]) instanceof PDFName)) d.delete(N('SD'));
       if (d instanceof PDFPageLeaf)
         for (const key of ['B', 'StructParents', 'DPart']) d.delete(N(key));
       else if (d.has(N('Rect'))) d.delete(N('StructParent'));

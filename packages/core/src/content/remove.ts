@@ -318,7 +318,6 @@ function children(obj: PDFObject): PDFObject[] {
   return [];
 }
 
-/** At most this many objects are walked; real files stay far below. */
 /** The walk is as long as the file is large: a real one of hundreds of MB stays well below. */
 const MAX_SWEEP = 50_000_000;
 

@@ -1,0 +1,1418 @@
+// The workspace: one PDF stays open while several tools change it in place, with undo and one
+// download at the end.
+import { getDocument } from 'pdfjs-dist/legacy/build/pdf.mjs';
+import type { Page } from '@playwright/test';
+import { PDFDict, PDFDocument, PDFName } from 'pdf-lib';
+import { unzipSync } from 'fflate';
+import { readFileSync } from 'node:fs';
+import AxeBuilder from './axe.ts';
+import { expect, fixture, test } from './fixtures.ts';
+
+test('applies tools in turn to the open PDF, undoes, and downloads the current version', async ({
+  page,
+}) => {
+  await page.goto('/workspace');
+  await page.getByLabel('Choose a PDF or drop it here').setInputFiles(fixture('simple.pdf'));
+  const pages = page.getByRole('list', { name: 'Pages' });
+  await expect(pages.getByRole('img', { name: 'Page 1' })).toBeVisible();
+  const download = page.getByRole('button', { name: 'Download PDF' });
+  await expect(download).toBeVisible();
+
+  // Each tool's panel opens under the tool picker.
+  await page.getByRole('button', { name: 'Watermark', pressed: false }).click();
+  await expect(page.getByRole('heading', { name: 'Watermark', level: 2 })).toBeVisible();
+  await page.getByRole('button', { name: 'Apply' }).click();
+  await expect(page.getByText('Changes (1)')).toBeVisible();
+
+  await page.getByRole('button', { name: 'Numbers' }).click();
+  await expect(page.getByRole('heading', { name: 'Page numbers', level: 2 })).toBeVisible();
+  await page.getByRole('button', { name: 'Apply' }).click();
+  await expect(page.getByText('Changes (2)')).toBeVisible();
+
+  // Organize shows the page grid in place of the page view, and deletes a page.
+  await page.getByRole('button', { name: 'Organize' }).click();
+  await page.getByRole('button', { name: 'Delete page 3' }).click();
+  await page.getByRole('button', { name: 'Apply' }).click();
+  await expect(page.getByText('Changes (3)')).toBeVisible();
+  await expect(page.getByText('2 pages ·')).toBeVisible();
+
+  await page.getByRole('button', { name: 'Undo' }).click();
+  await expect(page.getByText('Changes (2)')).toBeVisible();
+  await expect(page.getByText('3 pages ·')).toBeVisible();
+  await page.getByRole('button', { name: 'Redo' }).click();
+  await expect(page.getByText('2 pages ·')).toBeVisible();
+
+  const [file] = await Promise.all([page.waitForEvent('download'), download.click()]);
+  expect(file.suggestedFilename()).toBe('simple-edited.pdf');
+  const bytes = await file.createReadStream().then(async (s) => {
+    const chunks: Buffer[] = [];
+    for await (const c of s) chunks.push(c as Buffer);
+    return Buffer.concat(chunks);
+  });
+  expect(bytes.subarray(0, 5).toString()).toBe('%PDF-');
+});
+
+test('reads scanned pages in place, and adds a password to the download only', async ({ page }) => {
+  await page.goto('/workspace');
+  await page.getByLabel('Choose a PDF or drop it here').setInputFiles(fixture('scanned.pdf'));
+  await page.getByRole('button', { name: 'OCR' }).click();
+  await page.getByRole('button', { name: 'Apply' }).click();
+  await expect(page.getByText('Changes (1)')).toBeVisible({ timeout: 45_000 });
+
+  await page.getByRole('button', { name: 'Protect' }).click();
+  await page.getByLabel('Password', { exact: true }).fill('correct horse');
+  // Half a password never downloads an unprotected file by mistake.
+  await expect(page.getByRole('button', { name: 'Download PDF' })).toBeDisabled();
+  await page.getByLabel('Type it again').fill('correct horse');
+  const [file] = await Promise.all([
+    page.waitForEvent('download'),
+    page.getByRole('button', { name: 'Download with password' }).click(),
+  ]);
+  const chunks: Buffer[] = [];
+  for await (const c of await file.createReadStream()) chunks.push(c as Buffer);
+  expect(Buffer.concat(chunks).toString('latin1')).toContain('/Encrypt');
+  // The open document is unchanged: no new version, and tools still work on it.
+  await expect(page.getByText('Changes (1)')).toBeVisible();
+});
+
+test('the pages stay on screen while a change is drawn', async ({ page }) => {
+  await page.goto('/workspace');
+  await page.getByLabel('Choose a PDF or drop it here').setInputFiles(fixture('simple.pdf'));
+  const first = page.getByRole('list', { name: 'Pages' }).getByRole('img', { name: 'Page 1' });
+  await expect(first).toBeVisible();
+  const before = await first.getAttribute('src');
+  await page.evaluate(() => {
+    const seen = { blank: false };
+    (window as unknown as { seen: typeof seen }).seen = seen;
+    const list = document.querySelector('.ws-pages')!;
+    new MutationObserver(() => {
+      if (!list.querySelector('img[src]')) seen.blank = true;
+    }).observe(list, { childList: true, subtree: true, attributes: true });
+  });
+  await page.getByRole('button', { name: 'Watermark' }).click();
+  await page.getByRole('button', { name: 'Apply' }).click();
+  await expect.poll(() => first.getAttribute('src')).not.toBe(before);
+  expect(
+    await page.evaluate(() => (window as unknown as { seen: { blank: boolean } }).seen.blank),
+  ).toBe(false);
+});
+
+async function downloaded(page: Page): Promise<PDFDocument> {
+  const pending = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Download PDF' }).click();
+  return PDFDocument.load(readFileSync(await (await pending).path()));
+}
+
+/** Which pages have a picture on them (simple.pdf has none of its own). */
+const picturesOn = (doc: PDFDocument) =>
+  doc
+    .getPages()
+    .map(
+      (p) => (p.node.Resources()?.lookupMaybe(PDFName.of('XObject'), PDFDict)?.keys() ?? []).length,
+    )
+    .map((n) => n > 0);
+
+const toolButton = (page: Page, name: string) =>
+  page
+    .getByRole('navigation', { name: 'Choose a tool' })
+    .getByRole('button', { name, exact: true });
+
+test('sign: drag the signature to another page, apply, and later changes are locked', async ({
+  page,
+}) => {
+  await page.goto('/workspace');
+  await page.getByLabel('Choose a PDF or drop it here').setInputFiles(fixture('simple.pdf'));
+  await expect(page.getByRole('img', { name: 'Page 2' })).toBeVisible();
+  await toolButton(page, 'Sign').click();
+  await expect(page.getByRole('note')).toContainText(
+    'not a certified or cryptographic e-signature',
+  );
+  await page.getByRole('radio', { name: 'Type' }).check();
+  await page.getByLabel('Your name').fill('Ada Lovelace');
+  const sig = page.getByRole('slider', { name: /Signature position/ });
+  await expect(sig).toHaveAttribute('aria-valuetext', /^Page 1,/);
+  await expect(page.getByText('Not in the download yet: the signature.')).toBeVisible();
+
+  // Bring the gap between pages 1 and 2 into view, then drag across it.
+  await page.getByRole('img', { name: 'Page 2' }).evaluate((el) => {
+    el.scrollIntoView({ block: 'center' });
+  });
+  await sig.evaluate((el) => el.scrollIntoView({ block: 'nearest' }));
+  const from = (await sig.boundingBox())!;
+  const pageTwo = (await page.getByRole('img', { name: 'Page 2' }).boundingBox())!;
+  await page.mouse.move(from.x + 10, from.y + from.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(pageTwo.x + 60, pageTwo.y + 40, { steps: 12 });
+  await page.mouse.up();
+  await expect(sig).toHaveAttribute('aria-valuetext', /^Page 2,/);
+  // Let go means let go: moving on doesn't carry it along.
+  const rested = await sig.getAttribute('aria-valuetext');
+  await page.mouse.move(pageTwo.x + 200, pageTwo.y + 90);
+  await expect(sig).toHaveAttribute('aria-valuetext', rested!);
+
+  // Keys and the size slider keep it whole on the page.
+  await sig.focus();
+  for (let i = 0; i < 30; i++) await page.keyboard.press('Shift+ArrowRight');
+  await page.getByLabel(/^Size:/).fill('60');
+  const shown = (await sig.boundingBox())!;
+  const on = (await page.getByRole('img', { name: 'Page 2' }).boundingBox())!;
+  expect(shown.x + shown.width).toBeLessThanOrEqual(on.x + on.width + 1);
+  expect(shown.y + shown.height).toBeLessThanOrEqual(on.y + on.height + 1);
+
+  await page.getByRole('button', { name: 'Apply' }).click();
+  await expect(page.getByText('Changes (1)')).toBeVisible();
+  await expect(sig).toHaveCount(0);
+  expect(picturesOn(await downloaded(page))).toEqual([false, true, false]);
+
+  // Signing is the last change: other tools are closed until it is undone.
+  await toolButton(page, 'Numbers').click();
+  await expect(page.locator('.ws-panel').getByText('Signing is the last change.')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Apply' })).toHaveCount(0);
+  await page.getByRole('button', { name: 'Undo' }).click();
+  await expect(page.getByRole('button', { name: 'Apply' })).toBeVisible();
+
+  // The signature is still there to use, now on every page, and more than once.
+  await toolButton(page, 'Sign').click();
+  await expect(sig).toBeVisible();
+  await page.getByLabel('Same place on every page').check();
+  await page.getByRole('button', { name: 'Apply' }).click();
+  await expect(page.getByText('Changes (1)')).toBeVisible();
+  expect(picturesOn(await downloaded(page))).toEqual([true, true, true]);
+  await page.getByRole('button', { name: 'Add another signature' }).click();
+  await expect(sig).toBeVisible();
+});
+
+test('fill form: on the page and in the list, kept until applied', async ({ page }) => {
+  await page.goto('/workspace');
+  await page.getByLabel('Choose a PDF or drop it here').setInputFiles(fixture('acroform.pdf'));
+  await toolButton(page, 'Fill form').click();
+
+  // The page and the list are the same fields.
+  const onPage = page.getByLabel('full_name, on page 1');
+  const inList = page.getByLabel('full_name', { exact: true });
+  await onPage.fill('Ada Lovelace');
+  await expect(inList).toHaveValue('Ada Lovelace');
+  await inList.fill('Ada King');
+  await expect(onPage).toHaveValue('Ada King');
+  await page.getByLabel('agree, on page 1').check();
+  await page.getByLabel('color, on page 1').selectOption('Blue');
+  await page.getByLabel('M: size, on page 1').check();
+  await expect(page.getByRole('radio', { name: 'M', exact: true })).toBeChecked();
+  await page.getByLabel('notes', { exact: true }).fill('First line\nSecond line');
+
+  // Each box on the page lies over the field's own box (72, 600, 300 x 24 on a 612 x 792 page).
+  const sheet = (await page.getByRole('img', { name: 'Page 1' }).boundingBox())!;
+  const field = (await onPage.boundingBox())!;
+  expect((field.x - sheet.x) / sheet.width).toBeCloseTo(72 / 612, 1);
+  expect((field.y - sheet.y) / sheet.height).toBeCloseTo((792 - 624) / 792, 1);
+
+  // Another tool's change keeps the answers, and the download says they aren't in it.
+  const missing = page.getByText('Not in the download yet: form answers.');
+  await expect(missing).toBeVisible();
+  await toolButton(page, 'Numbers').click();
+  await page.getByRole('button', { name: 'Apply' }).click();
+  await expect(page.getByText('Changes (1)')).toBeVisible();
+  await expect(missing).toBeVisible();
+  await toolButton(page, 'Fill form').click();
+  await expect(onPage).toHaveValue('Ada King');
+
+  await page.getByRole('button', { name: 'Apply' }).click();
+  await expect(page.getByText('Changes (2)')).toBeVisible();
+  await expect(missing).toHaveCount(0);
+  await expect(onPage).toHaveValue('Ada King');
+  const form = (await downloaded(page)).getForm();
+  expect(form.getTextField('full_name').getText()).toBe('Ada King');
+  expect(form.getCheckBox('agree').isChecked()).toBe(true);
+  expect(form.getDropdown('color').getSelected()).toEqual(['Blue']);
+  expect(form.getRadioGroup('size').getSelected()).toBe('M');
+  expect(form.getTextField('notes').getText()).toBe('First line\nSecond line');
+
+  // Undo brings back the empty form; Redo the answers.
+  await page.getByRole('button', { name: 'Undo' }).click();
+  await expect(onPage).toHaveValue('');
+  await page.getByRole('button', { name: 'Redo' }).click();
+  await expect(onPage).toHaveValue('Ada King');
+
+  await page.getByLabel(/^Flatten/).check();
+  await page.getByRole('button', { name: 'Apply' }).click();
+  await expect(page.getByText('This PDF has no form fields to fill in.')).toBeVisible();
+  expect((await downloaded(page)).getForm().getFields()).toHaveLength(0);
+});
+
+/** Click a button that downloads a file, and read what it saved. */
+async function fileFrom(page: Page, button: string) {
+  const pending = page.waitForEvent('download');
+  await page.getByRole('button', { name: button }).click();
+  const file = await pending;
+  return { name: file.suggestedFilename(), bytes: new Uint8Array(readFileSync(await file.path())) };
+}
+
+test('split: makes files from the current version, even when signed, and changes nothing', async ({
+  page,
+}) => {
+  await page.goto('/workspace');
+  await page.getByLabel('Choose a PDF or drop it here').setInputFiles(fixture('simple.pdf'));
+  await toolButton(page, 'Split').click();
+  const go = page.getByRole('button', { name: 'Split and download' });
+  await expect(go).toBeDisabled();
+  await page.getByRole('textbox', { name: 'Pages' }).fill('7');
+  await go.click();
+  await expect(page.getByRole('alert')).toContainText('goes past the last page');
+
+  // Before any change it keeps the file's own name.
+  await page.getByRole('textbox', { name: 'Pages' }).fill('3, 1');
+  const one = await fileFrom(page, 'Split and download');
+  expect(one.name).toBe('simple-pages-3,1.pdf');
+  expect((await PDFDocument.load(one.bytes)).getPageCount()).toBe(2);
+  await expect(page.getByRole('alert')).toHaveCount(0);
+  await expect(page.getByText(/^Downloaded simple-pages-3,1\.pdf \(/)).toBeVisible();
+  await expect(page.getByText(/^Changes/)).toHaveCount(0);
+
+  // Sign page 1, then split: signing doesn't close it, and the signature is in the first file.
+  await toolButton(page, 'Sign').click();
+  await page.getByRole('radio', { name: 'Type' }).check();
+  await page.getByLabel('Your name').fill('Ada Lovelace');
+  await page.getByRole('button', { name: 'Apply' }).click();
+  await expect(page.getByText('Changes (1)')).toBeVisible();
+  await toolButton(page, 'Split').click();
+  await page.getByLabel('Split every N pages').check();
+  await page.getByLabel('Pages per file').fill('1');
+  const zip = await fileFrom(page, 'Split and download');
+  expect(zip.name).toBe('simple-edited-split.zip');
+  const parts = Object.values(unzipSync(zip.bytes));
+  expect(parts).toHaveLength(3);
+  const signed = [];
+  for (const part of parts) signed.push(...picturesOn(await PDFDocument.load(part)));
+  expect(signed).toEqual([true, false, false]);
+  await expect(page.getByText('Changes (1)')).toBeVisible();
+});
+
+test('PDF to images: saves the current pages, and says what they leave out', async ({ page }) => {
+  await page.goto('/workspace');
+  await page.getByLabel('Choose a PDF or drop it here').setInputFiles(fixture('simple.pdf'));
+  await toolButton(page, 'Organize').click();
+  await page.getByRole('button', { name: 'Delete page 3' }).click();
+  await toolButton(page, 'Images').click();
+  // An arrangement that isn't applied isn't in the images, and nor is a password.
+  await expect(page.getByText('These files won’t have the new page order')).toBeVisible();
+  await toolButton(page, 'Organize').click();
+  await page.getByRole('button', { name: 'Apply' }).click();
+  await expect(page.getByText('Changes (1)')).toBeVisible();
+  await toolButton(page, 'Protect').click();
+  await page.getByLabel('Password', { exact: true }).fill('correct horse');
+  await toolButton(page, 'Images').click();
+  await expect(page.getByText('These files won’t have')).toHaveCount(0);
+  await expect(page.getByText('The password from Protect isn’t added')).toBeVisible();
+
+  await page.getByLabel('Resolution').selectOption('72');
+  const zip = await fileFrom(page, 'Download images');
+  expect(zip.name).toBe('simple-edited-images.zip');
+  expect(Object.keys(unzipSync(zip.bytes))).toEqual([
+    'simple-edited-page-1.png',
+    'simple-edited-page-2.png',
+  ]);
+
+  await page.getByLabel('Format').selectOption('jpeg');
+  await page.getByLabel('Only these pages (optional)').fill('2');
+  const jpg = await fileFrom(page, 'Download images');
+  expect(jpg.name).toBe('simple-edited-page-2.jpg');
+  expect([...jpg.bytes.subarray(0, 2)]).toEqual([0xff, 0xd8]);
+  await expect(page.getByText('Changes (1)')).toBeVisible();
+});
+
+/** Click page `n` (from 1) at fractions of it, once it is scrolled into view. */
+async function clickPage(page: Page, n: number, at: { x: number; y: number }) {
+  const sheet = page.getByRole('img', { name: `Page ${n}`, exact: true });
+  await sheet.evaluate((el, y) => {
+    const r = el.getBoundingClientRect();
+    document.querySelector('.ws-doc')!.scrollBy(0, r.top + r.height * y - innerHeight / 2);
+  }, at.y);
+  const b = (await sheet.boundingBox())!;
+  await page.mouse.click(b.x + b.width * at.x, b.y + b.height * at.y);
+}
+
+/** Where pdf-lib's file has text on page `n`, as pdf.js reads it (fractions from the top left). */
+async function textOn(doc: PDFDocument, n: number) {
+  const task = getDocument({ data: await doc.save(), verbosity: 0 });
+  const p = await (await task.promise).getPage(n);
+  const { width, height } = p.getViewport({ scale: 1 });
+  const found = (await p.getTextContent()).items.flatMap((it) =>
+    'str' in it && it.str.trim()
+      ? [{ text: it.str, x: it.transform[4] / width, y: 1 - it.transform[5] / height }]
+      : [],
+  );
+  await task.destroy();
+  return found;
+}
+
+test('edit: adds to any page in place, with one Undo for edits and applied changes', async ({
+  page,
+}) => {
+  await page.goto('/workspace');
+  await page.getByLabel('Choose a PDF or drop it here').setInputFiles(fixture('simple.pdf'));
+  await expect(page.getByRole('img', { name: 'Page 2' })).toBeVisible();
+  await toolButton(page, 'Edit').click();
+  const tools = page.getByRole('group', { name: 'Add to this page' });
+  const undo = page.getByRole('button', { name: 'Undo' });
+  const items = page.locator('.edit-item');
+  await expect(undo).toBeDisabled();
+
+  // Text typed straight onto page 2, while page 1 was the one worked on.
+  await tools.getByRole('button', { name: 'Text', exact: true }).click();
+  await clickPage(page, 2, { x: 0.3, y: 0.4 });
+  await page.keyboard.type('Second page');
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('heading', { name: 'Items on page 2' })).toBeVisible();
+
+  // An item on another page: one press picks it up and drags it.
+  await tools.getByRole('button', { name: 'Rectangle' }).click();
+  await clickPage(page, 1, { x: 0.5, y: 0.7 });
+  await expect(page.getByRole('heading', { name: 'Items on page 1' })).toBeVisible();
+  await expect(items).toHaveCount(2);
+  const words = items.filter({ hasText: 'Second page' });
+  await words.scrollIntoViewIfNeeded();
+  const from = (await words.boundingBox())!;
+  await page.mouse.move(from.x + 10, from.y + 8);
+  await page.mouse.down();
+  await page.mouse.move(from.x + 110, from.y + 58, { steps: 6 });
+  await page.mouse.up();
+  await expect(page.getByRole('heading', { name: 'Items on page 2' })).toBeVisible();
+  const to = (await words.boundingBox())!;
+  expect(to.x - from.x).toBeGreaterThan(80);
+
+  // Undo takes back the last edit, not an applied change.
+  await undo.click();
+  await expect.poll(async () => Math.round((await words.boundingBox())!.x - from.x)).toBe(0);
+  await page.getByRole('button', { name: 'Redo' }).click();
+  await expect.poll(async () => Math.round((await words.boundingBox())!.x - to.x)).toBe(0);
+
+  // Edits wait while files are made from the PDF, and are applied before the pages change.
+  await expect(page.getByText('Not in the download yet: the new edits.')).toBeVisible();
+  await toolButton(page, 'Split').click();
+  await expect(page.getByText('These files won’t have the new edits')).toBeVisible();
+  await toolButton(page, 'Organize').click();
+  await expect(
+    page.locator('.ws-panel').getByText('Apply your edits first.', { exact: false }),
+  ).toBeVisible();
+  await expect(undo).toBeDisabled();
+  await page.getByRole('button', { name: 'Back to Edit' }).click();
+  await expect(items).toHaveCount(2);
+  const sheet = (await page.getByRole('img', { name: 'Page 2' }).boundingBox())!;
+  const shown = (await words.boundingBox())!;
+  await page.getByRole('button', { name: 'Apply' }).click();
+  await expect(page.getByText('Changes (1)')).toBeVisible();
+  await expect(items).toHaveCount(0);
+
+  // The words are in the file, on that page, where they were put.
+  const doc = await downloaded(page);
+  expect((await textOn(doc, 1)).map((t) => t.text)).not.toContain('Second page');
+  const placed = (await textOn(doc, 2)).find((t) => t.text === 'Second page')!;
+  expect(placed.x).toBeCloseTo((shown.x - sheet.x) / sheet.width, 2);
+  expect(Math.abs(placed.y - (shown.y - sheet.y) / sheet.height)).toBeLessThan(0.03);
+
+  // Now Undo is about the applied change.
+  await undo.click();
+  await expect(page.getByText('Changes (0)')).toBeVisible();
+  await page.getByRole('button', { name: 'Redo' }).click();
+  await expect(page.getByText('Changes (1)')).toBeVisible();
+});
+
+test('edit: buttons add to the page in view, and other tools can apply waiting edits', async ({
+  page,
+}) => {
+  await page.goto('/workspace');
+  await page.getByLabel('Choose a PDF or drop it here').setInputFiles(fixture('simple.pdf'));
+  await toolButton(page, 'Edit').click();
+  await page.getByRole('img', { name: 'Page 3' }).scrollIntoViewIfNeeded();
+  await page.getByRole('img', { name: 'Page 3' }).evaluate((el) => {
+    el.scrollIntoView({ block: 'center' });
+  });
+  await page.getByRole('button', { name: 'Today’s date' }).click();
+  await expect(page.getByRole('heading', { name: 'Items on page 3' })).toBeVisible();
+  // An empty text box can't be applied, from Edit or from another tool.
+  await page.locator('#edit-text').fill('');
+  await expect(page.getByRole('button', { name: 'Apply' })).toBeDisabled();
+  await toolButton(page, 'Watermark').click();
+  await expect(page.getByRole('button', { name: 'Apply edits' })).toBeDisabled();
+  await page.getByRole('button', { name: 'Back to Edit' }).click();
+  await page.locator('#edit-text').fill('Dated');
+  await toolButton(page, 'Watermark').click();
+  // Once applied, the edits never come back as waiting, not even for a frame while the new
+  // pages are drawn (that once moved Download away mid-click).
+  await page.evaluate(() => {
+    const w = window as unknown as { stale: string[] };
+    w.stale = [];
+    let applied = false;
+    // Each change is checked as it was made: React may put things back in the same task.
+    const check = (records: MutationRecord[]) => {
+      for (const r of records) {
+        const text = [...r.addedNodes].map((n) => n.textContent ?? '').join(' ');
+        if (/Changes \(1\)|^\(1\)$|^1$/.test(text)) applied = true;
+        if (applied && /Apply your edits first|Not in the download yet/.test(text))
+          w.stale.push(text.slice(0, 80));
+      }
+      if (document.querySelector('.ws-changes')) applied = true;
+    };
+    new MutationObserver(check).observe(document.body, {
+      subtree: true,
+      childList: true,
+      characterData: true,
+    });
+  });
+  await page.getByRole('button', { name: 'Apply edits' }).click();
+  await expect(page.getByText('Changes (1)')).toBeVisible();
+  await expect(page.getByText('Updating pages…')).toHaveCount(0);
+  expect(await page.evaluate(() => (window as unknown as { stale: string[] }).stale)).toEqual([]);
+  // The tool that was waiting opens.
+  await expect(page.getByRole('button', { name: 'Apply', exact: true })).toBeEnabled();
+  expect((await textOn(await downloaded(page), 3)).map((t) => t.text)).toContain('Dated');
+});
+
+test('edit: Undo right after Apply doesn’t bring the edits back as waiting', async ({ page }) => {
+  await page.goto('/workspace');
+  await page.getByLabel('Choose a PDF or drop it here').setInputFiles(fixture('simple.pdf'));
+  await toolButton(page, 'Edit').click();
+  await page.getByRole('button', { name: 'Today’s date' }).click();
+  await expect(page.locator('.edit-item')).toBeVisible();
+  // Undo in the very frame the change lands, before the new pages are drawn.
+  await page.evaluate(async () => {
+    const button = (name: string) =>
+      [...document.querySelectorAll('button')].find((b) => b.textContent?.trim() === name)!;
+    button('Apply').click();
+    while (!document.querySelector('.ws-changes')) await new Promise(requestAnimationFrame);
+    button('Undo').click();
+  });
+  await expect(page.getByText('Changes (0)')).toBeVisible();
+  await expect(page.locator('.edit-item')).toHaveCount(0);
+  await expect(page.getByText('Not in the download yet')).toHaveCount(0);
+  await toolButton(page, 'Watermark').click();
+  await expect(page.getByRole('button', { name: 'Apply', exact: true })).toBeVisible();
+});
+
+test('edit: a cover is never called a removal, and the download says so', async ({ page }) => {
+  await page.goto('/workspace');
+  await page.getByLabel('Choose a PDF or drop it here').setInputFiles(fixture('acroform.pdf'));
+  await toolButton(page, 'Edit').click();
+  await page
+    .getByRole('group', { name: 'Add to this page' })
+    .getByRole('button', { name: 'Cover' })
+    .click();
+  await clickPage(page, 1, { x: 0.3, y: 0.23 });
+  await page.getByRole('button', { name: 'Apply' }).click();
+  await expect(page.getByText('Changes (1)')).toBeVisible();
+  await expect(
+    page.getByText('2 form fields, comments or links overlap cover boxes.'),
+  ).toBeVisible();
+  const caveat = page.locator('.ws-download').getByText('A cover box only hides what is under it.');
+  await expect(caveat).toBeVisible();
+  await page.getByText('Changes (1)').click();
+  await expect(
+    page.getByRole('button', { name: 'Covered area, page 1 (covers, does not remove)' }),
+  ).toBeVisible();
+  await page.getByRole('button', { name: 'Undo' }).click();
+  await expect(caveat).toHaveCount(0);
+
+  // Signing closes Edit, like the other tools that change the PDF.
+  await toolButton(page, 'Sign').click();
+  await page.getByRole('radio', { name: 'Type' }).check();
+  await page.getByLabel('Your name').fill('Ada Lovelace');
+  await page.getByRole('button', { name: 'Apply' }).click();
+  await expect(page.getByText('Changes (1)')).toBeVisible();
+  await toolButton(page, 'Edit').click();
+  await expect(page.locator('.ws-panel').getByText('Signing is the last change.')).toBeVisible();
+  await expect(page.getByRole('group', { name: 'Add to this page' })).toHaveCount(0);
+});
+
+test('asks before leaving with answers that were never applied', async ({ page }) => {
+  await page.goto('/workspace');
+  await page.getByLabel('Choose a PDF or drop it here').setInputFiles(fixture('acroform.pdf'));
+  await toolButton(page, 'Fill form').click();
+  await page.getByLabel('full_name, on page 1').fill('Ada');
+  const asked = page.waitForEvent('dialog');
+  const click = page.getByRole('link', { name: 'Edit', exact: true }).click();
+  await (await asked).dismiss();
+  await click;
+  await expect(page).toHaveURL((url) => url.pathname === '/workspace');
+  await expect(page.getByLabel('full_name, on page 1')).toHaveValue('Ada');
+});
+
+test('asks before leaving with changes', async ({ page }) => {
+  await page.goto('/workspace');
+  await page.getByLabel('Choose a PDF or drop it here').setInputFiles(fixture('simple.pdf'));
+  await page.getByRole('button', { name: 'Numbers' }).click();
+  await page.getByRole('button', { name: 'Apply' }).click();
+  await expect(page.getByText('Changes (1)')).toBeVisible();
+  page.once('dialog', (d) => void d.dismiss());
+  await page.getByRole('link', { name: 'Edit', exact: true }).click();
+  await expect(page).toHaveURL(/\/workspace$/);
+  await expect(page.getByText('Changes (1)')).toBeVisible();
+});
+
+for (const width of [1280, 320]) {
+  for (const tool of [
+    'Watermark',
+    'Sign',
+    'Fill form',
+    'Split',
+    'Images',
+    'Edit',
+    'Merge',
+    'Add images',
+  ]) {
+    test(`no axe violations or sideways scroll with ${tool} open at ${width}px`, async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width, height: 800 });
+      await page.goto('/workspace');
+      await page.getByLabel('Choose a PDF or drop it here').setInputFiles(fixture('acroform.pdf'));
+      await expect(page.getByRole('img', { name: 'Page 1' })).toBeVisible();
+      await toolButton(page, tool).click();
+      if (tool === 'Sign') {
+        await page.getByRole('radio', { name: 'Type' }).check();
+        await page.getByLabel('Your name').fill('Ada Lovelace');
+        await expect(page.getByRole('slider', { name: /Signature position/ })).toBeVisible();
+      }
+      if (tool === 'Fill form')
+        await page.getByLabel('full_name', { exact: true }).fill('Ada Lovelace');
+      if (tool === 'Edit') {
+        await page.getByRole('button', { name: 'Today’s date' }).click();
+        await expect(page.locator('.edit-item')).toBeVisible();
+      }
+      await page.evaluate(() =>
+        Promise.all(document.getAnimations().map((a) => a.finished.catch(() => undefined))),
+      );
+      const results = await new AxeBuilder({ page })
+        .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
+        .options({ resultTypes: ['violations'] })
+        .analyze();
+      expect(results.violations).toEqual([]);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(
+        width,
+      );
+    });
+  }
+}
+
+test('every header tab fits the screen, down to 320px', async ({ page }) => {
+  await page.goto('/workspace');
+  const tabs = page.getByRole('banner').locator('.tab-link');
+  await expect(tabs).toHaveCount(5);
+  for (const width of [
+    320, 340, 360, 375, 390, 400, 412, 430, 441, 480, 520, 545, 600, 641, 768, 800, 808, 900,
+  ]) {
+    await page.setViewportSize({ width, height: 800 });
+    const right = await tabs.last().evaluate((el) => el.getBoundingClientRect().right);
+    expect(right, `at ${width}px`).toBeLessThanOrEqual(width);
+    const toggle = (await page.getByRole('button', { name: /^Switch to/ }).boundingBox())!;
+    expect(toggle.x + toggle.width, `theme button at ${width}px`).toBeLessThanOrEqual(width);
+  }
+});
+
+test('edit: pasting into a settings field stays in it', async ({ page }) => {
+  await page.goto('/workspace');
+  await page.getByLabel('Choose a PDF or drop it here').setInputFiles(fixture('simple.pdf'));
+  await toolButton(page, 'Edit').click();
+  await page.getByRole('button', { name: 'Today’s date' }).click();
+  await expect(page.getByRole('heading', { name: 'Items on page 1' })).toBeVisible();
+  await page.getByRole('img', { name: 'Page 3' }).evaluate((el) => {
+    el.scrollIntoView({ block: 'center' });
+  });
+  await page.locator('#edit-text').focus();
+  await page.keyboard.press('ControlOrMeta+V');
+  await expect(page.getByRole('heading', { name: 'Items on page 1' })).toBeVisible();
+  await expect(page.locator('#edit-text')).toBeFocused();
+  // The cover caveat is always in the panel, not only while a cover is selected.
+  await expect(page.getByText('A cover box only hides what is under it.')).toBeVisible();
+});
+
+test('a closed tool says why out loud, and Changes reads out what was undone', async ({ page }) => {
+  await page.goto('/workspace');
+  await page.getByLabel('Choose a PDF or drop it here').setInputFiles(fixture('simple.pdf'));
+  await toolButton(page, 'Edit').click();
+  await page.getByRole('button', { name: 'Today’s date' }).click();
+  await toolButton(page, 'Watermark').click();
+  await expect(page.getByRole('status').filter({ hasText: 'Apply your edits first' })).toHaveCount(
+    1,
+  );
+  await page.getByRole('button', { name: 'Apply edits' }).click();
+  await expect(page.getByText('Changes (1)')).toBeVisible();
+  await page.getByRole('button', { name: 'Undo' }).click();
+  await page.getByText('Changes (0)').click();
+  await expect(page.getByRole('button', { name: /^Added Text .*\(undone\)$/ })).toBeVisible();
+});
+
+test('asks before leaving with a signature that was never applied', async ({ page }) => {
+  await page.goto('/workspace');
+  await page.getByLabel('Choose a PDF or drop it here').setInputFiles(fixture('simple.pdf'));
+  await toolButton(page, 'Sign').click();
+  await page.getByRole('radio', { name: 'Type' }).check();
+  await page.getByLabel('Your name').fill('Ada Lovelace');
+  page.once('dialog', (d) => void d.dismiss());
+  await page.getByRole('link', { name: 'Edit', exact: true }).click();
+  await expect(page).toHaveURL(/\/workspace$/);
+});
+
+test('edit: the page is quiet while nothing happens', async ({ page }) => {
+  await page.goto('/workspace');
+  await page.getByLabel('Choose a PDF or drop it here').setInputFiles(fixture('simple.pdf'));
+  await toolButton(page, 'Edit').click();
+  await page.getByRole('button', { name: 'Today’s date' }).click();
+  await expect(page.locator('.edit-item')).toBeVisible();
+  // Also with the editor hidden behind a tool that works alongside waiting edits.
+  for (const tool of ['Edit', 'Split']) {
+    if (tool !== 'Edit') await toolButton(page, tool).click();
+    await page.waitForTimeout(300);
+    const changes = await page.evaluate(
+      () =>
+        new Promise<number>((resolve) => {
+          let n = 0;
+          const seen = new MutationObserver((records) => (n += records.length));
+          seen.observe(document.body, { subtree: true, childList: true, attributes: true });
+          setTimeout(() => {
+            seen.disconnect();
+            resolve(n);
+          }, 1000);
+        }),
+    );
+    expect(changes, `with ${tool} open`).toBeLessThan(20);
+  }
+});
+
+test('home: “Add your PDF” opens the file in the workspace', async ({ page }) => {
+  await page.goto('/');
+  const add = page.getByRole('button', { name: 'Add your PDF' });
+  await expect(add).toHaveClass(/button-primary/);
+  const chooser = page.waitForEvent('filechooser');
+  await add.click();
+  await (await chooser).setFiles(fixture('simple.pdf'));
+  await expect(page).toHaveURL(/\/workspace$/);
+  await expect(page.getByRole('heading', { name: 'Workspace: simple.pdf' })).toBeVisible();
+  await expect(page.getByRole('img', { name: 'Page 3' })).toBeVisible();
+  // Not a PDF: the workspace says so instead of opening it.
+  await page.goto('/');
+  const again = page.waitForEvent('filechooser');
+  await page.getByRole('button', { name: 'Add your PDF' }).click();
+  await (
+    await again
+  ).setFiles({ name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('hi') });
+  await expect(page).toHaveURL(/\/workspace$/);
+  await expect(page.getByRole('alert')).toContainText('notes.txt');
+  await expect(page.getByLabel('Choose a PDF or drop it here')).toBeVisible();
+});
+
+// ---------- Removal in the workspace (docs/plans/single-page-workspace.md, 4.3) ----------
+
+/** A PDF with one page per content stream given, in Helvetica as /F1. */
+async function rawPdf(pages: string[]): Promise<Buffer> {
+  const { StandardFonts } = await import('pdf-lib');
+  const doc = await PDFDocument.create();
+  const ctx = doc.context;
+  const font = await doc.embedFont(StandardFonts.Helvetica);
+  for (const content of pages) {
+    const p = doc.addPage([612, 792]);
+    p.node.set(PDFName.of('Contents'), ctx.register(ctx.stream(new TextEncoder().encode(content))));
+    p.node.set(PDFName.of('Resources'), ctx.obj({ Font: { F1: font.ref } }));
+  }
+  return Buffer.from(await doc.save());
+}
+
+/** A file whose page list names page 1 with the wrong generation: readers may disagree. */
+async function wrongGeneration(): Promise<Buffer> {
+  const { PDFArray, PDFRef } = await import('pdf-lib');
+  const doc = await PDFDocument.load(await rawPdf([SECRET, 'BT /F1 14 Tf 72 500 Td (Two) Tj ET']));
+  const first = doc.getPages()[0]!.ref;
+  const pages = doc.context.lookup(doc.catalog.get(PDFName.of('Pages')), PDFDict);
+  pages.lookup(PDFName.of('Kids'), PDFArray).set(0, PDFRef.of(first.objectNumber, 3));
+  return Buffer.from(await doc.save({ useObjectStreams: true }));
+}
+
+const SECRET =
+  'BT /F1 14 Tf 72 700 Td (SECRET 4711) Tj ET BT /F1 14 Tf 72 500 Td (Keep this) Tj ET';
+
+async function textOf(bytes: Uint8Array, n: number): Promise<string> {
+  const task = getDocument({ data: new Uint8Array(bytes), verbosity: 0 });
+  const content = await (await (await task.promise).getPage(n)).getTextContent();
+  await task.destroy();
+  return content.items.map((it) => ('str' in it ? it.str : '')).join(' ');
+}
+
+const openBytes = async (page: Page, name: string, buffer: Buffer) => {
+  await page.goto('/workspace');
+  await page
+    .getByLabel('Choose a PDF or drop it here')
+    .setInputFiles({ name, mimeType: 'application/pdf', buffer });
+  await expect(page.getByRole('img', { name: 'Page 1' })).toBeVisible();
+};
+
+const panel = (page: Page) => page.locator('.ws-panel');
+
+async function removeExisting(page: Page, label: string) {
+  await panel(page)
+    .getByRole('group', { name: 'Hide or remove' })
+    .getByRole('button', { name: 'Existing text', exact: true })
+    .click();
+  await panel(page)
+    .getByRole('list', { name: 'Text on this page' })
+    .getByRole('button', { name: label })
+    .first()
+    .click();
+  await page.locator('#edit-properties').getByRole('button', { name: 'Remove' }).click();
+}
+
+const savedBytes = async (pending: Promise<import('@playwright/test').Download>) =>
+  new Uint8Array(readFileSync(await (await pending).path()));
+
+test('edit: removes text already on the page of a changed version, checked there', async ({
+  page,
+}) => {
+  await page.goto('/workspace');
+  await page.getByLabel('Choose a PDF or drop it here').setInputFiles(fixture('simple.pdf'));
+  // A change first, so the removal is made on a version, not on the file as opened.
+  await toolButton(page, 'Watermark').click();
+  await page.getByRole('button', { name: 'Apply' }).click();
+  await expect(page.getByText('Changes (1)')).toBeVisible();
+
+  await toolButton(page, 'Edit').click();
+  // The short line about what removal reaches is always there while Edit is open.
+  await expect(panel(page).getByText('Neither is certified redaction.')).toBeVisible();
+  await removeExisting(page, 'Hello from page 1');
+  await page.getByRole('button', { name: 'Apply' }).click();
+  await expect(page.getByText('Changes (2)')).toBeVisible({ timeout: 30_000 });
+  await expect(
+    panel(page).getByText('read back by Paperhold and by a second PDF reader'),
+  ).toBeVisible();
+  await page.getByText('Changes (2)').click();
+  await expect(page.getByRole('button', { name: 'Removed text, page 1' })).toBeVisible();
+  await expect(page.locator('.ws-download')).toContainText('Neither is certified redaction.');
+  // With Changes open, Download stays on a short screen.
+  const button = (await page.getByRole('button', { name: 'Download PDF' }).boundingBox())!;
+  expect(button.y + button.height).toBeLessThanOrEqual(page.viewportSize()!.height);
+
+  // "Hello" and "page" are on the other pages too, so the download waits for a second choice.
+  await page.getByRole('button', { name: 'Download PDF' }).click();
+  await expect(page.locator('.ws-download').getByRole('alert')).toContainText(
+    'Words you removed can still be read in simple-edited.pdf: page 2; page 3.',
+  );
+  const bytes = await savedBytes(
+    Promise.all([
+      page.waitForEvent('download'),
+      page.getByRole('button', { name: 'Download anyway' }).click(),
+    ]).then(([d]) => d),
+  );
+  expect(await textOf(bytes, 1)).not.toContain('Hello from page 1');
+  expect(await textOf(bytes, 2)).toContain('Hello from page 2');
+
+  // Undoing past the removal says so, and the download is the version from before it.
+  await page.getByRole('button', { name: 'Undo' }).click();
+  await expect(
+    page.getByRole('status').filter({ hasText: 'Undone: Removed text, page 1.' }),
+  ).toHaveCount(1);
+  await expect(page.locator('.ws-download')).not.toContainText('certified redaction');
+});
+
+test('edit: a redaction box takes out the text under it', async ({ page }) => {
+  await openBytes(page, 'r.pdf', await rawPdf([SECRET]));
+  await toolButton(page, 'Edit').click();
+  await panel(page)
+    .getByRole('group', { name: 'Add to this page' })
+    .getByRole('button', { name: 'Redact area', exact: true })
+    .click();
+  const s = (await page.locator('.edit-stage').first().boundingBox())!;
+  await page.mouse.move(s.x + s.width * 0.1, s.y + s.height * 0.085);
+  await page.mouse.down();
+  await page.mouse.move(s.x + s.width * 0.32, s.y + s.height * 0.13, { steps: 5 });
+  await page.mouse.up();
+  await expect(page.getByText('One piece of text is under the box.')).toBeVisible();
+  await page.getByRole('button', { name: 'Apply' }).click();
+  await expect(page.getByText('Changes (1)')).toBeVisible({ timeout: 30_000 });
+  await page.getByText('Changes (1)').click();
+  await expect(page.getByRole('button', { name: 'Redacted area, page 1' })).toBeVisible();
+  const [d] = await Promise.all([
+    page.waitForEvent('download'),
+    page.getByRole('button', { name: 'Download PDF' }).click(),
+  ]);
+  const text = await textOf(await savedBytes(Promise.resolve(d)), 1);
+  expect(text).not.toContain('SECRET');
+  expect(text).toContain('Keep this');
+});
+
+test('download: removed words still readable elsewhere are said before anything is saved', async ({
+  page,
+}) => {
+  // A visible line, a hidden (OCR-style) copy of it, and a copy on page 2.
+  await openBytes(
+    page,
+    'ocr.pdf',
+    await rawPdf([
+      'BT /F1 18 Tf 72 700 Td (VISIBLESECRET) Tj ET\nBT 3 Tr /F1 18 Tf 72 690 Td (VISIBLESECRET) Tj ET',
+      'BT /F1 12 Tf 72 300 Td (VISIBLESECRET) Tj ET',
+    ]),
+  );
+  await toolButton(page, 'Edit').click();
+  await removeExisting(page, 'VISIBLESECRET');
+  await page.getByRole('button', { name: 'Apply' }).click();
+  await expect(page.getByText('Changes (1)')).toBeVisible({ timeout: 30_000 });
+  await expect(
+    panel(page).getByText('The same words can still be read on pages 1, 2.'),
+  ).toBeVisible();
+
+  let saved = 0;
+  page.on('download', () => saved++);
+  await page.getByRole('button', { name: 'Download PDF' }).click();
+  const warning = page.locator('.ws-download').getByRole('alert');
+  await expect(warning).toContainText(
+    'Words you removed can still be read in ocr-edited.pdf: page 1; page 2.',
+  );
+  expect(saved).toBe(0);
+  const [d] = await Promise.all([
+    page.waitForEvent('download'),
+    page.getByRole('button', { name: 'Download anyway' }).click(),
+  ]);
+  expect(d.suggestedFilename()).toBe('ocr-edited.pdf');
+  await expect(warning).toHaveCount(0);
+
+  // Split checks each file it makes, and names it.
+  await toolButton(page, 'Split').click();
+  await page.getByLabel('Split every N pages').check();
+  await page.getByRole('button', { name: 'Split and download' }).click();
+  await expect(panel(page).getByRole('alert')).toContainText(
+    'ocr-edited-pages-1.pdf, page 1; ocr-edited-pages-2.pdf, page 1.',
+  );
+  expect(saved).toBe(1);
+  const [zip] = await Promise.all([
+    page.waitForEvent('download'),
+    panel(page).getByRole('button', { name: 'Download anyway' }).click(),
+  ]);
+  const files = unzipSync(await savedBytes(Promise.resolve(zip)));
+  expect(Object.keys(files).sort()).toEqual(['ocr-edited-pages-1.pdf', 'ocr-edited-pages-2.pdf']);
+});
+
+test('edit: a file read in more than one way keeps its removal tools, saying why they are off', async ({
+  page,
+}) => {
+  await openBytes(page, 'two.pdf', await wrongGeneration());
+  await expect(panel(page).getByRole('note')).toContainText(
+    'This file can be read in more than one way',
+  );
+  await toolButton(page, 'Edit').click();
+  const group = panel(page).getByRole('group', { name: 'Hide or remove' });
+  for (const name of ['Redact area', 'Existing text']) {
+    const button = group.getByRole('button', { name, exact: true });
+    await expect(button).toHaveAttribute('aria-disabled', 'true');
+    await expect(button).toHaveAccessibleDescription(/can be read in more than one way/);
+    // aria-disabled, so it stays in the tab order: activating it goes to the reason.
+    await button.focus();
+    await page.keyboard.press('Enter');
+    await expect(page.locator('#edit-removal-off')).toBeFocused();
+  }
+  await expect(page.locator('.edit-run')).toHaveCount(0);
+  // Adding still works.
+  await panel(page).getByRole('button', { name: 'Today’s date' }).click();
+  await page.getByRole('button', { name: 'Apply' }).click();
+  await expect(page.getByText('Changes (1)')).toBeVisible();
+  // A version saved again by a change may read one way only, but the file was decided on as
+  // opened (R2): otherwise any change would launder it.
+  await expect(group.getByRole('button', { name: 'Existing text', exact: true })).toHaveAttribute(
+    'aria-disabled',
+    'true',
+  );
+});
+
+// Review of the workspace removal, blocker 1: text typed later must not hide a copy left behind.
+test('download: a later watermark with a removed word still leaves the copy found', async ({
+  page,
+}) => {
+  await openBytes(
+    page,
+    'w.pdf',
+    await rawPdf([
+      'BT /F1 18 Tf 72 700 Td (SECRET 4711) Tj ET',
+      'BT 3 Tr /F1 12 Tf 72 300 Td (SECRET) Tj ET BT 3 Tr /F1 12 Tf 150 300 Td (4711) Tj ET',
+    ]),
+  );
+  await toolButton(page, 'Edit').click();
+  await removeExisting(page, 'SECRET 4711');
+  await page.getByRole('button', { name: 'Apply' }).click();
+  await expect(page.getByText('Changes (1)')).toBeVisible({ timeout: 30_000 });
+  await toolButton(page, 'Watermark').click();
+  await panel(page).getByLabel('Text', { exact: true }).fill('SECRET');
+  await page.getByRole('button', { name: 'Apply' }).click();
+  await expect(page.getByText('Changes (2)')).toBeVisible();
+  let saved = 0;
+  page.on('download', () => saved++);
+  await page.getByRole('button', { name: 'Download PDF' }).click();
+  await expect(page.locator('.ws-download').getByRole('alert')).toContainText('page 2');
+  expect(saved).toBe(0);
+});
+
+// Blocker 2: "Download anyway" saves the download as it is asked for now, password included.
+test('download: a held file is made again when the password changes', async ({ page }) => {
+  await openBytes(
+    page,
+    'p.pdf',
+    await rawPdf([
+      'BT /F1 18 Tf 72 700 Td (VISIBLESECRET) Tj ET',
+      'BT /F1 12 Tf 72 300 Td (VISIBLESECRET) Tj ET',
+    ]),
+  );
+  await toolButton(page, 'Edit').click();
+  await removeExisting(page, 'VISIBLESECRET');
+  await page.getByRole('button', { name: 'Apply' }).click();
+  await expect(page.getByText('Changes (1)')).toBeVisible({ timeout: 30_000 });
+  await page.getByRole('button', { name: 'Download PDF' }).click();
+  const anyway = page.locator('.ws-download').getByRole('button', { name: 'Download anyway' });
+  await expect(anyway).toBeVisible();
+
+  await toolButton(page, 'Protect').click();
+  await panel(page).getByLabel('Password', { exact: true }).fill('pw-one');
+  // Half typed: the held file is not what would download, so it goes.
+  await expect(anyway).toHaveCount(0);
+  await panel(page).getByLabel('Type it again').fill('pw-one');
+  await page.getByRole('button', { name: 'Download with password' }).click();
+  const [d] = await Promise.all([page.waitForEvent('download'), anyway.click()]);
+  const bytes = readFileSync(await d.path());
+  expect(bytes.toString('latin1')).toContain('/Encrypt');
+});
+
+// ---------- Merge and Images to PDF in the workspace ----------
+
+const pageCount = async (bytes: Uint8Array) => (await PDFDocument.load(bytes)).getPageCount();
+
+test('merge: adds another PDF’s pages at the end, and Undo takes them out', async ({ page }) => {
+  await page.goto('/workspace');
+  await page.getByLabel('Choose a PDF or drop it here').setInputFiles(fixture('simple.pdf'));
+  await expect(page.getByText('3 pages ·')).toBeVisible();
+  await toolButton(page, 'Merge').click();
+  await panel(page)
+    .getByLabel('Choose PDFs or drop them here')
+    .setInputFiles(fixture('acroform.pdf'));
+  await expect(page.getByText('Not in the download yet: the PDFs to add.')).toBeVisible();
+  await page.getByRole('button', { name: 'Apply' }).click();
+  await expect(page.getByText('Changes (1)')).toBeVisible();
+  const after = await pageCount(new Uint8Array(readFileSync(fixture('acroform.pdf'))));
+  await expect(page.getByText(`${3 + after} pages ·`)).toBeVisible();
+  await page.getByText('Changes (1)').click();
+  await expect(page.getByRole('button', { name: 'Added acroform.pdf, at the end' })).toBeVisible();
+  await page.getByRole('button', { name: 'Undo' }).click();
+  await expect(page.getByText('3 pages ·')).toBeVisible();
+});
+
+test('add images: each picture becomes a page, before the first page', async ({ page }) => {
+  await page.goto('/workspace');
+  await page.getByLabel('Choose a PDF or drop it here').setInputFiles(fixture('simple.pdf'));
+  await expect(page.getByText('3 pages ·')).toBeVisible();
+  await toolButton(page, 'Add images').click();
+  await expect(page.getByRole('heading', { name: 'Images to PDF', level: 2 })).toBeVisible();
+  await panel(page)
+    .getByLabel('Choose images or drop them here')
+    .setInputFiles([fixture('graphic.png'), fixture('photo.jpg')]);
+  await panel(page).getByLabel('Before the first page').check();
+  await page.getByRole('button', { name: 'Apply' }).click();
+  await expect(page.getByText('5 pages ·')).toBeVisible();
+  const doc = await downloaded(page);
+  expect(doc.getPageCount()).toBe(5);
+  expect(picturesOn(doc).slice(0, 3)).toEqual([true, true, false]);
+});
+
+test('open: several PDFs open as one, and images open as a new PDF', async ({ page }) => {
+  await page.goto('/workspace');
+  await page
+    .getByLabel('Choose a PDF or drop it here')
+    .setInputFiles([fixture('simple.pdf'), fixture('simple.pdf')]);
+  await expect(page.getByRole('heading', { name: 'Workspace: merged.pdf' })).toBeAttached();
+  await expect(page.getByText('6 pages ·')).toBeVisible();
+  await page.getByRole('button', { name: 'Close file' }).click();
+  await page
+    .getByLabel('Choose a PDF or drop it here')
+    .setInputFiles([fixture('graphic.png'), fixture('photo.jpg')]);
+  await expect(page.getByRole('heading', { name: 'Workspace: images.pdf' })).toBeAttached();
+  await expect(page.getByText('2 pages ·')).toBeVisible();
+});
+
+test('merge: an added PDF read in more than one way turns removal off for the session', async ({
+  page,
+}) => {
+  await page.goto('/workspace');
+  await page.getByLabel('Choose a PDF or drop it here').setInputFiles(fixture('simple.pdf'));
+  await toolButton(page, 'Edit').click();
+  const existing = panel(page)
+    .getByRole('group', { name: 'Hide or remove' })
+    .getByRole('button', { name: 'Existing text', exact: true });
+  await expect(existing).not.toHaveAttribute('aria-disabled', 'true');
+  await toolButton(page, 'Merge').click();
+  await panel(page)
+    .getByLabel('Choose PDFs or drop them here')
+    .setInputFiles({
+      name: 'two.pdf',
+      mimeType: 'application/pdf',
+      buffer: await wrongGeneration(),
+    });
+  await page.getByRole('button', { name: 'Apply' }).click();
+  await expect(page.getByText('Changes (1)')).toBeVisible();
+  // Said at once, in the Merge panel too.
+  await expect(panel(page).getByRole('note')).toContainText(
+    'two.pdf can be read in more than one way',
+  );
+  await expect(page.getByRole('status').filter({ hasText: 'applied.' })).toContainText(
+    'two.pdf can be read in more than one way',
+  );
+  // Undoing the merge doesn't bring removal back: the file was in the session (R2).
+  await page.getByRole('button', { name: 'Undo' }).click();
+  await toolButton(page, 'Edit').click();
+  await expect(existing).toHaveAttribute('aria-disabled', 'true');
+  await expect(page.locator('#edit-removal-off')).toContainText(
+    'two.pdf can be read in more than one way',
+  );
+});
+
+test('merge after a removal: the scope line says so, and added copies are found', async ({
+  page,
+}) => {
+  await page.goto('/workspace');
+  await page.getByLabel('Choose a PDF or drop it here').setInputFiles(fixture('simple.pdf'));
+  await toolButton(page, 'Edit').click();
+  await removeExisting(page, 'Hello from page 1');
+  await page.getByRole('button', { name: 'Apply' }).click();
+  await expect(page.getByText('Changes (1)')).toBeVisible({ timeout: 30_000 });
+  await toolButton(page, 'Merge').click();
+  await panel(page)
+    .getByLabel('Choose PDFs or drop them here')
+    .setInputFiles(fixture('simple.pdf'));
+  await page.getByRole('button', { name: 'Apply' }).click();
+  await expect(page.getByText('Changes (2)')).toBeVisible();
+  await expect(page.locator('.ws-download')).toContainText('(or pages added after it)');
+  await page.getByRole('button', { name: 'Download PDF' }).click();
+  await expect(page.locator('.ws-download').getByRole('alert')).toContainText('page 4');
+});
+
+// Review of Merge, blocker: a file that never joined (the merge failed) leaves removal on.
+test('merge: a file that can’t be added leaves removal on, and isn’t called read two ways', async ({
+  page,
+}) => {
+  await page.goto('/workspace');
+  await page.getByLabel('Choose a PDF or drop it here').setInputFiles(fixture('simple.pdf'));
+  await toolButton(page, 'Merge').click();
+  await panel(page)
+    .getByLabel('Choose PDFs or drop them here')
+    .setInputFiles({ name: 'junk.pdf', mimeType: 'application/pdf', buffer: Buffer.from('hello') });
+  await page.getByRole('button', { name: 'Apply' }).click();
+  await expect(panel(page).getByRole('alert')).toContainText('junk.pdf');
+  await expect(page.getByText('more than one way')).toHaveCount(0);
+  await toolButton(page, 'Edit').click();
+  await expect(
+    panel(page)
+      .getByRole('group', { name: 'Hide or remove' })
+      .getByRole('button', { name: 'Existing text', exact: true }),
+  ).not.toHaveAttribute('aria-disabled', 'true');
+});
+
+// ---------- Unlock: the way in for a protected PDF ----------
+
+/** simple.pdf with a password to open it, made by the Protect page. */
+async function protectedPdf(page: Page): Promise<Buffer> {
+  await page.goto('/protect');
+  await page.getByLabel('Choose a PDF or drop it here').setInputFiles(fixture('simple.pdf'));
+  await page.getByLabel('Password', { exact: true }).fill('correct horse battery');
+  await page.getByLabel('Type it again').fill('correct horse battery');
+  const pending = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Protect PDF' }).click();
+  await page.getByRole('link', { name: /Download simple-protected\.pdf/ }).click();
+  return readFileSync(await (await pending).path());
+}
+
+const openProtected = async (page: Page, locked: Buffer) => {
+  await page.goto('/workspace');
+  await page.getByLabel('Choose a PDF or drop it here').setInputFiles({
+    name: 'simple-protected.pdf',
+    mimeType: 'application/pdf',
+    buffer: locked,
+  });
+};
+
+test('unlock: a protected PDF asks for its password, and the unlocked copy is version 1', async ({
+  page,
+}) => {
+  await openProtected(page, await protectedPdf(page));
+  await expect(
+    page.getByRole('heading', { name: 'simple-protected.pdf has a password' }),
+  ).toBeVisible();
+  const field = page.getByLabel('Password', { exact: true });
+  await expect(field).toBeFocused();
+  const results = await new AxeBuilder({ page })
+    .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
+    .analyze();
+  expect(results.violations).toEqual([]);
+
+  await field.fill('wrong');
+  await page.getByRole('button', { name: 'Open', exact: true }).click();
+  await expect(page.getByRole('alert')).toContainText('password is not correct');
+  await expect(field).toHaveAttribute('aria-invalid', 'true');
+  await expect(field).toBeFocused();
+
+  await field.fill('correct horse battery');
+  await page.getByRole('button', { name: 'Open', exact: true }).click();
+  await expect(page.getByText('3 pages ·')).toBeVisible();
+  // Said before any change, and the download isn't named like the original.
+  await expect(page.getByText('This copy has no password.')).toBeVisible();
+  await expect(page.getByText('simple-protected-unlocked.pdf ·')).toBeVisible();
+  // Unlock's output went through the readers' check (R2): removal is on.
+  await toolButton(page, 'Edit').click();
+  await expect(
+    panel(page)
+      .getByRole('group', { name: 'Hide or remove' })
+      .getByRole('button', { name: 'Existing text', exact: true }),
+  ).not.toHaveAttribute('aria-disabled', 'true');
+  // The Changes list shows from the first change: the opened copy is its first entry.
+  await toolButton(page, 'Watermark').click();
+  await page.getByRole('button', { name: 'Apply' }).click();
+  await page.getByText('Changes (1)').click();
+  await expect(
+    page.getByRole('button', { name: 'Opened simple-protected.pdf and removed its password' }),
+  ).toBeVisible();
+  const doc = await downloaded(page);
+  expect(doc.getPageCount()).toBe(3);
+  expect(doc.isEncrypted).toBe(false);
+});
+
+test('unlock: Choose another file goes back to the drop', async ({ page }) => {
+  await openProtected(page, await protectedPdf(page));
+  await page.getByRole('button', { name: 'Choose another file' }).click();
+  await expect(page.getByRole('heading', { name: /has a password/ })).toHaveCount(0);
+  await expect(page.locator('.workspace-empty .sheet :focus')).toHaveCount(1);
+  await page.getByLabel('Choose a PDF or drop it here').setInputFiles(fixture('simple.pdf'));
+  await expect(page.getByText('3 pages ·')).toBeVisible();
+});
+
+// ---------- Pre-merge review of #85 ----------
+
+const openSimple = async (page: Page) => {
+  await page.goto('/workspace');
+  await page.getByLabel('Choose a PDF or drop it here').setInputFiles(fixture('simple.pdf'));
+  await expect(page.getByRole('img', { name: 'Page 3' })).toBeVisible();
+};
+
+test('organize: a new page order waiting is never dropped by another tool', async ({ page }) => {
+  await openSimple(page);
+  // A change first, so Undo and the Changes list could move away from the version.
+  await toolButton(page, 'Watermark').click();
+  await page.getByRole('button', { name: 'Apply' }).click();
+  await expect(page.getByText('Changes (1)')).toBeVisible();
+  await expect(page.getByText('Updating pages…')).toHaveCount(0);
+  await toolButton(page, 'Organize').click();
+  await page.getByRole('button', { name: 'Delete page 2' }).press('Enter');
+  const waiting = page.getByText('Not in the download yet: the new page order.');
+  await expect(waiting).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Undo' })).toBeDisabled();
+  await page.getByText('Changes (1)').click();
+  await expect(page.getByRole('button', { name: 'Opened simple.pdf' })).toBeDisabled();
+
+  // Every tool that would change the pages is closed, and says why.
+  for (const name of [
+    'Edit',
+    'Merge',
+    'Add images',
+    'Numbers',
+    'Watermark',
+    'OCR',
+    'Fill form',
+    'Sign',
+    'Compress',
+  ]) {
+    await toolButton(page, name).click();
+    await expect(panel(page).getByText('Apply or reset the new page order first.')).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Apply', exact: true })).toHaveCount(0);
+  }
+  // The ones that don't stay open, with the order still waiting.
+  await toolButton(page, 'Split').click();
+  await expect(page.getByRole('button', { name: 'Split and download' })).toBeVisible();
+  await expect(waiting).toBeVisible();
+
+  await toolButton(page, 'Numbers').click();
+  await page.getByRole('button', { name: 'Apply page order' }).click();
+  await expect(page.getByText('Changes (2)')).toBeVisible();
+  await expect(waiting).toHaveCount(0);
+  await page.getByRole('button', { name: 'Apply', exact: true }).click();
+  await expect(page.getByText('Changes (3)')).toBeVisible();
+  const pending = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Download PDF' }).click();
+  const bytes = await savedBytes(pending);
+  expect(await pageCount(bytes)).toBe(2);
+  expect(await textOf(bytes, 1)).toContain('page 1');
+  expect(await textOf(bytes, 2)).toContain('page 3');
+});
+
+test('sign: a placed signature is still said to be missing from another tool', async ({ page }) => {
+  await openSimple(page);
+  await toolButton(page, 'Sign').click();
+  await page.getByRole('radio', { name: 'Type' }).check();
+  await page.getByLabel('Your name').fill('Ada Lovelace');
+  const missing = page.getByText('Not in the download yet: the signature.');
+  await expect(missing).toBeVisible();
+  await toolButton(page, 'Protect').click();
+  await expect(missing).toBeVisible();
+  let asked = 0;
+  page.once('dialog', (d) => {
+    asked++;
+    void d.dismiss();
+  });
+  await page.getByRole('button', { name: 'Close file' }).click();
+  expect(asked).toBe(1);
+  // Taking the signature back ends it.
+  await toolButton(page, 'Sign').click();
+  await page.getByLabel('Your name').fill('');
+  await expect(missing).toHaveCount(0);
+});
+
+test('sign: nothing gets in between Apply and the signed version', async ({ page }) => {
+  // The browser's storage is slow to remember the signature.
+  await page.addInitScript(() => {
+    const open = indexedDB.open.bind(indexedDB);
+    let slow = false;
+    (window as unknown as { slowStorage: () => void }).slowStorage = () => (slow = true);
+    indexedDB.open = (...args: Parameters<typeof open>) => {
+      const req = open(...args);
+      if (!slow) return req;
+      Object.defineProperty(req, 'onsuccess', {
+        set: (f: (e: Event) => void) =>
+          req.addEventListener('success', (e) => setTimeout(() => f.call(req, e), 1500)),
+      });
+      return req;
+    };
+  });
+  await openBytes(page, 'secret.pdf', await rawPdf([SECRET]));
+  await toolButton(page, 'Edit').click();
+  await removeExisting(page, 'SECRET 4711');
+  await page.getByRole('button', { name: 'Apply' }).click();
+  await expect(page.getByText('Changes (1)')).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByText('Updating pages…')).toHaveCount(0);
+  await page.getByRole('button', { name: 'Undo' }).click();
+  await expect(page.getByText('Updating pages…')).toHaveCount(0);
+  await toolButton(page, 'Sign').click();
+  await page.getByRole('radio', { name: 'Type' }).check();
+  await page.getByLabel('Your name').fill('Ada Lovelace');
+  await page.getByLabel(/^Remember this signature/).check();
+  await expect(page.getByRole('button', { name: 'Apply' })).toBeEnabled();
+  await page.evaluate(async () => {
+    (window as unknown as { slowStorage: () => void }).slowStorage();
+    const button = (name: string) =>
+      [...document.querySelectorAll('button')].find((b) => b.textContent?.trim() === name)!;
+    button('Apply').click();
+    await new Promise((r) => setTimeout(r, 50));
+    button('Redo').click();
+  });
+  await page.waitForTimeout(2500);
+  // The signature is on the file that still has the text, and nothing says otherwise.
+  await expect(page.getByText('Changes (1)')).toBeVisible();
+  await page.getByText('Changes (1)').click();
+  await expect(page.getByRole('button', { name: 'Signature, page 1' })).toBeVisible();
+  await expect(page.getByRole('button', { name: /^Removed text/ })).toHaveCount(0);
+});
+
+test('split and images: a held file goes when the settings it was made with change', async ({
+  page,
+}) => {
+  const line = 'BT /F1 18 Tf 72 700 Td (VISIBLESECRET) Tj ET';
+  await openBytes(page, 'h.pdf', await rawPdf([line, line, line]));
+  await toolButton(page, 'Edit').click();
+  await removeExisting(page, 'VISIBLESECRET');
+  await page.getByRole('button', { name: 'Apply' }).click();
+  await expect(page.getByText('Changes (1)')).toBeVisible({ timeout: 30_000 });
+  const anyway = panel(page).getByRole('button', { name: 'Download anyway' });
+
+  await toolButton(page, 'Split').click();
+  await panel(page).getByLabel('Pages', { exact: true }).fill('2');
+  await page.getByRole('button', { name: 'Split and download' }).click();
+  await expect(anyway).toBeVisible();
+  await panel(page).getByLabel('Pages', { exact: true }).fill('2-3');
+  await expect(anyway).toHaveCount(0);
+  await page.getByRole('button', { name: 'Split and download' }).click();
+  const [d] = await Promise.all([page.waitForEvent('download'), anyway.click()]);
+  expect(await pageCount(await savedBytes(Promise.resolve(d)))).toBe(2);
+
+  await toolButton(page, 'Images').click();
+  await page.getByRole('button', { name: 'Download images' }).click();
+  await expect(anyway).toBeVisible();
+  await panel(page).getByLabel('Format').selectOption('jpeg');
+  await expect(anyway).toHaveCount(0);
+});
+
+test('closing the file, or leaving, lets go of every page picture', async ({ page }) => {
+  await page.addInitScript(() => {
+    const live = new Set<string>();
+    (window as unknown as { live: Set<string> }).live = live;
+    const make = URL.createObjectURL.bind(URL);
+    const revoke = URL.revokeObjectURL.bind(URL);
+    URL.createObjectURL = (o: Blob) => {
+      const url = make(o);
+      live.add(url);
+      return url;
+    };
+    URL.revokeObjectURL = (url) => {
+      live.delete(url);
+      revoke(url);
+    };
+  });
+  const live = () => page.evaluate(() => (window as unknown as { live: Set<string> }).live.size);
+  await openSimple(page);
+  await toolButton(page, 'Watermark').click();
+  await page.getByRole('button', { name: 'Apply' }).click();
+  await expect(page.getByText('Changes (1)')).toBeVisible();
+  await expect(page.getByText('Updating pages…')).toHaveCount(0);
+  // The three pages shown; the version before let go of its own.
+  await expect.poll(live).toBe(3);
+  page.on('dialog', (d) => void d.accept());
+  await page.getByRole('button', { name: 'Close file' }).click();
+  await expect(page.getByLabel('Choose a PDF or drop it here')).toBeVisible();
+  await expect.poll(live).toBe(0);
+
+  await page.getByLabel('Choose a PDF or drop it here').setInputFiles(fixture('simple.pdf'));
+  await expect(page.getByRole('img', { name: 'Page 3' })).toBeVisible();
+  await expect.poll(live).toBe(3);
+  await page.getByRole('link', { name: 'Edit', exact: true }).click();
+  await expect(page).toHaveURL(/\/edit$/);
+  await expect.poll(live).toBe(0);
+});
+
+test('download: a short removed name is searched for as a whole', async ({ page }) => {
+  await openBytes(
+    page,
+    'names.pdf',
+    await rawPdf([
+      'BT /F1 18 Tf 72 700 Td (Ann Lee) Tj ET',
+      'BT /F1 12 Tf 72 300 Td (Lee and Ann) Tj ET',
+      'BT /F1 12 Tf 72 300 Td (Signed by Ann) Tj ET BT /F1 12 Tf 160 300 Td (Lee) Tj ET',
+    ]),
+  );
+  await toolButton(page, 'Edit').click();
+  await removeExisting(page, 'Ann Lee');
+  await page.getByRole('button', { name: 'Apply' }).click();
+  await expect(page.getByText('Changes (1)')).toBeVisible({ timeout: 30_000 });
+  await page.getByRole('button', { name: 'Download PDF' }).click();
+  await expect(page.locator('.ws-download').getByRole('alert')).toContainText(
+    'names-edited.pdf: page 3.',
+  );
+});
+
+test('fill form: answers whose fields a merge took out are still said to be missing', async ({
+  page,
+}) => {
+  await page.goto('/workspace');
+  await page.getByLabel('Choose a PDF or drop it here').setInputFiles(fixture('acroform.pdf'));
+  await toolButton(page, 'Fill form').click();
+  await page.getByLabel('full_name, on page 1').fill('Ada Lovelace');
+  await toolButton(page, 'Merge').click();
+  await panel(page)
+    .getByLabel('Choose PDFs or drop them here')
+    .setInputFiles(fixture('simple.pdf'));
+  await page.getByRole('button', { name: 'Apply' }).click();
+  await expect(page.getByText('Changes (1)')).toBeVisible();
+  await toolButton(page, 'Fill form').click();
+  await expect(panel(page).getByText('The answers you typed have no field to go in')).toBeVisible();
+  const missing = page.getByText('Not in the download yet: form answers whose fields are gone.');
+  await expect(missing).toBeVisible();
+  await page.getByRole('button', { name: 'Undo' }).click();
+  await expect(page.getByLabel('full_name, on page 1')).toHaveValue('Ada Lovelace');
+  await page.getByRole('button', { name: 'Redo' }).click();
+  await page.getByRole('button', { name: 'Forget the answers' }).click();
+  await expect(missing).toHaveCount(0);
+});

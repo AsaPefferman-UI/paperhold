@@ -50,7 +50,7 @@ try {
     await page.setContent(`<body style="margin:0;width:1200px;height:630px;background:${ground};font-family:'Segoe UI',system-ui,sans-serif;color:#1b2130">
       <div style="height:110px;background:${band};border-bottom:2px solid #b8953f;display:flex;align-items:flex-end;padding:0 72px;gap:28px">
         <div style="height:72px;padding-bottom:16px" role="img" aria-label="${esc(site.name)}">${mark.replace('<svg', '<svg height="100%"')}</div>
-        <div style="background:${ground};border:2px solid #b8953f;border-bottom:0;border-radius:10px 10px 0 0;padding:14px 28px;font-size:26px;font-weight:600;margin-bottom:-2px">${esc(r.path === '/' ? 'Home' : (TOOLS.find((t) => t.path === r.path)?.tab ?? 'Privacy'))}</div>
+        <div style="background:${ground};border:2px solid #b8953f;border-bottom:0;border-radius:10px 10px 0 0;padding:14px 28px;font-size:26px;font-weight:600;margin-bottom:-2px">${esc(r.path === '/' ? 'Home' : (TOOLS.find((t) => t.path === r.path)?.tab ?? (r.path === '/workspace' ? 'Workspace' : 'Privacy')))}</div>
       </div>
       <div style="margin:56px 72px 0;background:#fff;border:2px solid #d9cba3;border-radius:12px;padding:52px 56px;box-shadow:0 10px 30px -12px rgba(60,45,10,.35)">
         <div style="font-size:64px;font-weight:800;letter-spacing:-1.5px;line-height:1.05">${esc(r.title)}</div>

@@ -355,6 +355,39 @@ describe('matchedRuns', () => {
   });
 });
 
+describe('phrases with no word long enough to search for alone', () => {
+  const all = [run(1, 0.1, 0.1)];
+  const inside = (...strs: string[]) => strs.map((s, i) => seen(s, 0.2, 0.11, `k${i}`));
+  const page = (...strs: string[]) => strs.map((s, i) => seen(s, 0.5, 0.5, `p${i}`));
+
+  it('are looked for whole, however pdf.js splits them', () => {
+    expect(removedWords(inside('Ann Lee'), all)).toEqual([['ann lee']]);
+    expect(removedWords(inside('Ann', 'Lee'), all)).toEqual([['ann lee']]);
+    // Also next to text that has longer words.
+    expect(removedWords(inside('Ann Lee', 'Secret plan'), all)).toEqual([
+      ['ann lee'],
+      ['secret', 'plan'],
+    ]);
+    const phrases = [['ann lee']];
+    expect(copiesOf([], page('Signed: Ann', 'Lee, 3 May'), phrases)).toEqual(phrases);
+    expect(copiesOf([], page('Lee and Ann', 'Joann Leeds'), phrases)).toEqual([]);
+  });
+
+  it('leave out a lone short word beside others, and what is on every page', () => {
+    expect(removedWords(inside('Bob'), all)).toEqual([['bob']]);
+    expect(removedWords(inside('Secret', 'new', 'plan'), all)).toEqual([['secret'], ['plan']]);
+    expect(removedWords(inside('of the', '7', 'a'), all)).toEqual([]);
+  });
+
+  it('are found among the runs of a page', () => {
+    const labeled = [
+      { run: run(1, 0.1, 0.1), label: 'By Ann Lee' },
+      { run: run(2, 0.1, 0.2), label: 'Ann' },
+    ];
+    expect(phraseRuns(labeled, [['ann lee']]).map((l) => l.run.id)).toEqual([1]);
+  });
+});
+
 describe('copiesOf', () => {
   it('names the phrases still readable in text that was there before', () => {
     const before = [seen('Secret plan', 0.1, 0.1), seen('Other words', 0.1, 0.2)];

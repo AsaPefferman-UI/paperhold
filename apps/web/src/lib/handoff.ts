@@ -3,7 +3,10 @@
 // module until the tool it was meant for opens and takes it, or until anything else clears it.
 
 interface Handoff {
-  file: File;
+  /** A tool's result, only in memory: the page that takes it must be able to give it back. */
+  result?: File;
+  /** A file just picked from the device (Home), which is still there. */
+  picked?: File;
   /** The route the file is meant for; no other page may take it. */
   path: string;
 }
@@ -13,19 +16,34 @@ let pending: Handoff | null = null;
 /** A route without a trailing slash, so `/protect/` and `/protect` are the same page. */
 export const route = (path: string): string => path.replace(/(.)\/+$/, '$1');
 
-/** Hold `file` for the tool at `path`, replacing any file held before. */
+/** Hold a result for the tool at `path`, replacing any file held before. */
 export function setHandoff(file: File, path: string): void {
-  pending = { file, path: route(path) };
+  pending = { result: file, path: route(path) };
+}
+
+/** Hold a file just picked from the device for the page at `path`, replacing any held before. */
+export function setPicked(file: File, path: string): void {
+  pending = { picked: file, path: route(path) };
+}
+
+/** Whatever is held, if it is for the route shown now. It is gone afterwards either way. */
+function take(): Handoff | null {
+  const held = pending;
+  pending = null;
+  return held && held.path === route(window.location.pathname) ? held : null;
 }
 
 /**
- * The file held for the route shown now, or null. Whatever was held is gone afterwards, so a
+ * The result held for the route shown now, or null. Whatever was held is gone afterwards, so a
  * file is never offered twice or on another page.
  */
 export function takeHandoff(): File | null {
-  const held = pending;
-  pending = null;
-  return held && held.path === route(window.location.pathname) ? held.file : null;
+  return take()?.result ?? null;
+}
+
+/** The same, for a file picked from the device. */
+export function takePicked(): File | null {
+  return take()?.picked ?? null;
 }
 
 export function clearHandoff(): void {

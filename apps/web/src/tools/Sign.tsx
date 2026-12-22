@@ -1,14 +1,12 @@
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react';
+import { useRef, useState, type KeyboardEvent, type PointerEvent } from 'react';
 import { RunPanel } from '../components/RunPanel.tsx';
-import { SignatureMaker } from '../components/SignatureMaker.tsx';
 import { SingleFile } from '../components/SingleFile.tsx';
 import { ToolPage } from '../components/ToolPage.tsx';
 import { isPdf, type PickedFile } from '../lib/files.ts';
-import { forgetSignature, loadSignature, saveSignature } from '../lib/signatureStore.ts';
 import { useOperation } from '../lib/useOperation.ts';
 import { useThumbnails } from '../lib/useThumbnails.ts';
 import type { ToolMeta } from '../tools.ts';
-import './Sign.css';
+import { SIGN_NOTICE, useSignature } from './options/signature.tsx';
 
 interface Box {
   x: number;
@@ -18,19 +16,10 @@ interface Box {
 
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
 
-/** Hook: an object URL for a Blob, revoked when it changes. */
-function useBlobUrl(blob: Blob | null): string | null {
-  const url = useMemo(() => (blob ? URL.createObjectURL(blob) : null), [blob]);
-  useEffect(() => () => void (url && URL.revokeObjectURL(url)), [url]);
-  return url;
-}
-
 export default function Sign({ tool }: { tool: ToolMeta }) {
   const [file, setFile] = useState<PickedFile | null>(null);
-  const [signature, setSignature] = useState<Blob | null>(null);
-  const [saved, setSaved] = useState<Blob | null>(null);
-  const [useSaved, setUseSaved] = useState(false);
-  const [remember, setRemember] = useState(false);
+  const signature = useSignature();
+  const { active, url: sigUrl } = signature;
   const [page, setPage] = useState(0);
   const [allPages, setAllPages] = useState(false);
   const [box, setBox] = useState<Box>({ x: 0.55, y: 0.8, width: 0.3 });
@@ -39,15 +28,6 @@ export default function Sign({ tool }: { tool: ToolMeta }) {
   const area = useRef<HTMLDivElement>(null);
   const drag = useRef<{ dx: number; dy: number } | null>(null);
 
-  useEffect(() => {
-    void loadSignature().then((b) => {
-      setSaved(b);
-      setUseSaved(!!b);
-    });
-  }, []);
-
-  const active = useSaved ? saved : signature;
-  const sigUrl = useBlobUrl(active);
   const pageUrl = thumbs.urls[page];
   const pageCount = thumbs.pageCount ?? 0;
 
@@ -88,8 +68,7 @@ export default function Sign({ tool }: { tool: ToolMeta }) {
 
   const go = () =>
     run(async () => {
-      if (remember && !useSaved && signature)
-        setSaved((await saveSignature(signature)) ? signature : null);
+      await signature.keep();
       const [bytes, image] = await Promise.all([file!.file.arrayBuffer(), active!.arrayBuffer()]);
       const pages = allPages ? [...Array(pageCount).keys()] : [page];
       return {
@@ -102,17 +81,8 @@ export default function Sign({ tool }: { tool: ToolMeta }) {
       };
     });
 
-  const forget = async () => {
-    await forgetSignature();
-    setSaved(null);
-    setUseSaved(false);
-  };
-
   return (
-    <ToolPage
-      tool={tool}
-      notice="This adds a picture of your signature to the page. It is a visual signature, not a certified or cryptographic e-signature, and it does not prove who signed."
-    >
+    <ToolPage tool={tool} notice={SIGN_NOTICE}>
       <section className="sheet" aria-labelledby="step-file">
         <h2 id="step-file">1. Choose a PDF and place your signature</h2>
         <SingleFile
@@ -188,34 +158,7 @@ export default function Sign({ tool }: { tool: ToolMeta }) {
       </section>
       <section className="sheet" aria-labelledby="step-sig">
         <h2 id="step-sig">2. Your signature</h2>
-        {saved && (
-          <div className="saved-sig cluster">
-            <label className="check">
-              <input
-                type="checkbox"
-                checked={useSaved}
-                onChange={(e) => setUseSaved(e.target.checked)}
-              />
-              <span>Use my saved signature</span>
-            </label>
-            <button type="button" className="button button-quiet" onClick={() => void forget()}>
-              Forget my signature
-            </button>
-          </div>
-        )}
-        {!useSaved && (
-          <>
-            <SignatureMaker onChange={setSignature} />
-            <label className="check">
-              <input
-                type="checkbox"
-                checked={remember}
-                onChange={(e) => setRemember(e.target.checked)}
-              />
-              <span>Remember this signature on this device (stored only in this browser)</span>
-            </label>
-          </>
-        )}
+        {signature.fields}
         <RunPanel state={state} busyLabel="Signing" onCancel={cancel} onReset={reset}>
           <button
             type="button"

@@ -2,6 +2,7 @@ import {
   EDIT_LIMITS,
   PdfToolsError,
   READ_TWO_WAYS,
+  type OpOutput,
   unsupportedCharacters,
   type AnnotationKind,
   type EditArgs,
@@ -14,13 +15,17 @@ import {
 import {
   Fragment,
   useEffect,
+  useImperativeHandle,
   useMemo,
   useReducer,
   useRef,
   useState,
+  type ComponentType,
   type KeyboardEvent,
   type PointerEvent,
+  type Ref,
 } from 'react';
+import { createPortal, flushSync } from 'react-dom';
 import { Icon, type IconName } from '../components/Icon.tsx';
 import { RunPanel } from '../components/RunPanel.tsx';
 import { SingleFile } from '../components/SingleFile.tsx';
@@ -44,6 +49,8 @@ import { urlParam } from '../lib/params.ts';
 import { setLeaveGuard } from '../router.tsx';
 import { useOperation } from '../lib/useOperation.ts';
 import type { ToolMeta } from '../tools.ts';
+import type { Thumbnails } from '../lib/useThumbnails.ts';
+import { pageElements, pageInView } from '../workspace/pages.ts';
 import { pool } from '../worker/pool.ts';
 import {
   type Draft,
@@ -86,6 +93,8 @@ import {
   overlaps,
   round,
   short,
+  removes,
+  summarize,
   withoutId,
   withoutRoute,
   type InPlace,
@@ -143,9 +152,64 @@ interface ImageSource {
   aspect: number;
 }
 
-export default function Edit({ tool }: { tool: ToolMeta }) {
-  const [file, setFile] = useState<PickedFile | null>(null);
-  const [page, setPage] = useState(0);
+/** What the workspace needs to know about edits not applied yet. */
+export interface EditState {
+  count: number;
+  canUndo: boolean;
+  canRedo: boolean;
+  /** They can be applied now. */
+  ready: boolean;
+}
+
+export interface EditActions {
+  undo: () => void;
+  redo: () => void;
+  apply: () => void;
+}
+
+/**
+ * The editor inside the workspace: every page of the open version in one scrolling list, its
+ * tools and settings in `panel`. Removing, redacting and editing existing text follow the
+ * workspace's rules (docs/plans/single-page-workspace.md, 4.3): each removal is checked as on the
+ * Edit PDF page, against this version, and only when the opened file passed `checkReaders`.
+ * Nothing is kept as a draft. One instance is for one version: give it a new `key` for the next.
+ */
+export interface Embed {
+  file: File;
+  thumbs: Thumbnails;
+  /** Edit is the open tool. While it isn't, unapplied edits are kept but not shown. */
+  shown: boolean;
+  /** Nothing can change: a job is running, or the next version is being drawn. */
+  locked: boolean;
+  panel: HTMLElement | null;
+  actions: Ref<EditActions>;
+  onState: (state: EditState) => void;
+  apply: (
+    summary: string,
+    made: EmbedChange,
+    task: (signal: AbortSignal, onProgress: (f: number) => void) => Promise<OpOutput>,
+  ) => void;
+  ApplyButton: ComponentType<{ busy: boolean; disabled: boolean; onClick: () => void }>;
+  /**
+   * Whether text may be taken out of this file (R2): null while the opened file is checked, and
+   * when false, `refusal` says why. The removal tools stay in place, saying it.
+   */
+  removable: boolean | null;
+  refusal: string;
+}
+
+/** What an applied set of edits did, for the workspace's checks at download. */
+export interface EmbedChange {
+  covers: boolean;
+  /** Text was removed, edited or redacted. */
+  removes: boolean;
+}
+
+export default function Edit({ tool, embed }: { tool: ToolMeta; embed?: Embed }) {
+  const [file, setFile] = useState<PickedFile | null>(() =>
+    embed ? (pickFiles([embed.file], isPdf).picked[0] ?? null) : null,
+  );
+  const [page, setPage] = useState(() => (embed ? pageInView() : 0));
   const [history, dispatch] = useReducer(reducer, EMPTY_HISTORY);
   /** Selected items (ids); the last one is the one whose settings are shown. */
   const [selection, setSelection] = useState<number[]>([]);
@@ -165,7 +229,8 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
   const [savedItems, setSavedItems] = useState<Item[] | null>(null);
   /** Put focus in the editor once it is shown again (after it was replaced or reloaded). */
   const refocus = useRef(false);
-  const drawWidth = Math.min(MAX_DRAW, Math.round(800 * zoom));
+  // In the workspace the pages are already drawn; this only reads what is on them.
+  const drawWidth = embed ? 100 : Math.min(MAX_DRAW, Math.round(800 * zoom));
   const view = usePage(file?.file ?? null, page, drawWidth);
   const { state, runLocal, cancel, reset } = useOperation('edit');
   // Installed fonts (Edit text route 2) change routes as they get ready.
@@ -181,7 +246,9 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
     read.catch(() => undefined);
     return read;
   }, [file]);
-  const text = useTextPages(file?.file ?? null, bytes);
+  /** The removal tools work here (always on the Edit PDF page). */
+  const removalOn = !embed || embed.removable === true;
+  const text = useTextPages(removalOn ? (file?.file ?? null) : null, bytes);
   const stage = useRef<HTMLDivElement>(null);
   const imageInput = useRef<HTMLInputElement>(null);
   const nextId = useRef(1);
@@ -236,14 +303,17 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
    * file is saved, Edit otherwise.
    */
   const [mode, setMode] = useState<'edit' | 'result' | null>(null);
-  const firstPage = useRef(urlParam(tool, 'page'));
+  const firstPage = useRef(embed ? undefined : urlParam(tool, 'page'));
 
   const items = history.present;
   const onPage = items.filter((it) => it.page === page);
   const current = items.find((it) => it.id === selected) ?? null;
   /** The selected drawn items on this page, in drawing order. */
   const chosen = onPage.filter((it): it is DrawnItem => isDrawn(it) && selection.includes(it.id));
-  const pageCount = view.pageCount;
+  const pageCount = embed ? (embed.thumbs.pageCount ?? 0) : view.pageCount;
+  /** A page's size as displayed, once known. */
+  const infoOf = (n: number) => embed?.thumbs.infos[n] ?? (n === page ? view.info : undefined);
+  const info = infoOf(page);
 
   // Core reads where the existing text is and what can be removed, page by page, once the
   // existing text is shown.
@@ -338,7 +408,7 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
   const unsaved = items.length > 0 && state.status !== 'done' && items !== savedItems;
 
   // ----- Keep my edits on this device until I save (opt-in; see drafts.ts) -----
-  const [keep, setKeep] = useState(keepEdits);
+  const [keep, setKeep] = useState(() => !embed && keepEdits());
   /** Whether any draft is kept in this browser (for Forget). */
   const [anyKept, setAnyKept] = useState(false);
   /** The open file's SHA-256, once read, and whether its kept draft was looked for. */
@@ -360,9 +430,10 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
   const offer = found && found.hash === hash ? found.draft : null;
   const setOffer = (draft: Draft | null) => setFound(hash ? { hash, draft } : null);
 
+  const drafts = !embed;
   useEffect(() => {
-    void hasDrafts().then(setAnyKept);
-  }, []);
+    if (drafts) void hasDrafts().then(setAnyKept);
+  }, [drafts]);
   // Hash the file only when a draft could be kept or found (nothing is read otherwise).
   const hashWanted = keep || anyKept;
   const hashed = fileKey?.bytes === bytes;
@@ -484,7 +555,8 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
     say('Edits kept on this device are forgotten.');
   };
 
-  const guarded = unsaved && !(keep && storedItems === items);
+  // The workspace has its own guard, for all of its tools.
+  const guarded = !embed && unsaved && !(keep && storedItems === items);
   useEffect(() => {
     if (!guarded) return;
     const onBeforeUnload = (e: BeforeUnloadEvent) => {
@@ -626,7 +698,7 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
   ) => {
     const id = nextId.current++;
     const base = { id, page };
-    const pageAspect = view.info?.aspect ?? 1 / Math.SQRT2;
+    const pageAspect = info?.aspect ?? 1 / Math.SQRT2;
     let item: DrawnItem;
     switch (kind) {
       case 'text':
@@ -800,7 +872,7 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
     setSelectedRuns([]);
     changed();
     say(
-      `${matches.length} ${matches.length === 1 ? 'piece' : 'pieces'} of text on ${added.length} ${added.length === 1 ? 'page' : 'pages'} will be removed when you save.`,
+      `${matches.length} ${matches.length === 1 ? 'piece' : 'pieces'} of text on ${added.length} ${added.length === 1 ? 'page' : 'pages'} will be removed when you ${embed ? 'apply' : 'save'}.`,
     );
   };
 
@@ -876,7 +948,7 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
     changed();
     const extra = runs.length - picked.length;
     say(
-      `${describe(removal)} will be removed when you save` +
+      `${describe(removal)} will be removed when you ${embed ? 'apply' : 'save'}` +
         (extra > 0
           ? `, with ${extra} more ${extra === 1 ? 'piece' : 'pieces'} of text that go with it.`
           : '.'),
@@ -943,7 +1015,7 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
         ? `Text “${short(item.label)}” will stay.`
         : `${describe(item)} deleted.`,
     );
-    stage.current?.focus();
+    stage.current?.focus({ preventScroll: !!embed });
   };
 
   const undoRedo = (type: 'undo' | 'redo') => {
@@ -1022,6 +1094,7 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
   const onEditorKeyDown = (e: KeyboardEvent<HTMLElement>) => {
     const target = e.target as HTMLElement;
     if (
+      !embed &&
       (e.key === 'PageUp' || e.key === 'PageDown') &&
       !target.matches('input, textarea, select')
     ) {
@@ -1169,7 +1242,7 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
     setSelected(null);
     changed();
     say(`${group.length} items deleted.`);
-    stage.current?.focus();
+    stage.current?.focus({ preventScroll: !!embed });
   };
 
   /** Add copies of items (new ids) as one step and select them. */
@@ -1277,6 +1350,7 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
   const goTo = (n: number, typing = false) => {
     const next = clamp(n, 0, Math.max(0, pageCount - 1));
     if (!typing) setPageDraft(null);
+    if (embed) pageElements()[next]?.scrollIntoView({ block: 'start' });
     if (next === page) return;
     boxedEarly.current = null;
     setPage(next);
@@ -1285,6 +1359,19 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
     setInline(null);
     disarm();
     say(`Page ${next + 1} of ${pageCount}.`);
+  };
+  /** In the workspace: work on page `n` from now on, keeping a chosen tool. */
+  const activate = (n: number) => {
+    if (n === page || n >= pageCount) return;
+    setPage(n);
+    setSelected(null);
+    setInline(null);
+  };
+  /** The page a button or a paste adds to: the one worked on while it is in view. */
+  const addPage = () => {
+    const at = pageElements()[page]?.getBoundingClientRect();
+    const middle = window.innerHeight / 2;
+    return at && at.top <= middle && at.bottom >= middle ? page : pageInView();
   };
   /** A point on the page, from a pointer event. */
   const pointAt = (e: PointerEvent<HTMLElement>): Point | null => {
@@ -1499,196 +1586,196 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
     }
   };
 
-  const go = () =>
-    runLocal(async (signal, onProgress) => {
-      const { args, transfer } = await prepare(signal);
-      const removed = new Map<number, { removed: TextRun[]; all: TextRun[] }>();
-      const mark = (page: number, runs: TextRun[]) => {
-        const prior = removed.get(page);
-        removed.set(page, {
-          removed: [...(prior?.removed ?? []), ...runs],
-          all: text.pages.get(page)?.runs ?? runs,
-        });
-      };
-      const unchanged = ownFontSaves(items, picturePages).unchanged;
-      for (const it of items) {
-        if (it.kind === 'removeText' && !unchanged.has(it.id)) mark(it.page, it.removed);
-        // A redaction's text goes too, and is looked for elsewhere in the file.
-        if (it.kind === 'redact') mark(it.page, underOf(it)?.runs ?? []);
-      }
-      // Saving is most of the work when nothing is removed; otherwise reading the result back is:
-      // the proof (every page of two files) gets the first half of the rest, checkRemoved the
-      // second.
-      const share = removed.size > 0 || picturePages.size > 0 ? 0.3 : 1;
-      const proofEnd = share + (1 - share) / 2;
-      // pdf.js and core must agree which page is which, or an edit would land on another page,
-      // or removed text would stay on a page only one of them shows: for any removal, core
-      // compares pdf.js's whole page list (count and every page's object) with its own.
-      const pages = await pageList(args.edits, signal);
-      const out = await pool().run('edit', pages ? { ...args, pages } : args, {
-        transfer,
-        signal,
-        onProgress: (f) => onProgress(f * share),
+  const save = async (signal: AbortSignal, onProgress: (f: number) => void): Promise<OpOutput> => {
+    const { args, transfer } = await prepare(signal);
+    const removed = new Map<number, { removed: TextRun[]; all: TextRun[] }>();
+    const mark = (page: number, runs: TextRun[]) => {
+      const prior = removed.get(page);
+      removed.set(page, {
+        removed: [...(prior?.removed ?? []), ...runs],
+        all: text.pages.get(page)?.runs ?? runs,
       });
-      // Core checked its own result; pdf.js, a second reader, must agree the runs' words are gone,
-      // and looks through the whole file for other copies of them.
-      // Text-only redactions, by page.
-      const textBoxes = new Map<number, FractionBox[]>();
-      for (const it of items) {
-        if (it.kind === 'redact' && !picturePages.has(it.page)) {
-          textBoxes.set(it.page, [...(textBoxes.get(it.page) ?? []), it]);
-        }
+    };
+    const unchanged = ownFontSaves(items, picturePages).unchanged;
+    for (const it of items) {
+      if (it.kind === 'removeText' && !unchanged.has(it.id)) mark(it.page, it.removed);
+      // A redaction's text goes too, and is looked for elsewhere in the file.
+      if (it.kind === 'redact') mark(it.page, underOf(it)?.runs ?? []);
+    }
+    // Saving is most of the work when nothing is removed; otherwise reading the result back is:
+    // the proof (every page of two files) gets the first half of the rest, checkRemoved the
+    // second.
+    const share = removed.size > 0 || picturePages.size > 0 ? 0.3 : 1;
+    const proofEnd = share + (1 - share) / 2;
+    // pdf.js and core must agree which page is which, or an edit would land on another page,
+    // or removed text would stay on a page only one of them shows: for any removal, core
+    // compares pdf.js's whole page list (count and every page's object) with its own.
+    const pages = await pageList(args.edits, signal);
+    const out = await pool().run('edit', pages ? { ...args, pages } : args, {
+      transfer,
+      signal,
+      onProgress: (f) => onProgress(f * share),
+    });
+    // Core checked its own result; pdf.js, a second reader, must agree the runs' words are gone,
+    // and looks through the whole file for other copies of them.
+    // Text-only redactions, by page.
+    const textBoxes = new Map<number, FractionBox[]>();
+    for (const it of items) {
+      if (it.kind === 'redact' && !picturePages.has(it.page)) {
+        textBoxes.set(it.page, [...(textBoxes.get(it.page) ?? []), it]);
       }
-      const outcome = out.data as EditResult;
-      if (outcome.proof) {
-        // The removal proof (ADR 0009, 1.6.1), on a copy saved for checks only: the same
-        // removals, text-only boxes left unpainted, nothing added, and an edited line removed
-        // rather than rewritten. pdf.js must read it as the original minus exactly the runs core
-        // removed; otherwise core edited another document than the one shown. A save that only
-        // removes text is its own proof copy.
-        const onlyRemovals = args.edits.every((e) => e.kind === 'removeText');
-        let proofBytes = out.files[0]!.bytes;
-        let proofData = outcome.proof;
-        if (!onlyRemovals) {
+    }
+    const outcome = out.data as EditResult;
+    if (outcome.proof) {
+      // The removal proof (ADR 0009, 1.6.1), on a copy saved for checks only: the same
+      // removals, text-only boxes left unpainted, nothing added, and an edited line removed
+      // rather than rewritten. pdf.js must read it as the original minus exactly the runs core
+      // removed; otherwise core edited another document than the one shown. A save that only
+      // removes text is its own proof copy.
+      const onlyRemovals = args.edits.every((e) => e.kind === 'removeText');
+      let proofBytes = out.files[0]!.bytes;
+      let proofData = outcome.proof;
+      if (!onlyRemovals) {
+        const again = await prepare(signal);
+        const edits = again.args.edits.flatMap((e): EditItem[] =>
+          e.kind === 'rewriteText'
+            ? [{ kind: 'removeText', page: e.page, hash: e.hash, runs: [e.run] }]
+            : e.kind === 'redact' || e.kind === 'removeText' || e.kind === 'redactPage'
+              ? [e]
+              : [],
+        );
+        const proof = await pool().run(
+          'edit',
+          { ...again.args, edits, unpainted: true, ...(pages ? { pages } : {}) },
+          { transfer: again.transfer, signal },
+        );
+        proofBytes = proof.files[0]!.bytes;
+        proofData = (proof.data as EditResult).proof ?? { removedRuns: [] };
+      }
+      const removedBoxes = new Map<number, FractionBox[]>();
+      for (const { page, ids } of proofData.removedRuns) {
+        const runs = text.pages.get(page)?.runs ?? [];
+        removedBoxes.set(
+          page,
+          ids.map((id) => {
+            const run = runs.find((x) => x.id === id);
+            if (!run) throw new PdfToolsError('invalid_input', READ_TWO_WAYS);
+            return run.box;
+          }),
+        );
+      }
+      // A page with a Redact box is edited even when the box took nothing: core normalises
+      // the page in the proof copy as drawing the box does in the download (review of #68),
+      // so it is rendered and compared outside the boxes, not compared operation by operation.
+      for (const p of textBoxes.keys()) if (!removedBoxes.has(p)) removedBoxes.set(p, []);
+      const { proveRemoval } = await import('../lib/proof.ts');
+      await proveRemoval(
+        await bytes!,
+        proofBytes,
+        {
+          removed: removedBoxes,
+          pictures: new Set(picturePages),
+          covers: textBoxes,
+        },
+        { signal, onProgress: (f) => onProgress(share + f * (proofEnd - share)) },
+      );
+      await checkUnderBoxes(proofBytes, onlyRemovals);
+    }
+    async function checkUnderBoxes(proofBytes: Uint8Array, own: boolean) {
+      if (textBoxes.size === 0 && picturePages.size === 0) return;
+      // Whatever pdf.js draws inside a box in the proof copy was left behind, whichever reader
+      // read the page wrongly; and a page saved as a picture has no text at all.
+      const { openDocument, drawnUnder } = await import('../lib/thumbnails.ts');
+      const o = await openDocument(own ? proofBytes.slice() : proofBytes, !own);
+      try {
+        for (const [p, boxes] of textBoxes) {
+          if (
+            (await drawnUnder(o.doc, p, boxes)) > 0 ||
+            (await textUnder(o.doc, p + 1, boxes)).length > 0
+          ) {
+            throw new PdfToolsError(
+              'internal',
+              `Something could still be seen under a redaction box on page ${p + 1}, so no file was made. Turn the page into a picture to redact it.`,
+            );
+          }
+        }
+        for (const p of picturePages) {
+          const c = await (await o.doc.getPage(p + 1)).getTextContent();
+          if (c.items.some((t) => 'str' in t && t.str.trim() !== '')) {
+            throw new PdfToolsError(
+              'internal',
+              `Page ${p + 1} still has text after being turned into a picture, so no file was made.`,
+            );
+          }
+        }
+      } finally {
+        await o.destroy();
+      }
+    }
+    // Turning a page into a picture took entries out of resources other pages share, keeping
+    // what core read in those pages' content. pdf.js, drawing them before and after, must agree
+    // that none of them changed: a name that reading missed would show here, not leak.
+    const shared = (out.data as EditResult).shared;
+    if (shared.length > 0) {
+      const edited = new Set(args.edits.map((e) => e.page));
+      const { openDocument } = await import('../lib/thumbnails.ts');
+      const { changedPages } = await import('../lib/samePages.ts');
+      const original = await openDocument(await bytes!);
+      try {
+        const compare = async (saved: Uint8Array, list: number[]) => {
+          if (list.length === 0) return;
+          const s = await openDocument(saved);
+          try {
+            const changed = await changedPages(original.doc, s.doc, list, { signal });
+            if (changed.length > 0) {
+              throw new PdfToolsError(
+                'internal',
+                `Turning a page into a picture would have changed page ${changed[0]! + 1}, which shares parts with it, so no file was made.`,
+              );
+            }
+          } finally {
+            await s.destroy();
+          }
+        };
+        await compare(
+          out.files[0]!.bytes,
+          shared.filter((p) => !edited.has(p)),
+        );
+        // Pages with edits of their own are compared in a copy saved with only the pages
+        // turned into pictures.
+        const busy = shared.filter((p) => edited.has(p));
+        if (busy.length > 0) {
           const again = await prepare(signal);
-          const edits = again.args.edits.flatMap((e): EditItem[] =>
-            e.kind === 'rewriteText'
-              ? [{ kind: 'removeText', page: e.page, hash: e.hash, runs: [e.run] }]
-              : e.kind === 'redact' || e.kind === 'removeText' || e.kind === 'redactPage'
-                ? [e]
-                : [],
-          );
-          const proof = await pool().run(
+          const only = await pool().run(
             'edit',
-            { ...again.args, edits, unpainted: true, ...(pages ? { pages } : {}) },
+            {
+              ...again.args,
+              edits: again.args.edits.filter((e) => e.kind === 'redactPage'),
+              ...(pages ? { pages } : {}),
+            },
             { transfer: again.transfer, signal },
           );
-          proofBytes = proof.files[0]!.bytes;
-          proofData = (proof.data as EditResult).proof ?? { removedRuns: [] };
+          await compare(only.files[0]!.bytes, busy);
         }
-        const removedBoxes = new Map<number, FractionBox[]>();
-        for (const { page, ids } of proofData.removedRuns) {
-          const runs = text.pages.get(page)?.runs ?? [];
-          removedBoxes.set(
-            page,
-            ids.map((id) => {
-              const run = runs.find((x) => x.id === id);
-              if (!run) throw new PdfToolsError('invalid_input', READ_TWO_WAYS);
-              return run.box;
-            }),
-          );
-        }
-        // A page with a Redact box is edited even when the box took nothing: core normalises
-        // the page in the proof copy as drawing the box does in the download (review of #68),
-        // so it is rendered and compared outside the boxes, not compared operation by operation.
-        for (const p of textBoxes.keys()) if (!removedBoxes.has(p)) removedBoxes.set(p, []);
-        const { proveRemoval } = await import('../lib/proof.ts');
-        await proveRemoval(
-          await bytes!,
-          proofBytes,
-          {
-            removed: removedBoxes,
-            pictures: new Set(picturePages),
-            covers: textBoxes,
-          },
-          { signal, onProgress: (f) => onProgress(share + f * (proofEnd - share)) },
-        );
-        await checkUnderBoxes(proofBytes, onlyRemovals);
+      } finally {
+        await original.destroy();
       }
-      async function checkUnderBoxes(proofBytes: Uint8Array, own: boolean) {
-        if (textBoxes.size === 0 && picturePages.size === 0) return;
-        // Whatever pdf.js draws inside a box in the proof copy was left behind, whichever reader
-        // read the page wrongly; and a page saved as a picture has no text at all.
-        const { openDocument, drawnUnder } = await import('../lib/thumbnails.ts');
-        const o = await openDocument(own ? proofBytes.slice() : proofBytes, !own);
-        try {
-          for (const [p, boxes] of textBoxes) {
-            if (
-              (await drawnUnder(o.doc, p, boxes)) > 0 ||
-              (await textUnder(o.doc, p + 1, boxes)).length > 0
-            ) {
-              throw new PdfToolsError(
-                'internal',
-                `Something could still be seen under a redaction box on page ${p + 1}, so no file was made. Turn the page into a picture to redact it.`,
-              );
-            }
-          }
-          for (const p of picturePages) {
-            const c = await (await o.doc.getPage(p + 1)).getTextContent();
-            if (c.items.some((t) => 'str' in t && t.str.trim() !== '')) {
-              throw new PdfToolsError(
-                'internal',
-                `Page ${p + 1} still has text after being turned into a picture, so no file was made.`,
-              );
-            }
-          }
-        } finally {
-          await o.destroy();
-        }
-      }
-      // Turning a page into a picture took entries out of resources other pages share, keeping
-      // what core read in those pages' content. pdf.js, drawing them before and after, must agree
-      // that none of them changed: a name that reading missed would show here, not leak.
-      const shared = (out.data as EditResult).shared;
-      if (shared.length > 0) {
-        const edited = new Set(args.edits.map((e) => e.page));
-        const { openDocument } = await import('../lib/thumbnails.ts');
-        const { changedPages } = await import('../lib/samePages.ts');
-        const original = await openDocument(await bytes!);
-        try {
-          const compare = async (saved: Uint8Array, list: number[]) => {
-            if (list.length === 0) return;
-            const s = await openDocument(saved);
-            try {
-              const changed = await changedPages(original.doc, s.doc, list, { signal });
-              if (changed.length > 0) {
-                throw new PdfToolsError(
-                  'internal',
-                  `Turning a page into a picture would have changed page ${changed[0]! + 1}, which shares parts with it, so no file was made.`,
-                );
-              }
-            } finally {
-              await s.destroy();
-            }
-          };
-          await compare(
-            out.files[0]!.bytes,
-            shared.filter((p) => !edited.has(p)),
-          );
-          // Pages with edits of their own are compared in a copy saved with only the pages
-          // turned into pictures.
-          const busy = shared.filter((p) => edited.has(p));
-          if (busy.length > 0) {
-            const again = await prepare(signal);
-            const only = await pool().run(
-              'edit',
-              {
-                ...again.args,
-                edits: again.args.edits.filter((e) => e.kind === 'redactPage'),
-                ...(pages ? { pages } : {}),
-              },
-              { transfer: again.transfer, signal },
-            );
-            await compare(only.files[0]!.bytes, busy);
-          }
-        } finally {
-          await original.destroy();
-        }
-      }
-      if (removed.size === 0) return out;
-      // Text the user added (new boxes and rewritten lines) may repeat removed words.
-      const added = new Map<number, string[]>();
-      for (const it of items) {
-        if (it.kind === 'text') added.set(it.page, [...(added.get(it.page) ?? []), it.text]);
-      }
-      const check = await checkRemoved(await bytes!, out.files[0]!.bytes, removed, {
-        added,
-        signal,
-        onProgress: (f) => onProgress(proofEnd + f * (1 - proofEnd)),
-      });
-      const data: SavedResult = { ...(out.data as EditResult), check };
-      return { ...out, data };
+    }
+    if (removed.size === 0) return out;
+    // Text the user added (new boxes and rewritten lines) may repeat removed words.
+    const added = new Map<number, string[]>();
+    for (const it of items) {
+      if (it.kind === 'text') added.set(it.page, [...(added.get(it.page) ?? []), it.text]);
+    }
+    const check = await checkRemoved(await bytes!, out.files[0]!.bytes, removed, {
+      added,
+      signal,
+      onProgress: (f) => onProgress(proofEnd + f * (1 - proofEnd)),
     });
+    const data: SavedResult = { ...(out.data as EditResult), check };
+    return { ...out, data };
+  };
+  const go = () => runLocal(save);
 
   const badText = items.find((it) => {
     if (it.kind !== 'text') return false;
@@ -1699,7 +1786,9 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
   });
   const emptyText = items.find((it) => it.kind === 'text' && it.text.trim() === '');
   const showResult =
-    items.length > 0 && (mode ?? (state.status === 'done' ? 'result' : 'edit')) === 'result';
+    !embed &&
+    items.length > 0 &&
+    (mode ?? (state.status === 'done' ? 'result' : 'edit')) === 'result';
   const savedFile = state.status === 'done' ? state.files[0] : undefined;
   /** The edits can't be made yet (text the fonts can't show, or an empty text box). */
   const blockedText = badText ?? emptyText ?? blockedRedact;
@@ -1816,8 +1905,8 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
         : r.hidden
           ? ', hidden text layer'
           : '';
-  const ptWidth = view.info?.width ?? 612;
-  const ptHeight = view.info?.height ?? 792;
+  const ptWidth = info?.width ?? 612;
+  const ptHeight = info?.height ?? 792;
 
   /** One "add" tool: arms it for a click or drag on the page; the keyboard puts it in the middle. */
   const toolButton = (kind: Kind) => {
@@ -1852,33 +1941,711 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
     );
   };
 
-  return (
-    <ToolPage
-      tool={tool}
-      notice={
-        // A short, accurate summary first; the full list is one click away, in the page. The
-        // settings panel repeats the caveat for each mode when it is in use: Cover (Properties),
-        // Redact area (RedactSettings) and Existing text (RemovalCaveat).
-        <>
-          <p className="notice-lead">
-            Removing text takes it out of the page itself, not copies elsewhere in the file, form
-            fields, comments, bookmarks, attachments or properties. A cover box only hides what is
-            under it. Neither is certified redaction.
-          </p>
-          <details className="notice-more">
-            <summary>What removal does and does not reach</summary>
-            <p>
-              Removing text takes the text you select out of the page itself, and the saved file is
-              read back to check it is gone and to look for other copies of the same words in the
-              pages’ text. It does not reach words in pictures (such as scans), embedded graphics,
-              form fields, comments, bookmarks, attachments, the document’s properties or hidden
-              application data, and the file’s fonts may still hold the letter shapes they used.
-              Text under a cover box can still be selected, copied or found by search.
-            </p>
-          </details>
-        </>
-      }
+  const ready = items.length > 0 && !badText && !emptyText && !blockedRedact;
+
+  const addBar = (
+    <div
+      role="group"
+      aria-label="Add to this page"
+      className="edit-add"
+      // In the workspace a button adds to the page in view (run first, so `add` sees that page).
+      onClickCapture={embed ? () => flushSync(() => activate(addPage())) : undefined}
     >
+      <div role="group" aria-label="Add" className="edit-tools cluster">
+        {toolButton('text')}
+        {toolButton('image')}
+        {/* The four shape icons wrap as one, so none is left alone on a row. */}
+        <span className="edit-shapes cluster">
+          {(['rectangle', 'ellipse', 'line', 'highlight'] as const).map(toolButton)}
+        </span>
+      </div>
+      <div role="group" aria-label="Fill in" className="edit-tools cluster">
+        {toolButton('tick')}
+        {toolButton('cross')}
+        <button
+          type="button"
+          className="button"
+          // The full name for screen readers and voice control; it contains the word shown.
+          aria-label="Today’s date"
+          onClick={() => {
+            disarm();
+            addDate();
+          }}
+        >
+          <Icon name="calendar" /> Date
+        </button>
+        {/* In the workspace, Sign is a tool of its own: signing is the last change. */}
+        {!embed && (
+          <button
+            type="button"
+            className="button"
+            onClick={() => {
+              disarm();
+              setSigning(true);
+            }}
+          >
+            <Icon name="signature" /> Signature
+          </button>
+        )}
+      </div>
+      <div role="group" aria-label="Hide or remove" className="edit-tools cluster">
+        {toolButton('cover')}
+        {!removalOn ? (
+          // Never hidden: they say why they don't work, and take focus to it (plan 4.4).
+          (['redact', 'existing'] as const).map((k) => (
+            <button
+              key={k}
+              type="button"
+              className="button"
+              aria-disabled="true"
+              aria-describedby="edit-removal-off"
+              onClick={() => document.getElementById('edit-removal-off')?.focus()}
+            >
+              <Icon name={k === 'redact' ? TOOL_ICONS.redact : 'textSelect'} />{' '}
+              {k === 'redact' ? KINDS.find((x) => x.kind === 'redact')!.label : 'Existing text'}
+            </button>
+          ))
+        ) : (
+          <>
+            {toolButton('redact')}
+            <button
+              type="button"
+              className="button"
+              aria-pressed={textMode}
+              onClick={() => {
+                disarm();
+                boxedEarly.current = null;
+                setMode('edit');
+                setTextMode(!textMode);
+                setSelectedRuns([]);
+                say(
+                  textMode
+                    ? 'Existing text hidden.'
+                    : 'Existing text shown. Pick a piece of text on the page or in “Text on this page” to remove or edit it.',
+                );
+              }}
+            >
+              <Icon name="textSelect" /> Existing text
+            </button>
+          </>
+        )}
+      </div>
+      <SignatureDialog
+        open={signing}
+        onClose={() => setSigning(false)}
+        onAdd={(png) => {
+          setSigning(false);
+          void pickImage(png, 0.25);
+        }}
+      />
+      <input
+        ref={imageInput}
+        type="file"
+        accept="image/png,image/jpeg"
+        className="visually-hidden"
+        tabIndex={-1}
+        aria-hidden="true"
+        onChange={(e) => {
+          void pickImage(e.target.files?.[0]);
+          e.currentTarget.value = '';
+        }}
+      />
+    </div>
+  );
+  const imageProblem = imageError && (
+    <p className="stamp stamp-error" role="alert">
+      {imageError}
+    </p>
+  );
+  const help = (
+    <>
+      <details className="edit-help">
+        <summary>Keyboard and screen reader help</summary>
+        <p className="hint" id="edit-keys">
+          Select an item, then use the arrow keys to move it (hold Shift for bigger steps), Alt with
+          the arrow keys to resize it, Enter to edit its settings (Escape comes back) and Delete to
+          remove it. Choosing a tool with Enter or Space puts it in the middle of the page.
+          {embed ? ' ' : ' Page Up and Page Down change the page. '}To work on several items, tick
+          them in “Items on this page” (or Shift-click them); the arrow keys and Delete then act on
+          all of them. Control+D duplicates, Control+C and Control+V copy and paste onto the page
+          shown (Command on a Mac). In existing text, Shift with Enter or a click adds a piece of
+          text to what is picked. If your screen reader uses the arrow keys, pick the item in “Items
+          on this page” and type its position and size in the settings instead.
+        </p>
+      </details>
+      <p className="visually-hidden" id="edit-inline-help">
+        Press Escape or Control+Enter when you are done.
+      </p>
+    </>
+  );
+  const armedNote = armed && (
+    <p className="edit-armed cluster">
+      <span>
+        {armed === 'text'
+          ? 'Click the page where the text goes.'
+          : `Click the page where the ${KINDS.find((k) => k.kind === armed)!.label.toLowerCase()} goes, or drag to draw it.`}
+      </span>
+      <button type="button" className="button button-quiet" onClick={() => disarm('Cancelled.')}>
+        Cancel
+      </button>
+    </p>
+  );
+  const pointsOf = (n: number) => {
+    const size = infoOf(n);
+    return { width: size?.width ?? 612, height: size?.height ?? 792 };
+  };
+  const shownItems = items.filter(isDrawn).map((item) => ({
+    page: item.page,
+    view: (
+      <ItemView
+        key={item.id}
+        item={item}
+        image={item.kind === 'image' ? images[item.image]?.url : undefined}
+        pagePt={pointsOf(item.page)}
+        selected={selection.includes(item.id)}
+        editing={item.id === inline}
+        onFocus={() => {
+          // Focus that comes with a Shift-click must not undo it.
+          if (toggling.current) toggling.current = false;
+          else setSelection((l) => (l.includes(item.id) ? l : [item.id]));
+        }}
+        onKeyDown={(e) => onItemKeyDown(e, item)}
+        onDoubleClick={() => {
+          if (item.kind === 'text') setInline(item.id);
+        }}
+        onPointerDown={(e, mode) => onPointerDown(e, item, mode)}
+        onPointerMove={onPointerMove}
+        onPointerUp={endDrag}
+      />
+    ),
+  }));
+  const typing = inlineItem && (
+    <InlineText
+      key={inlineItem.id}
+      item={inlineItem}
+      onStart={() => dispatch({ type: 'checkpoint' })}
+      onChange={(value) => update(inlineItem.id, { text: value }, false)}
+      onDone={(restore) => {
+        setInline(null);
+        if (restore) focusItem(inlineItem.id, 'ifLost');
+      }}
+    />
+  );
+  /**
+   * Each page with its items: the one worked on, or every page in the workspace. The one worked
+   * on also has what is being drawn or picked.
+   */
+  const stages = (embed ? Array.from({ length: pageCount }, (_, i) => i) : [page]).map((n) => {
+    const active = n === page;
+    const size = infoOf(n);
+    const url = embed ? embed.thumbs.urls[n] : view.url;
+    return (
+      <div
+        // On the Edit page one stage shows every page in turn; in the workspace each has its own.
+        key={embed ? n : 'page'}
+        className="edit-stage"
+        ref={active ? stage : undefined}
+        tabIndex={-1}
+        style={{
+          aspectRatio: String(size?.aspect ?? 1 / Math.SQRT2),
+          ['--pt' as string]: `calc(100cqw / ${pointsOf(n).width})`,
+        }}
+        data-armed={armed ?? undefined}
+        // Another page in the workspace: switch to it first, so the handlers below (and
+        // the items') run again with that page as theirs.
+        onPointerDownCapture={active ? undefined : () => flushSync(() => activate(n))}
+        onFocusCapture={active ? undefined : () => activate(n)}
+        onPointerDown={onStageDown}
+        onPointerMove={onStageMove}
+        onPointerUp={onStageUp}
+        onPointerCancel={() => disarm()}
+      >
+        {url ? (
+          <img
+            src={url}
+            alt={embed ? `Page ${n + 1}` : `Page ${n + 1} of ${pageCount}`}
+            className="edit-page"
+            draggable={false}
+          />
+        ) : (
+          <span className="page-placeholder" />
+        )}
+        {active &&
+          removedOnPage.flatMap((it) =>
+            it.removed.map((r) => (
+              <span
+                key={`${it.id}-${r.id}`}
+                className="edit-removed"
+                aria-hidden="true"
+                style={boxStyle(r.box)}
+              />
+            )),
+          )}
+        {shownItems.filter((d) => d.page === n).map((d) => d.view)}
+        {active && guide?.x != null && (
+          <span
+            className="edit-guide edit-guide-x"
+            aria-hidden="true"
+            style={{ left: `${guide.x * 100}%` }}
+          />
+        )}
+        {active && guide?.y != null && (
+          <span
+            className="edit-guide edit-guide-y"
+            aria-hidden="true"
+            style={{ top: `${guide.y * 100}%` }}
+          />
+        )}
+        {active &&
+          ghost &&
+          (armed === 'line' ? (
+            <svg
+              className="edit-ghost-line"
+              viewBox="0 0 100 100"
+              preserveAspectRatio="none"
+              aria-hidden="true"
+            >
+              <line
+                x1={ghost.a.x * 100}
+                y1={ghost.a.y * 100}
+                x2={ghost.b.x * 100}
+                y2={ghost.b.y * 100}
+                vectorEffect="non-scaling-stroke"
+              />
+            </svg>
+          ) : (
+            <span
+              className="edit-ghost"
+              aria-hidden="true"
+              style={boxStyle(boxFrom(ghost.a, ghost.b))}
+            />
+          ))}
+        {active && typing}
+        {active &&
+          textMode &&
+          labeled.map((l) => (
+            <button
+              key={l.run.id}
+              type="button"
+              className="edit-run"
+              data-state={runState(l.run)}
+              data-selected={selectedRuns.includes(l.run.id) || undefined}
+              aria-pressed={selectedRuns.includes(l.run.id)}
+              aria-label={`Existing text “${short(l.label)}”${runStateLabel(l.run)}`}
+              style={boxStyle(l.run.box)}
+              onPointerDown={(e) => e.stopPropagation()}
+              onClick={(e) => pickRun(l.run.id, e.shiftKey || e.ctrlKey || e.metaKey)}
+            />
+          ))}
+      </div>
+    );
+  });
+  const settings = (
+    <div
+      id="edit-properties"
+      className="edit-panel"
+      onKeyDown={(e) => {
+        if (e.key === 'Escape' && current) {
+          e.preventDefault();
+          focusItem(current.id);
+        }
+      }}
+    >
+      <h3>
+        {textMode && runChoices.length > 1
+          ? `${runChoices.length} pieces of existing text`
+          : textMode && runChoice
+            ? `Existing text “${short(runChoice.label)}”`
+            : chosen.length > 1
+              ? `${chosen.length} items selected`
+              : current
+                ? describe(current)
+                : 'Settings'}
+      </h3>
+      {textMode && runChoices.length > 1 ? (
+        <RunsSettings
+          choices={runChoices}
+          problem={(r) => (removedIds.has(r.id) ? 'removed' : canRemove(r) ? null : 'locked')}
+          onRemove={(replace) => removeRuns(runChoices, replace)}
+          onLine={pickLines}
+          onClear={() => setSelectedRuns([])}
+        />
+      ) : textMode && runChoice ? (
+        <RunSettings
+          choice={runChoice}
+          removal={removedOnPage.find((it) => it.runs.includes(runChoice.run.id))}
+          blocked={pageText ? removalSet(pageText.runs, runChoice.run).blocked : undefined}
+          onRemove={(replace) => removeRuns([runChoice], replace)}
+          onLine={pickLines}
+          onKeep={(it) => remove(it)}
+        />
+      ) : current?.kind === 'removeText' ? (
+        <div className="edit-fields">
+          <p className="hint">
+            This text will be taken out of the page when you {embed ? 'apply' : 'save'}. The area it
+            covered is shown struck through.
+          </p>
+          <div className="cluster edit-actions">
+            <button type="button" className="button button-quiet" onClick={() => remove(current)}>
+              Keep this text
+            </button>
+          </div>
+        </div>
+      ) : chosen.length > 1 ? (
+        <>
+          <p className="hint">
+            Drag one of them, or use the arrow keys on one, to move them together.
+          </p>
+          <SelectionActions
+            count={chosen.length}
+            page={page}
+            pageCount={pageCount}
+            total={items.length}
+            onDuplicate={() => duplicate(chosen)}
+            onRepeat={(pages) => repeatOn(chosen, pages)}
+            onDelete={() => removeGroup(chosen)}
+          />
+        </>
+      ) : current ? (
+        <>
+          <Properties
+            key={current.id}
+            item={current}
+            covering={covering(current)}
+            pageWidth={ptWidth}
+            onChange={(patch, record) => update(current.id, patch, record)}
+            onCheckpoint={() => dispatch({ type: 'checkpoint' })}
+            onDelete={() => remove(current)}
+            onOrder={(to) => {
+              dispatch({ type: 'order', id: current.id, to });
+              changed();
+              say(to === 'front' ? 'Moved to front.' : 'Moved to back.');
+            }}
+          />
+          {current.kind === 'redact' && (
+            <RedactSettings
+              page={current.page}
+              under={underOf(current)}
+              error={text.pages.has(current.page) ? undefined : text.error?.message}
+              picture={picturePages.has(current.page)}
+              onPicture={(on) => {
+                const patches = items.flatMap((it) =>
+                  it.kind === 'redact' && it.page === current.page
+                    ? [{ id: it.id, patch: { picture: on } }]
+                    : [],
+                );
+                dispatch({ type: 'patchMany', patches, record: true });
+                changed();
+                say(
+                  on
+                    ? `Page ${current.page + 1} will be saved as a picture.`
+                    : `Page ${current.page + 1} will not be saved as a picture.`,
+                );
+              }}
+            />
+          )}
+          {isDrawn(current) && (
+            <SelectionActions
+              count={1}
+              page={page}
+              pageCount={pageCount}
+              total={items.length}
+              onDuplicate={() => duplicate([current])}
+              onRepeat={(pages) => repeatOn([current], pages)}
+            />
+          )}
+        </>
+      ) : textMode ? (
+        <p className="hint">
+          Pick text on the page, or in “Text on this page”, to remove or edit it.
+        </p>
+      ) : (
+        <p className="hint">
+          Add something with the buttons above, or select an item to change it.
+          {removalOn && ' To remove or edit text already on the page, choose “Existing text”.'}
+        </p>
+      )}
+      {textMode && <RemovalCaveat />}
+    </div>
+  );
+  const itemList = (
+    <div className="edit-panel">
+      <h3 id="edit-items">{embed ? `Items on page ${page + 1}` : 'Items on this page'}</h3>
+      {onPage.length === 0 ? (
+        <p className="hint">None yet.</p>
+      ) : (
+        <ul className="edit-items" aria-labelledby="edit-items">
+          {onPage.map((item) => (
+            <li key={item.id} className="cluster">
+              {isDrawn(item) && (
+                <input
+                  type="checkbox"
+                  className="edit-item-check"
+                  checked={selection.includes(item.id)}
+                  aria-label={`Select ${describe(item)}`}
+                  onChange={() => toggleSelected(item.id)}
+                />
+              )}
+              <button
+                type="button"
+                className="edit-item-name"
+                aria-pressed={item.id === selected}
+                onClick={() => {
+                  setSelected(item.id);
+                  setSelectedRuns([]);
+                  if (isDrawn(item)) focusItem(item.id);
+                }}
+              >
+                {describe(item)}
+              </button>
+              <button
+                type="button"
+                className="button button-quiet"
+                aria-label={
+                  item.kind === 'removeText'
+                    ? `Keep text “${short(item.label)}”`
+                    : `Delete ${describe(item)}`
+                }
+                onClick={() => remove(item)}
+              >
+                {item.kind === 'removeText' ? 'Keep' : 'Delete'}
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+      {otherPages > 0 && (
+        <p className="hint">
+          {otherPages} {otherPages === 1 ? 'item' : 'items'} on other pages.
+        </p>
+      )}
+    </div>
+  );
+  const spoken = (
+    <p className="visually-hidden" role="status" aria-live="polite">
+      {announcement}
+    </p>
+  );
+  const saveHints = (
+    <>
+      {items.length === 0 && <p className="hint">Make at least one change first.</p>}
+      {badText && (
+        <p className="hint">
+          Change the text on page {badText.page + 1} first: it has characters the standard PDF fonts
+          cannot show.
+        </p>
+      )}
+      {blockedRedact && !badText && !emptyText && (
+        <p className="hint">
+          {text.error && !underOf(blockedRedact)
+            ? `What is under the redaction box on page ${blockedRedact.page + 1} could not be read, so it can’t be redacted.`
+            : underOf(blockedRedact)
+              ? `Something under a redaction box on page ${blockedRedact.page + 1} can’t be taken out on its own: turn the page into a picture, or move the box.`
+              : 'Checking what is under the redaction boxes…'}
+        </p>
+      )}
+      {emptyText && !badText && (
+        <p className="hint">
+          Type some text in the empty text box on page {emptyText.page + 1}, or delete it.
+        </p>
+      )}
+    </>
+  );
+
+  /** Finding text, and the text on the page worked on, while existing text is shown. */
+  const textPanels = (
+    <>
+      {textMode && (
+        <FindPanel
+          bytes={bytes}
+          loadText={text.load}
+          removed={removedByPage}
+          onShow={(m) => {
+            goTo(m.page);
+            setSelected(null);
+            setSelectedRuns([m.run.id]);
+          }}
+          onRemove={removeMatches}
+        />
+      )}
+      {textMode && (
+        <div className="edit-panel">
+          <h3 id="edit-text-list">Text on this page</h3>
+          {pageText && pageText.sharedWith.length > 0 && removedOnPage.length > 0 && (
+            <p className="notice" role="note">
+              Some of this page is drawn from content that{' '}
+              {pageText.sharedWith.length === 1 ? 'page' : 'pages'}{' '}
+              {pageText.sharedWith.map((i) => i + 1).join(', ')} also{' '}
+              {pageText.sharedWith.length === 1 ? 'uses' : 'use'}. Text you remove here stays there
+              if it is part of that shared content.
+            </p>
+          )}
+          {text.error ? (
+            <p className="hint hint-error" role="status">
+              The text on this PDF could not be read: {text.error.message}
+            </p>
+          ) : !pageText || !view.seen ? (
+            <p className="hint" role="status">
+              Reading the text on this page…
+            </p>
+          ) : labeled.length === 0 ? (
+            <p className="hint">
+              {pageText.graphics.length > 0
+                ? 'No text that can be removed was found on this page. Its text may be inside embedded graphics, which Paperhold can’t edit, or part of a picture (such as a scan).'
+                : 'No text was found on this page. If it is a scan, its words are part of a picture and can’t be removed here.'}
+            </p>
+          ) : (
+            <ul className="edit-items edit-text-list" aria-labelledby="edit-text-list">
+              {labeled.map((l) => (
+                <li key={l.run.id} className="cluster">
+                  <button
+                    type="button"
+                    className="edit-item-name"
+                    aria-pressed={selectedRuns.includes(l.run.id)}
+                    onClick={(e) => pickRun(l.run.id, e.shiftKey || e.ctrlKey || e.metaKey)}
+                  >
+                    {short(l.label)}
+                    <span className="visually-hidden">{runStateLabel(l.run)}</span>
+                  </button>
+                  {removedIds.has(l.run.id) ? (
+                    <span className="hint">Removing</span>
+                  ) : l.run.editable !== true ? (
+                    <span className="hint">Can’t remove</span>
+                  ) : null}
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
+    </>
+  );
+
+  // A short, accurate summary first; the full list is one click away, in the page. The
+  // settings panel repeats the caveat for each mode when it is in use: Cover (Properties),
+  // Redact area (RedactSettings) and Existing text (RemovalCaveat).
+  const removalNotice = (
+    <>
+      <p className="notice-lead">
+        Removing text takes it out of the page itself, not copies elsewhere in the file, form
+        fields, comments, bookmarks, attachments or properties. A cover box only hides what is under
+        it. Neither is certified redaction.
+      </p>
+      <details className="notice-more">
+        <summary>What removal does and does not reach</summary>
+        <p>
+          Removing text takes the text you select out of the page itself, and the saved file is read
+          back to check it is gone and to look for other copies of the same words in the pages’
+          text. It does not reach words in pictures (such as scans), embedded graphics, form fields,
+          comments, bookmarks, attachments, the document’s properties or hidden application data,
+          and the file’s fonts may still hold the letter shapes they used. Text under a cover box
+          can still be selected, copied or found by search.
+        </p>
+      </details>
+    </>
+  );
+
+  // ----- In the workspace -----
+  const applyEdits = () => {
+    if (!embed || !ready) return;
+    disarm();
+    setInline(null);
+    embed.apply(
+      summarize(items),
+      {
+        covers: items.some((it) => it.kind === 'cover'),
+        removes: removes(items),
+      },
+      save,
+    );
+  };
+  useImperativeHandle(embed?.actions, () => ({
+    undo: () => undoRedo('undo'),
+    redo: () => undoRedo('redo'),
+    apply: applyEdits,
+  }));
+  const onState = embed?.onState;
+  const canUndo = history.past.length > 0;
+  const canRedo = history.future.length > 0;
+  useEffect(() => {
+    onState?.({ count: items.length, canUndo, canRedo, ready });
+  }, [onState, items.length, canUndo, canRedo, ready]);
+
+  if (embed) {
+    if (!embed.shown) return null;
+    return (
+      <div
+        className="ws-edit"
+        inert={embed.locked}
+        // The panel is a portal, so its keys come through here too.
+        onKeyDownCapture={(e) => {
+          // Pasting into a settings field stays there; anywhere else it lands on the page in view.
+          const target = e.target as HTMLElement;
+          if (
+            (e.ctrlKey || e.metaKey) &&
+            e.key.toLowerCase() === 'v' &&
+            !target.matches('input, textarea, select, [contenteditable]')
+          )
+            flushSync(() => activate(addPage()));
+        }}
+        onKeyDown={onEditorKeyDown}
+      >
+        <ol className="ws-pages" aria-label="Pages">
+          {stages.map((stage, i) => (
+            <li key={i} className="ws-page">
+              {stage}
+              <span className="ws-page-number" aria-hidden="true">
+                {i + 1}
+              </span>
+            </li>
+          ))}
+        </ol>
+        {embed.panel &&
+          createPortal(
+            <div className="edit-embed" inert={embed.locked}>
+              {view.signed && (
+                <p className="notice" role="note">
+                  This PDF has a digital signature. Any edit, even a small one, makes that signature
+                  invalid.
+                </p>
+              )}
+              {addBar}
+              {imageProblem}
+              {armedNote}
+              {settings}
+              {items.length > 0 && itemList}
+              {textPanels}
+              {help}
+              <div className="notice">{removalNotice}</div>
+              {embed.removable === null ? (
+                <p className="hint" id="edit-removal-off" tabIndex={-1} role="status">
+                  Checking whether text can be removed from this file…
+                </p>
+              ) : (
+                !embed.removable && (
+                  <p className="notice" id="edit-removal-off" tabIndex={-1}>
+                    {embed.refusal}
+                  </p>
+                )
+              )}
+              {items.length === 0 && (
+                <p className="hint">
+                  Edit and redact first, then arrange, stamp, fill and sign. Protect is added when
+                  you download.
+                </p>
+              )}
+              {items.length > 0 && saveHints}
+              <embed.ApplyButton busy={embed.locked} disabled={!ready} onClick={applyEdits} />
+              {spoken}
+            </div>,
+            embed.panel,
+          )}
+      </div>
+    );
+  }
+
+  return (
+    <ToolPage tool={tool} notice={removalNotice}>
       <section className="sheet edit-wide" aria-labelledby="step-file">
         <h2 id="step-file">1. Choose a PDF</h2>
         <SingleFile
@@ -1929,87 +2696,7 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
         >
           <h2 id="step-edit">2. Edit the pages</h2>
           <div className="edit-top" ref={top}>
-            <div className="edit-bar cluster">
-              <div role="group" aria-label="Add to this page" className="edit-add">
-                <div role="group" aria-label="Add" className="edit-tools cluster">
-                  {toolButton('text')}
-                  {toolButton('image')}
-                  {/* The four shape icons wrap as one, so none is left alone on a row. */}
-                  <span className="edit-shapes cluster">
-                    {(['rectangle', 'ellipse', 'line', 'highlight'] as const).map(toolButton)}
-                  </span>
-                </div>
-                <div role="group" aria-label="Fill in" className="edit-tools cluster">
-                  {toolButton('tick')}
-                  {toolButton('cross')}
-                  <button
-                    type="button"
-                    className="button"
-                    // The full name for screen readers and voice control; it contains the word shown.
-                    aria-label="Today’s date"
-                    onClick={() => {
-                      disarm();
-                      addDate();
-                    }}
-                  >
-                    <Icon name="calendar" /> Date
-                  </button>
-                  <button
-                    type="button"
-                    className="button"
-                    onClick={() => {
-                      disarm();
-                      setSigning(true);
-                    }}
-                  >
-                    <Icon name="signature" /> Signature
-                  </button>
-                </div>
-                <div role="group" aria-label="Hide or remove" className="edit-tools cluster">
-                  {toolButton('cover')}
-                  {toolButton('redact')}
-                  <button
-                    type="button"
-                    className="button"
-                    aria-pressed={textMode}
-                    onClick={() => {
-                      disarm();
-                      boxedEarly.current = null;
-                      setMode('edit');
-                      setTextMode(!textMode);
-                      setSelectedRuns([]);
-                      say(
-                        textMode
-                          ? 'Existing text hidden.'
-                          : 'Existing text shown. Pick a piece of text on the page or in “Text on this page” to remove or edit it.',
-                      );
-                    }}
-                  >
-                    <Icon name="textSelect" /> Existing text
-                  </button>
-                </div>
-                <SignatureDialog
-                  open={signing}
-                  onClose={() => setSigning(false)}
-                  onAdd={(png) => {
-                    setSigning(false);
-                    void pickImage(png, 0.25);
-                  }}
-                />
-                <input
-                  ref={imageInput}
-                  type="file"
-                  accept="image/png,image/jpeg"
-                  className="visually-hidden"
-                  tabIndex={-1}
-                  aria-hidden="true"
-                  onChange={(e) => {
-                    void pickImage(e.target.files?.[0]);
-                    e.currentTarget.value = '';
-                  }}
-                />
-              </div>
-            </div>
+            <div className="edit-bar cluster">{addBar}</div>
             <div className="toolbar cluster edit-toolbar">
               <div className="edit-left cluster">
                 <div role="group" aria-label="View" className="edit-view cluster">
@@ -2102,11 +2789,7 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
               </label>
             </div>
           </div>
-          {imageError && (
-            <p className="stamp stamp-error" role="alert">
-              {imageError}
-            </p>
-          )}
+          {imageProblem}
 
           <div className="edit-layout">
             <div className="edit-canvas">
@@ -2134,40 +2817,8 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
                         : 'Making the result…'}
                 </p>
               )}
-              <details className="edit-help">
-                <summary>Keyboard and screen reader help</summary>
-                <p className="hint" id="edit-keys">
-                  Select an item, then use the arrow keys to move it (hold Shift for bigger steps),
-                  Alt with the arrow keys to resize it, Enter to edit its settings (Escape comes
-                  back) and Delete to remove it. Choosing a tool with Enter or Space puts it in the
-                  middle of the page. Page Up and Page Down change the page. To work on several
-                  items, tick them in “Items on this page” (or Shift-click them); the arrow keys and
-                  Delete then act on all of them. Control+D duplicates, Control+C and Control+V copy
-                  and paste onto the page shown (Command on a Mac). In existing text, Shift with
-                  Enter or a click adds a piece of text to what is picked. If your screen reader
-                  uses the arrow keys, pick the item in “Items on this page” and type its position
-                  and size in the settings instead.
-                </p>
-              </details>
-              <p className="visually-hidden" id="edit-inline-help">
-                Press Escape or Control+Enter when you are done.
-              </p>
-              {armed && (
-                <p className="edit-armed cluster">
-                  <span>
-                    {armed === 'text'
-                      ? 'Click the page where the text goes.'
-                      : `Click the page where the ${KINDS.find((k) => k.kind === armed)!.label.toLowerCase()} goes, or drag to draw it.`}
-                  </span>
-                  <button
-                    type="button"
-                    className="button button-quiet"
-                    onClick={() => disarm('Cancelled.')}
-                  >
-                    Cancel
-                  </button>
-                </p>
-              )}
+              {help}
+              {armedNote}
               <div
                 className="edit-viewport"
                 ref={viewport}
@@ -2195,385 +2846,18 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
                     )}
                   </div>
                 ) : (
-                  <div
-                    className="edit-stage"
-                    ref={stage}
-                    tabIndex={-1}
-                    style={{
-                      aspectRatio: String(view.info?.aspect ?? 1 / Math.SQRT2),
-                      ['--pt' as string]: `calc(100cqw / ${ptWidth})`,
-                    }}
-                    data-armed={armed ?? undefined}
-                    onPointerDown={onStageDown}
-                    onPointerMove={onStageMove}
-                    onPointerUp={onStageUp}
-                    onPointerCancel={() => disarm()}
-                  >
-                    {view.url ? (
-                      <img
-                        src={view.url}
-                        alt={`Page ${page + 1} of ${pageCount}`}
-                        className="edit-page"
-                        draggable={false}
-                      />
-                    ) : (
-                      <span className="page-placeholder" />
-                    )}
-                    {removedOnPage.flatMap((it) =>
-                      it.removed.map((r) => (
-                        <span
-                          key={`${it.id}-${r.id}`}
-                          className="edit-removed"
-                          aria-hidden="true"
-                          style={boxStyle(r.box)}
-                        />
-                      )),
-                    )}
-                    {onPage.filter(isDrawn).map((item) => (
-                      <ItemView
-                        key={item.id}
-                        item={item}
-                        image={item.kind === 'image' ? images[item.image]?.url : undefined}
-                        pagePt={{ width: ptWidth, height: ptHeight }}
-                        selected={selection.includes(item.id)}
-                        editing={item.id === inline}
-                        onFocus={() => {
-                          // Focus that comes with a Shift-click must not undo it.
-                          if (toggling.current) toggling.current = false;
-                          else setSelection((l) => (l.includes(item.id) ? l : [item.id]));
-                        }}
-                        onKeyDown={(e) => onItemKeyDown(e, item)}
-                        onDoubleClick={() => {
-                          if (item.kind === 'text') setInline(item.id);
-                        }}
-                        onPointerDown={(e, mode) => onPointerDown(e, item, mode)}
-                        onPointerMove={onPointerMove}
-                        onPointerUp={endDrag}
-                      />
-                    ))}
-                    {guide?.x != null && (
-                      <span
-                        className="edit-guide edit-guide-x"
-                        aria-hidden="true"
-                        style={{ left: `${guide.x * 100}%` }}
-                      />
-                    )}
-                    {guide?.y != null && (
-                      <span
-                        className="edit-guide edit-guide-y"
-                        aria-hidden="true"
-                        style={{ top: `${guide.y * 100}%` }}
-                      />
-                    )}
-                    {ghost &&
-                      (armed === 'line' ? (
-                        <svg
-                          className="edit-ghost-line"
-                          viewBox="0 0 100 100"
-                          preserveAspectRatio="none"
-                          aria-hidden="true"
-                        >
-                          <line
-                            x1={ghost.a.x * 100}
-                            y1={ghost.a.y * 100}
-                            x2={ghost.b.x * 100}
-                            y2={ghost.b.y * 100}
-                            vectorEffect="non-scaling-stroke"
-                          />
-                        </svg>
-                      ) : (
-                        <span
-                          className="edit-ghost"
-                          aria-hidden="true"
-                          style={boxStyle(boxFrom(ghost.a, ghost.b))}
-                        />
-                      ))}
-                    {inlineItem && (
-                      <InlineText
-                        key={inlineItem.id}
-                        item={inlineItem}
-                        onStart={() => dispatch({ type: 'checkpoint' })}
-                        onChange={(value) => update(inlineItem.id, { text: value }, false)}
-                        onDone={(restore) => {
-                          setInline(null);
-                          if (restore) focusItem(inlineItem.id, 'ifLost');
-                        }}
-                      />
-                    )}
-                    {textMode &&
-                      labeled.map((l) => (
-                        <button
-                          key={l.run.id}
-                          type="button"
-                          className="edit-run"
-                          data-state={runState(l.run)}
-                          data-selected={selectedRuns.includes(l.run.id) || undefined}
-                          aria-pressed={selectedRuns.includes(l.run.id)}
-                          aria-label={`Existing text “${short(l.label)}”${runStateLabel(l.run)}`}
-                          style={boxStyle(l.run.box)}
-                          onPointerDown={(e) => e.stopPropagation()}
-                          onClick={(e) => pickRun(l.run.id, e.shiftKey || e.ctrlKey || e.metaKey)}
-                        />
-                      ))}
-                  </div>
+                  stages
                 )}
               </div>
             </div>
 
             <div className="edit-side">
-              <div
-                id="edit-properties"
-                className="edit-panel"
-                onKeyDown={(e) => {
-                  if (e.key === 'Escape' && current) {
-                    e.preventDefault();
-                    focusItem(current.id);
-                  }
-                }}
-              >
-                <h3>
-                  {textMode && runChoices.length > 1
-                    ? `${runChoices.length} pieces of existing text`
-                    : textMode && runChoice
-                      ? `Existing text “${short(runChoice.label)}”`
-                      : chosen.length > 1
-                        ? `${chosen.length} items selected`
-                        : current
-                          ? describe(current)
-                          : 'Settings'}
-                </h3>
-                {textMode && runChoices.length > 1 ? (
-                  <RunsSettings
-                    choices={runChoices}
-                    problem={(r) =>
-                      removedIds.has(r.id) ? 'removed' : canRemove(r) ? null : 'locked'
-                    }
-                    onRemove={(replace) => removeRuns(runChoices, replace)}
-                    onLine={pickLines}
-                    onClear={() => setSelectedRuns([])}
-                  />
-                ) : textMode && runChoice ? (
-                  <RunSettings
-                    choice={runChoice}
-                    removal={removedOnPage.find((it) => it.runs.includes(runChoice.run.id))}
-                    blocked={
-                      pageText ? removalSet(pageText.runs, runChoice.run).blocked : undefined
-                    }
-                    onRemove={(replace) => removeRuns([runChoice], replace)}
-                    onLine={pickLines}
-                    onKeep={(it) => remove(it)}
-                  />
-                ) : current?.kind === 'removeText' ? (
-                  <div className="edit-fields">
-                    <p className="hint">
-                      This text will be taken out of the page when you save. The area it covered is
-                      shown struck through.
-                    </p>
-                    <div className="cluster edit-actions">
-                      <button
-                        type="button"
-                        className="button button-quiet"
-                        onClick={() => remove(current)}
-                      >
-                        Keep this text
-                      </button>
-                    </div>
-                  </div>
-                ) : chosen.length > 1 ? (
-                  <>
-                    <p className="hint">
-                      Drag one of them, or use the arrow keys on one, to move them together.
-                    </p>
-                    <SelectionActions
-                      count={chosen.length}
-                      page={page}
-                      pageCount={pageCount}
-                      total={items.length}
-                      onDuplicate={() => duplicate(chosen)}
-                      onRepeat={(pages) => repeatOn(chosen, pages)}
-                      onDelete={() => removeGroup(chosen)}
-                    />
-                  </>
-                ) : current ? (
-                  <>
-                    <Properties
-                      key={current.id}
-                      item={current}
-                      covering={covering(current)}
-                      pageWidth={ptWidth}
-                      onChange={(patch, record) => update(current.id, patch, record)}
-                      onCheckpoint={() => dispatch({ type: 'checkpoint' })}
-                      onDelete={() => remove(current)}
-                      onOrder={(to) => {
-                        dispatch({ type: 'order', id: current.id, to });
-                        changed();
-                        say(to === 'front' ? 'Moved to front.' : 'Moved to back.');
-                      }}
-                    />
-                    {current.kind === 'redact' && (
-                      <RedactSettings
-                        page={current.page}
-                        under={underOf(current)}
-                        error={text.pages.has(current.page) ? undefined : text.error?.message}
-                        picture={picturePages.has(current.page)}
-                        onPicture={(on) => {
-                          const patches = items.flatMap((it) =>
-                            it.kind === 'redact' && it.page === current.page
-                              ? [{ id: it.id, patch: { picture: on } }]
-                              : [],
-                          );
-                          dispatch({ type: 'patchMany', patches, record: true });
-                          changed();
-                          say(
-                            on
-                              ? `Page ${current.page + 1} will be saved as a picture.`
-                              : `Page ${current.page + 1} will not be saved as a picture.`,
-                          );
-                        }}
-                      />
-                    )}
-                    {isDrawn(current) && (
-                      <SelectionActions
-                        count={1}
-                        page={page}
-                        pageCount={pageCount}
-                        total={items.length}
-                        onDuplicate={() => duplicate([current])}
-                        onRepeat={(pages) => repeatOn([current], pages)}
-                      />
-                    )}
-                  </>
-                ) : textMode ? (
-                  <p className="hint">
-                    Pick text on the page, or in “Text on this page”, to remove or edit it.
-                  </p>
-                ) : (
-                  <p className="hint">
-                    Add something with the buttons above, or select an item to change it. To remove
-                    or edit text already on the page, choose “Existing text”.
-                  </p>
-                )}
-                {textMode && <RemovalCaveat />}
-              </div>
-              <div className="edit-panel">
-                <h3 id="edit-items">Items on this page</h3>
-                {onPage.length === 0 ? (
-                  <p className="hint">None yet.</p>
-                ) : (
-                  <ul className="edit-items" aria-labelledby="edit-items">
-                    {onPage.map((item) => (
-                      <li key={item.id} className="cluster">
-                        {isDrawn(item) && (
-                          <input
-                            type="checkbox"
-                            className="edit-item-check"
-                            checked={selection.includes(item.id)}
-                            aria-label={`Select ${describe(item)}`}
-                            onChange={() => toggleSelected(item.id)}
-                          />
-                        )}
-                        <button
-                          type="button"
-                          className="edit-item-name"
-                          aria-pressed={item.id === selected}
-                          onClick={() => {
-                            setSelected(item.id);
-                            setSelectedRuns([]);
-                            if (isDrawn(item)) focusItem(item.id);
-                          }}
-                        >
-                          {describe(item)}
-                        </button>
-                        <button
-                          type="button"
-                          className="button button-quiet"
-                          aria-label={
-                            item.kind === 'removeText'
-                              ? `Keep text “${short(item.label)}”`
-                              : `Delete ${describe(item)}`
-                          }
-                          onClick={() => remove(item)}
-                        >
-                          {item.kind === 'removeText' ? 'Keep' : 'Delete'}
-                        </button>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-                {otherPages > 0 && (
-                  <p className="hint">
-                    {otherPages} {otherPages === 1 ? 'item' : 'items'} on other pages.
-                  </p>
-                )}
-              </div>
-              {textMode && (
-                <FindPanel
-                  bytes={bytes}
-                  loadText={text.load}
-                  removed={removedByPage}
-                  onShow={(m) => {
-                    goTo(m.page);
-                    setSelected(null);
-                    setSelectedRuns([m.run.id]);
-                  }}
-                  onRemove={removeMatches}
-                />
-              )}
-              {textMode && (
-                <div className="edit-panel">
-                  <h3 id="edit-text-list">Text on this page</h3>
-                  {pageText && pageText.sharedWith.length > 0 && removedOnPage.length > 0 && (
-                    <p className="notice" role="note">
-                      Some of this page is drawn from content that{' '}
-                      {pageText.sharedWith.length === 1 ? 'page' : 'pages'}{' '}
-                      {pageText.sharedWith.map((i) => i + 1).join(', ')} also{' '}
-                      {pageText.sharedWith.length === 1 ? 'uses' : 'use'}. Text you remove here
-                      stays there if it is part of that shared content.
-                    </p>
-                  )}
-                  {text.error ? (
-                    <p className="hint hint-error" role="status">
-                      The text on this PDF could not be read: {text.error.message}
-                    </p>
-                  ) : !pageText || !view.seen ? (
-                    <p className="hint" role="status">
-                      Reading the text on this page…
-                    </p>
-                  ) : labeled.length === 0 ? (
-                    <p className="hint">
-                      {pageText.graphics.length > 0
-                        ? 'No text that can be removed was found on this page. Its text may be inside embedded graphics, which Paperhold can’t edit, or part of a picture (such as a scan).'
-                        : 'No text was found on this page. If it is a scan, its words are part of a picture and can’t be removed here.'}
-                    </p>
-                  ) : (
-                    <ul className="edit-items edit-text-list" aria-labelledby="edit-text-list">
-                      {labeled.map((l) => (
-                        <li key={l.run.id} className="cluster">
-                          <button
-                            type="button"
-                            className="edit-item-name"
-                            aria-pressed={selectedRuns.includes(l.run.id)}
-                            onClick={(e) => pickRun(l.run.id, e.shiftKey || e.ctrlKey || e.metaKey)}
-                          >
-                            {short(l.label)}
-                            <span className="visually-hidden">{runStateLabel(l.run)}</span>
-                          </button>
-                          {removedIds.has(l.run.id) ? (
-                            <span className="hint">Removing</span>
-                          ) : l.run.editable !== true ? (
-                            <span className="hint">Can’t remove</span>
-                          ) : null}
-                        </li>
-                      ))}
-                    </ul>
-                  )}
-                </div>
-              )}
+              {settings}
+              {itemList}
+              {textPanels}
             </div>
           </div>
-          <p className="visually-hidden" role="status" aria-live="polite">
-            {announcement}
-          </p>
+          {spoken}
         </section>
       )}
 
@@ -2668,12 +2952,7 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
             <button
               type="button"
               className="button button-primary button-wide"
-              disabled={
-                items.length === 0 ||
-                badText !== undefined ||
-                emptyText !== undefined ||
-                blockedRedact !== undefined
-              }
+              disabled={!ready}
               onClick={() => {
                 setMode(null);
                 void go();
@@ -2681,27 +2960,7 @@ export default function Edit({ tool }: { tool: ToolMeta }) {
             >
               Save edited PDF
             </button>
-            {items.length === 0 && <p className="hint">Make at least one change first.</p>}
-            {badText && (
-              <p className="hint">
-                Change the text on page {badText.page + 1} first: it has characters the standard PDF
-                fonts cannot show.
-              </p>
-            )}
-            {blockedRedact && !badText && !emptyText && (
-              <p className="hint">
-                {text.error && !underOf(blockedRedact)
-                  ? `What is under the redaction box on page ${blockedRedact.page + 1} could not be read, so it can’t be redacted.`
-                  : underOf(blockedRedact)
-                    ? `Something under a redaction box on page ${blockedRedact.page + 1} can’t be taken out on its own: turn the page into a picture, or move the box.`
-                    : 'Checking what is under the redaction boxes…'}
-              </p>
-            )}
-            {emptyText && !badText && (
-              <p className="hint">
-                Type some text in the empty text box on page {emptyText.page + 1}, or delete it.
-              </p>
-            )}
+            {saveHints}
           </RunPanel>
           <div className="edit-keep">
             <label className="check">

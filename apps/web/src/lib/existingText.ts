@@ -421,17 +421,29 @@ const COMMON = new Set(
   ),
 );
 
+/** Short words that say nothing on their own either (the ones above have 4+ letters). */
+const SHORT_COMMON = new Set(
+  'a an the and or but nor of to in on at by for as is it its be am are was were not no do did has had he she his her him you your we us our my me i so if up out off all any can may who how why one two new now per via re'.split(
+    ' ',
+  ),
+);
+
+/** All the words of a text, in order, lower-cased. */
+const wordsOf = (s: string): string[] => s.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
+
 /** The words of a text worth searching for: 4+ letters, or 2+ digits, lower-cased. */
 export function significantWords(s: string): string[] {
-  const words = s.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
-  return words.filter(
+  return wordsOf(s).filter(
     (w) => !COMMON.has(w) && (/\p{N}{2,}/u.test(w) || (w.match(/\p{L}/gu)?.length ?? 0) >= 4),
   );
 }
 
 /**
- * What pdf.js read inside the removed runs, one list of significant words per item: the
- * phrases to look for elsewhere. Items with no significant word are left out.
+ * What pdf.js read inside the removed runs: the phrases to look for elsewhere. An item with
+ * significant words gives the list of them. One without any ("Ann Lee") is looked for as a
+ * whole: a list with one entry, its words in order with spaces, also when each word is an item
+ * of its own. A short word on its own ("Bob") is looked for only when nothing else was removed,
+ * and one character or common short words never are: they are on almost every page.
  */
 export function removedWords(
   before: SeenText[],
@@ -440,12 +452,40 @@ export function removedWords(
 ): string[][] {
   const owner = inRemoved(before, removed, all);
   const out = new Map<string, string[]>();
+  const alone: string[] = [];
+  const whole = (words: string[]) => {
+    if (!words.some((w) => w.length > 1 && !SHORT_COMMON.has(w) && !COMMON.has(w))) return;
+    if (words.length > 1) out.set(words.join(' '), [words.join(' ')]);
+    else alone.push(words[0]!);
+  };
+  // Short one-word items following each other, read as one phrase.
+  let run: string[] = [];
+  const endRun = () => {
+    whole(run);
+    run = [];
+  };
   before.forEach((it, i) => {
-    if (!owner[i]) return;
+    if (!owner[i]) return endRun();
     const words = [...new Set(significantWords(it.str))];
+    const all = wordsOf(it.str);
+    if (words.length === 0 && all.length <= 1) return void run.push(...all);
+    endRun();
     if (words.length > 0) out.set(words.join(' '), words);
+    else whole(all);
   });
+  endRun();
+  if (out.size === 0) for (const w of alone) out.set(w, [w]);
   return [...out.values()];
+}
+
+/** Tells whether a text (its pieces, in order) holds every word, or whole phrase, of a list. */
+function holder(texts: string[]): (phrase: string[]) => boolean {
+  const words = texts.flatMap(wordsOf);
+  const set = new Set(words);
+  const line = ` ${words.join(' ')} `;
+  return (phrase) =>
+    phrase.length > 0 &&
+    phrase.every((w) => (w.includes(' ') ? line.includes(` ${w} `) : set.has(w)));
 }
 
 /**
@@ -478,10 +518,9 @@ export function copiesOf(
     const s = normalize(it.str);
     return s !== '' && typed.some((t) => t.includes(s));
   };
-  const words = new Set(
-    after.filter((it) => old.has(it.key) || !isAdded(it)).flatMap((it) => significantWords(it.str)),
+  return phrases.filter(
+    holder(after.filter((it) => old.has(it.key) || !isAdded(it)).map((it) => it.str)),
   );
-  return phrases.filter((p) => p.every((w) => words.has(w)));
 }
 
 /** Pages searched for other copies of removed words, at most. */
@@ -518,11 +557,16 @@ const range = (n: number) => Array.from({ length: n }, (_, i) => i);
 export interface RemovalCheck {
   /**
    * Pages (1-based) where removed phrases can still be read, with how many of them and which
-   * (their significant words).
+   * (see removedWords).
    */
   remaining: { page: number; count: number; phrases: string[][] }[];
   /** Whether the document had more pages than were searched. */
   truncated: boolean;
+  /**
+   * The removed phrases (see removedWords, from what pdf.js read in the removed runs). The
+   * workspace keeps them, in memory only, to search the file again before it is downloaded.
+   */
+  phrases: string[][];
 }
 
 /**
@@ -588,10 +632,55 @@ export async function checkRemoved(
       }
       step();
     }
-    return { remaining, truncated: b.doc.numPages > SEARCH_PAGES };
+    return {
+      remaining,
+      truncated: b.doc.numPages > SEARCH_PAGES,
+      phrases: [...phrases.values()],
+    };
   } finally {
     await a.destroy();
     await b.destroy();
+  }
+}
+
+/**
+ * Look through all the text of every page of a file for removed phrases, with nothing to
+ * compare against: the workspace's check before a download (docs/plans/single-page-workspace.md,
+ * R4), when the version from before a removal may be gone and pages may have moved. All the text
+ * counts, text typed in later included: with nothing to compare against, telling a copy left
+ * behind from words typed again can't be done safely, and a warning too many is the safe side
+ * (review of the workspace removal).
+ */
+export async function findCopies(
+  bytes: Uint8Array,
+  groups: { phrases: string[][] }[],
+  options: { signal?: AbortSignal; onProgress?: (f: number) => void } = {},
+): Promise<Omit<RemovalCheck, 'phrases'>> {
+  const wanted = groups.filter((g) => g.phrases.length > 0);
+  if (wanted.length === 0) return { remaining: [], truncated: false };
+  const { openDocument } = await import('./thumbnails.ts');
+  const d = await openDocument(bytes);
+  try {
+    const pages = Math.min(d.doc.numPages, SEARCH_PAGES);
+    const remaining: RemovalCheck['remaining'] = [];
+    const read = async (index: number) => {
+      if (options.signal?.aborted) throw new PdfToolsError('cancelled');
+      return seenText(d.doc, index + 1);
+    };
+    let done = 0;
+    for await (const [index, after] of readAhead(range(pages), read)) {
+      const found = new Map<string, string[]>();
+      for (const g of wanted) {
+        for (const p of copiesOf([], after, g.phrases)) found.set(p.join(' '), p);
+      }
+      if (found.size > 0) {
+        remaining.push({ page: index + 1, count: found.size, phrases: [...found.values()] });
+      }
+      options.onProgress?.(++done / pages);
+    }
+    return { remaining, truncated: d.doc.numPages > SEARCH_PAGES };
+  } finally {
+    await d.destroy();
   }
 }
 
@@ -669,10 +758,9 @@ export function matchedRuns(runs: TextRun[], m: PageMatches): TextRun[] {
   return readingOrder([...ids].map((i) => runs[i]!));
 }
 
-/** The labelled runs that hold any of the phrases (all of a phrase's significant words). */
+/** The labelled runs that hold any of the phrases (all the words of one). */
 export function phraseRuns(labeled: LabeledRun[], phrases: string[][]): LabeledRun[] {
   return labeled.filter((l) => {
-    const words = new Set(significantWords(l.label));
-    return phrases.some((p) => p.length > 0 && p.every((w) => words.has(w)));
+    return phrases.some(holder([l.label]));
   });
 }

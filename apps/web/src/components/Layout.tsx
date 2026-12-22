@@ -49,6 +49,17 @@ export function Layout({ path, children }: { path: string; children: ReactNode }
           </Link>
           <nav aria-label="Tools" ref={nav} onKeyDown={onKeyDown}>
             <ul className="tabs">
+              <li className="tab-group">
+                <Link
+                  className="tab-link"
+                  href="/workspace"
+                  aria-current={path === '/workspace' ? 'page' : undefined}
+                  data-current={path === '/workspace' || undefined}
+                  onClick={() => setOpen(null)}
+                >
+                  <TabLabel text="Workspace" />
+                </Link>
+              </li>
               {TOOL_GROUPS.map((g, i) => {
                 const id = `menu-${i}`;
                 const expanded = open === String(i);
@@ -120,8 +131,8 @@ export function Layout({ path, children }: { path: string; children: ReactNode }
 }
 
 /**
- * A group tab's label. On the narrowest phones only its first word shows ("Sign" for "Sign &
- * secure"), so all four tabs fit the row; the rest stays for screen readers, so the name still
+ * A group tab's label. On narrow screens only its first word shows ("Sign" for "Sign &
+ * secure"), so all five tabs fit the row; the rest stays for screen readers, so the name still
  * contains the word shown.
  */
 function TabLabel({ text }: { text: string }) {

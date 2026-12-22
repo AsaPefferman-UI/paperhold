@@ -922,6 +922,33 @@ describe('found in review', () => {
     await expect(organize(doc, [0])).rejects.toMatchObject({ code: 'too_large' });
   }, 60_000);
 
+  it('a long document with bitmap fonts on every page is no trouble', async () => {
+    const doc = await PDFDocument.create();
+    const c = doc.context;
+    const letter =
+      'q 9 0 0 9 0 0 cm BI /IM true /W 9 /H 9 /BPC 1 /D [1 0] /F /CCF /DP <</K -1 /Columns 9>> ID x EI Q';
+    const fonts = Array.from({ length: 12 }, (_, f) => {
+      const CharProcs = Object.fromEntries(
+        Array.from({ length: 70 }, (_, i) => [
+          `a${i}`,
+          c.register(c.stream(`${f}${i} 0 d0 ${letter}`)),
+        ]),
+      );
+      return [`F${f}`, c.register(c.obj({ Type: 'Font', Subtype: 'Type3', CharProcs }))];
+    });
+    const res = {
+      Font: Object.fromEntries(fonts),
+      ExtGState: { R7: c.register(c.obj({ OPM: 1 })) },
+    };
+    const content = c.register(c.stream('/R7 gs BT /F0 9 Tf (a) Tj ET'));
+    for (let i = 0; i < 1500; i++) {
+      const { node } = doc.addPage(SIZE);
+      node.set(N('Resources'), c.obj(res as never));
+      node.set(N('Contents'), content);
+    }
+    for (const [, keep] of KEEP_FIRST) await keep(doc);
+  });
+
   it('a very long list is no trouble', async () => {
     const doc = await PDFDocument.create();
     doc.addPage(SIZE);

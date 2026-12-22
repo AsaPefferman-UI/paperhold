@@ -319,7 +319,8 @@ function children(obj: PDFObject): PDFObject[] {
 }
 
 /** At most this many objects are walked; real files stay far below. */
-const MAX_SWEEP = 5_000_000;
+/** The walk is as long as the file is large: a real one of hundreds of MB stays well below. */
+const MAX_SWEEP = 50_000_000;
 
 /** The refs reachable from the trailer. Throws `too_large` past MAX_SWEEP steps. */
 export function reachable(

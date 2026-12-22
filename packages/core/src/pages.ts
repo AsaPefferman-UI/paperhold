@@ -36,7 +36,10 @@ const N = (name: string) => PDFName.of(name);
 const INHERITED = ['Resources', 'MediaBox', 'CropBox', 'Rotate'];
 /** Field trees nest a few levels; anything near this is damaged or hostile. */
 const MAX_DEPTH = 100;
-const MAX_STEPS = 5_000_000;
+/** For walks as long as the file is large: a real one of hundreds of MB stays well below. */
+const MAX_STEPS = 50_000_000;
+/** For telling what is drawn, where graphics that all lead to each other multiply. */
+const MAX_LOOKUPS = 20_000_000;
 const tooComplex = () =>
   new PdfToolsError('too_large', 'This PDF is too complex to change its pages safely.');
 
@@ -659,6 +662,18 @@ function separate(doc: PDFDocument): void {
   const names = new Map<PDFStream, Set<string> | null>();
   /** Names looked up to tell what is drawn, over the whole document. */
   let looked = 0;
+  /** Every name some list has. Content is full of others, bitmap fonts above all. */
+  const listed = new Set<string>();
+  const listsRead = new Set<PDFDict>();
+  for (const [, top] of ctx.enumerateIndirectObjects())
+    eachInside(top, (d) => {
+      for (const key of LISTS) {
+        const list = dictAt(d, key);
+        if (!list || listsRead.has(list)) continue;
+        listsRead.add(list);
+        for (const k of list.keys()) listed.add(unescaped(String(k).slice(1)));
+      }
+    });
   /** Every name in a stream's content, wherever it stands: more than is drawn, never less. */
   const namesIn = (s: PDFStream): Set<string> | null => {
     const known = names.get(s);
@@ -670,8 +685,10 @@ function separate(doc: PDFDocument): void {
     let found: Set<string> | null = null;
     if (bytes) {
       found = new Set();
-      for (const m of latin1(bytes).matchAll(/\/([^\0\t\n\f\r /[\]()<>{}%]*)/g))
-        found.add(unescaped(m[1]!));
+      for (const m of latin1(bytes).matchAll(/\/([^\0\t\n\f\r /[\]()<>{}%]*)/g)) {
+        const name = unescaped(m[1]!);
+        if (listed.has(name)) found.add(name);
+      }
     }
     names.set(s, found);
     return found;
@@ -692,7 +709,19 @@ function separate(doc: PDFDocument): void {
     }
     return map;
   };
-  const glyphs = (font: PDFDict) => [...(dictAt(font, 'CharProcs')?.values() ?? [])];
+  const drawn = new Map<PDFDict, PDFObject[]>();
+  /** The letters of a font of drawings that may use a list, worked out once: pages share fonts. */
+  const glyphs = (font: PDFDict): PDFObject[] => {
+    let some = drawn.get(font);
+    if (!some) {
+      some = (dictAt(font, 'CharProcs')?.values() ?? []).filter((v) => {
+        const glyph = ctx.lookup(v);
+        return !(glyph instanceof PDFStream) || namesIn(glyph)?.size !== 0;
+      });
+      drawn.set(font, some);
+    }
+    return some;
+  };
 
   /** `res` with only what `contents` use, or null to leave it: nothing to drop, or in doubt. */
   const narrowed = (res: PDFDict, contents: PDFObject[]): PDFDict | null => {
@@ -729,7 +758,7 @@ function separate(doc: PDFDocument): void {
       }
       // The empty ones count too.
       looked += found.size + 1;
-      if (looked > MAX_STEPS) throw tooComplex();
+      if (looked > MAX_LOOKUPS) throw tooComplex();
       for (const name of found) {
         for (const key of LISTS) {
           const mine = own && dictAt(own, key);
@@ -747,8 +776,10 @@ function separate(doc: PDFDocument): void {
               addGlyphs(arrayAt(x, 'Font')?.asArray()[0]);
               x = ctx.lookup(dictAt(x, 'SMask')?.get(N('G')));
             }
-            if (x instanceof PDFStream && !isImage(x))
+            if (x instanceof PDFStream && !isImage(x)) {
+              looked += 4; // reading it again costs more than a name
               todo.push({ v: x, own: dictAt(x.dict, 'Resources') ?? own });
+            }
           }
         }
       }

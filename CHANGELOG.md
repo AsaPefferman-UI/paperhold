@@ -24,7 +24,8 @@ All notable changes to this project are documented here. The format is based on
   page or after the last. A protected PDF asks for its password when opened, and the unlocked
   copy is what you work on (Protect adds a password back at download). Several PDFs dropped at
   once open as one, and images open as a new PDF. Split and PDF to images make files from the
-  PDF as it is now and leave it open. Earlier versions stay in this tab's memory only.
+  PDF as it is now and leave it open. Earlier versions stay in this tab's memory only. **Add your
+  PDF** on the home page opens it here, and the header has a Workspace tab.
 - **Open in another tool**: when a tool's result is one PDF, it can be opened straight in another
   tool that takes one PDF, which then runs all of its own checks on it. The file stays in this
   tab's memory and is never stored, and can still be downloaded from the tool that opened it; a
@@ -50,13 +51,15 @@ All notable changes to this project are documented here. The format is based on
 
 ### Security
 
-- **Organize and Split** could leave a page you took out inside the saved file, unseen, when a page
-  that was kept linked to it, shared a form with it, or shared one list of pictures with it. The
-  page, its comments and the form fields shown only on it are now left out of the file. Not
-  searched: words from it that the rest of the document repeats, such as in attachments, scripts,
-  properties, layer names or a bookmark that has others under it. Fonts are kept whole, and in a damaged file a list of pictures that
-  can't be read is too. Files made before with these tools may still hold such pages: before
-  sharing one, make it again from the original.
+- **Organize and Split** could leave a page you took out inside the saved file, unseen, when a
+  page that was kept linked to it, shared a form with it, or shared one list of pictures with
+  it. The page, its comments and the form fields shown only on it are now left out of the file.
+  Not searched: words from it that the rest of the document repeats, such as in attachments,
+  scripts, properties, layer names or a bookmark that has others under it. Fonts are kept whole.
+  If the drawing instructions of a page you keep can't be read, or are very large (over 32 MB
+  unpacked), pictures from the removed page can stay in the file when the two pages share one
+  list of them. Files made before with these tools may still hold such pages: before sharing
+  one, make it again from the original.
 - A crafted PDF can no longer freeze the tab by declaring a huge cross-reference stream. The
   check before opening now reads a NUL byte as a space, and the PDF library Paperhold uses is
   patched to read only what it needs from such a stream and to stop when its data runs out.

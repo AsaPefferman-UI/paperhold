@@ -2,7 +2,6 @@ import {
   formatBytes,
   PdfToolsError,
   toOpError,
-  type CheckReadersResult,
   type EditResult,
   type OpArgs,
   type OpError,
@@ -27,7 +26,7 @@ import { Icon } from '../components/Icon.tsx';
 import { PageGrid, type PageItem } from '../components/PageGrid.tsx';
 import { ToolIcon } from '../components/ToolIcon.tsx';
 import { startBusy } from '../lib/busy.ts';
-import { isPdf, pickFiles } from '../lib/files.ts';
+import { isImage, isPdf, pickFiles } from '../lib/files.ts';
 import { takeHandoff } from '../lib/handoff.ts';
 import { useThumbnails } from '../lib/useThumbnails.ts';
 import { setLeaveGuard } from '../router.tsx';
@@ -58,7 +57,9 @@ import {
   type History,
   type Version,
 } from './history.ts';
+import { readersAgree } from './readers.ts';
 import { useFormTool } from './useFormTool.tsx';
+import { useInsertTool } from './useInsertTool.tsx';
 import { useSignTool } from './useSignTool.tsx';
 import './Workspace.css';
 
@@ -71,6 +72,8 @@ const meta = (path: string): ToolMeta => TOOLS.find((t) => t.path === path)!;
 const PANEL_TOOLS = [
   '/edit',
   '/organize',
+  '/merge',
+  '/images-to-pdf',
   '/page-numbers',
   '/watermark',
   '/ocr',
@@ -125,6 +128,9 @@ const EDITS_LOCK = 'Apply your edits first. This tool changes the pages they are
 /** R2's refusal, said when the file opens and on Edit's removal tools. */
 const REMOVAL_OFF =
   'This file can be read in more than one way, so Paperhold can’t remove text from it. Adding text, pages and stamps still works. Save it again in another PDF app and open that copy to remove text.';
+/** R2's refusal for a file that joined the session with others, or later. */
+const removalOffFor = (file: string) =>
+  `${file} can be read in more than one way, so Paperhold can’t remove text from this document any more. Adding text, pages and stamps still works. Save ${file} again in another PDF app and use that copy to remove text.`;
 const REMOVAL_UNCHECKED =
   'This file couldn’t be checked, so Paperhold can’t remove text from it. Adding text, pages and stamps still works.';
 /** At download (R4): a file made from a removal that no longer passes the readers' check. */
@@ -135,17 +141,6 @@ const EXPORT_TWO_WAYS =
 export interface Removability {
   ok: boolean | null;
   reason: string;
-}
-
-/** Run `checkReaders` on a file: may anything be removed from it at all? */
-async function readersAgree(bytes: Uint8Array, signal?: AbortSignal): Promise<boolean> {
-  const copy = bytes.slice().buffer;
-  const out = await pool().run(
-    'checkReaders',
-    { file: { name: 'check.pdf', bytes: copy } },
-    { transfer: [copy], ...(signal ? { signal } : {}) },
-  );
-  return (out.data as CheckReadersResult).removable;
 }
 
 export default function Workspace() {
@@ -161,26 +156,85 @@ export default function Workspace() {
   const [removable, setRemovable] = useState<Removability>({ ok: null, reason: '' });
   const opened = useRef(0);
 
+  const [opening, setOpening] = useState(false);
+  const [openError, setOpenError] = useState('');
+
+  /**
+   * Open one PDF; several PDFs, combined into one first; or images, made into a PDF first. Each
+   * PDF that enters the session is checked for removal (R2).
+   */
   const open = async (list: File[]) => {
-    const { picked, refused } = pickFiles(list.slice(0, 1), isPdf);
+    const asPdfs = list.some(isPdf);
+    const { picked, refused } = pickFiles(list, asPdfs ? isPdf : isImage);
     setRefused(refused);
-    const f = picked[0]?.file;
-    if (!f) return;
+    setOpenError('');
+    if (picked.length === 0) return;
     const n = ++opened.current;
-    const bytes = new Uint8Array(await f.arrayBuffer());
-    if (n !== opened.current) return;
-    setName(f.name);
-    setRemovable({ ok: null, reason: '' });
-    setHistory(start(bytes, f.name));
-    let next: Removability;
+    setOpening(true);
     try {
-      next = (await readersAgree(bytes))
-        ? { ok: true, reason: '' }
-        : { ok: false, reason: REMOVAL_OFF };
-    } catch {
-      next = { ok: false, reason: REMOVAL_UNCHECKED };
+      const buffers = await Promise.all(picked.map((p) => p.file.arrayBuffer()));
+      const names = picked.map((p) => p.file.name);
+      let bytes: Uint8Array;
+      let fileName: string;
+      let summary: string;
+      if (asPdfs && picked.length === 1) {
+        bytes = new Uint8Array(buffers[0]!);
+        fileName = names[0]!;
+        summary = `Opened ${fileName}`;
+      } else if (asPdfs) {
+        const files = names.map((name, i) => ({ name, bytes: buffers[i]!.slice(0) }));
+        const out = await pool().run(
+          'merge',
+          { files, outputName: 'merged.pdf' },
+          { transfer: files.map((f) => f.bytes) },
+        );
+        bytes = out.files[0]!.bytes;
+        fileName = 'merged.pdf';
+        summary = `Opened ${names.join(', ')} as one PDF`;
+      } else {
+        const files = picked.map((p, i) => ({
+          name: names[i]!,
+          bytes: buffers[i]!,
+          mime: p.file.type,
+        }));
+        const out = await pool().run(
+          'imagesToPdf',
+          { files, pageSize: 'fit', margin: 0 },
+          { transfer: buffers },
+        );
+        bytes = out.files[0]!.bytes;
+        fileName = 'images.pdf';
+        summary = `Opened ${picked.length} ${picked.length === 1 ? 'image' : 'images'} as a PDF`;
+      }
+      if (n !== opened.current) return;
+      setName(fileName);
+      setRemovable({ ok: null, reason: '' });
+      setHistory(start(bytes, fileName, summary));
+      setOpening(false);
+      const sources = asPdfs
+        ? names.map((name, i) => ({ name, bytes: buffers[i]! }))
+        : [{ name: fileName, bytes }];
+      let next: Removability = { ok: true, reason: '' };
+      for (const src of sources) {
+        let ok: boolean;
+        try {
+          ok = await readersAgree(src.bytes);
+        } catch {
+          next = { ok: false, reason: REMOVAL_UNCHECKED };
+          break;
+        }
+        if (!ok) {
+          next = { ok: false, reason: sources.length > 1 ? removalOffFor(src.name) : REMOVAL_OFF };
+          break;
+        }
+      }
+      // A file added meanwhile may already have turned removal off: that stays.
+      if (n === opened.current) setRemovable((prev) => (prev.ok === false ? prev : next));
+    } catch (err) {
+      if (n === opened.current) setOpenError(toOpError(err).message);
+    } finally {
+      if (n === opened.current) setOpening(false);
     }
-    if (n === opened.current) setRemovable(next);
   };
 
   // A file picked on the home page (or handed over by a tool) opens straight away. In a microtask,
@@ -206,6 +260,7 @@ export default function Workspace() {
           history={history}
           setHistory={setHistory}
           removable={removable}
+          onRefused={(file) => setRemovable({ ok: false, reason: removalOffFor(file) })}
           onClose={() => {
             opened.current++;
             setHistory(null);
@@ -223,12 +278,22 @@ export default function Workspace() {
           </p>
           <section className="sheet">
             <FileDrop
-              accept="application/pdf,.pdf"
-              multiple={false}
+              accept="application/pdf,.pdf,image/*,.heic,.heif,.avif"
               label="Choose a PDF or drop it here"
-              hint="One file. It stays open while you switch tools."
+              hint="It stays open while you switch tools. Several PDFs are combined into one; images become the pages of a new PDF."
               onFiles={(files) => void open(files)}
             />
+            {opening && (
+              <p className="hint" role="status">
+                Opening…
+              </p>
+            )}
+            {openError && (
+              <p className="stamp stamp-error" role="alert">
+                <Icon name="alert" />
+                <span>{openError}</span>
+              </p>
+            )}
             {refused.length > 0 && (
               <ul className="refused" role="alert">
                 {refused.map((r) => (
@@ -248,11 +313,13 @@ interface DeskProps {
   history: History;
   setHistory: (update: (h: History | null) => History | null) => void;
   removable: Removability;
+  /** A PDF added to the open one fails the readers' check (R2). */
+  onRefused: (file: string) => void;
   onClose: () => void;
 }
 
 /** The workspace with a file open: pages on the left, tools and download on the right. */
-function Desk({ name, history, setHistory, removable, onClose }: DeskProps) {
+function Desk({ name, history, setHistory, removable, onRefused, onClose }: DeskProps) {
   const version = current(history);
   const file = useMemo(
     () => new File([version.bytes as Uint8Array<ArrayBuffer>], name, { type: 'application/pdf' }),
@@ -386,11 +453,14 @@ function Desk({ name, history, setHistory, removable, onClose }: DeskProps) {
       signed = false,
       covers = false,
       removes = false,
+      inserts = false,
       onDone,
     }: {
       signed?: boolean;
       covers?: boolean;
       removes?: boolean;
+      /** Pages from elsewhere are added. */
+      inserts?: boolean;
       onDone?: (() => void) | undefined;
     } = {},
   ) =>
@@ -409,6 +479,7 @@ function Desk({ name, history, setHistory, removable, onClose }: DeskProps) {
             summary,
             signed: signed || !!version.signed,
             covers: covers || !!version.covers,
+            addedPages: (inserts && !!version.removed) || !!version.addedPages,
             note: notes.length > 0 ? notes.join(' ') : undefined,
             removed: removedAfter(version.removed, removes ? (saved?.check?.phrases ?? []) : null),
           }),
@@ -525,6 +596,30 @@ function Desk({ name, history, setHistory, removable, onClose }: DeskProps) {
     apply: (image, placements, summary) => void apply('sign', { image, placements }, summary),
     applyButton,
   });
+  const insert = (summary: string, task: Task, onDone: () => void) =>
+    void applyWith(summary, task, { inserts: true, onDone });
+  const merging = useInsertTool({
+    kind: 'pdfs',
+    open: tool === '/merge',
+    version,
+    name,
+    fresh,
+    busy,
+    apply: insert,
+    onRefused,
+    applyButton,
+  });
+  const pictures = useInsertTool({
+    kind: 'images',
+    open: tool === '/images-to-pdf',
+    version,
+    name,
+    fresh,
+    busy,
+    apply: insert,
+    onRefused,
+    applyButton,
+  });
   const form = useFormTool({
     open: tool === '/fill-form',
     version,
@@ -540,12 +635,20 @@ function Desk({ name, history, setHistory, removable, onClose }: DeskProps) {
   const unapplied = [
     edits.count > 0 && 'the new edits',
     form.pending && 'form answers',
+    merging.pending && 'the PDFs to add',
+    pictures.pending && 'the images to add',
     signing.pending && 'the signature',
     rearranged && 'the new page order',
   ].filter((x) => x !== false);
 
   // Leaving loses the versions, and anything not applied: ask first.
-  const pending = form.pending || signing.pending || rearranged || edits.count > 0;
+  const pending =
+    form.pending ||
+    signing.pending ||
+    merging.pending ||
+    pictures.pending ||
+    rearranged ||
+    edits.count > 0;
   const unsaved = history.versions.length > 1 || pending;
   useEffect(() => {
     if (!unsaved) return;
@@ -966,7 +1069,13 @@ function Desk({ name, history, setHistory, removable, onClose }: DeskProps) {
                   }}
                 >
                   <ToolIcon path={path} />
-                  <span>{path === '/pdf-to-images' ? 'Images' : meta(path).tab}</span>
+                  <span>
+                    {path === '/pdf-to-images'
+                      ? 'Images'
+                      : path === '/images-to-pdf'
+                        ? 'Add images'
+                        : meta(path).tab}
+                  </span>
                 </button>
               </li>
             ))}
@@ -1013,6 +1122,8 @@ function Desk({ name, history, setHistory, removable, onClose }: DeskProps) {
           {panel}
           {signing.panel}
           {form.panel}
+          {merging.panel}
+          {pictures.panel}
           {!chosen && <p className="hint">Choose a tool above. Its settings open here.</p>}
           {!chosen && removable.ok === false && history.versions.length === 1 && (
             <p className="notice" role="note">
@@ -1110,9 +1221,10 @@ function Desk({ name, history, setHistory, removable, onClose }: DeskProps) {
             <div className="hint ws-unapplied">
               <p>
                 Removing text takes it out of the page itself, only on the pages it was removed
-                from: not other pages, copies elsewhere in the file, form fields, comments,
-                bookmarks, attachments or document properties. A cover box only hides what is under
-                it. Neither is certified redaction.
+                from: not other pages{version.addedPages ? ' (or pages added after it)' : ''},
+                copies elsewhere in the file, form fields, comments, bookmarks, attachments or
+                document properties. A cover box only hides what is under it. Neither is certified
+                redaction.
               </p>
               <details className="notice-more">
                 <summary>What removal does and does not reach</summary>

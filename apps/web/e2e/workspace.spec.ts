@@ -549,7 +549,16 @@ test('asks before leaving with changes', async ({ page }) => {
 });
 
 for (const width of [1280, 320]) {
-  for (const tool of ['Watermark', 'Sign', 'Fill form', 'Split', 'Images', 'Edit']) {
+  for (const tool of [
+    'Watermark',
+    'Sign',
+    'Fill form',
+    'Split',
+    'Images',
+    'Edit',
+    'Merge',
+    'Add images',
+  ]) {
     test(`no axe violations or sideways scroll with ${tool} open at ${width}px`, async ({
       page,
     }) => {
@@ -963,4 +972,108 @@ test('download: a held file is made again when the password changes', async ({ p
   const [d] = await Promise.all([page.waitForEvent('download'), anyway.click()]);
   const bytes = readFileSync(await d.path());
   expect(bytes.toString('latin1')).toContain('/Encrypt');
+});
+
+// ---------- Merge and Images to PDF in the workspace ----------
+
+const pageCount = async (bytes: Uint8Array) => (await PDFDocument.load(bytes)).getPageCount();
+
+test('merge: adds another PDF’s pages at the end, and Undo takes them out', async ({ page }) => {
+  await page.goto('/workspace');
+  await page.getByLabel('Choose a PDF or drop it here').setInputFiles(fixture('simple.pdf'));
+  await expect(page.getByText('3 pages ·')).toBeVisible();
+  await toolButton(page, 'Merge').click();
+  await panel(page)
+    .getByLabel('Choose PDFs or drop them here')
+    .setInputFiles(fixture('acroform.pdf'));
+  await expect(page.getByText('Not in the download yet: the PDFs to add.')).toBeVisible();
+  await page.getByRole('button', { name: 'Apply' }).click();
+  await expect(page.getByText('Changes (1)')).toBeVisible();
+  const after = await pageCount(new Uint8Array(readFileSync(fixture('acroform.pdf'))));
+  await expect(page.getByText(`${3 + after} pages ·`)).toBeVisible();
+  await page.getByText('Changes (1)').click();
+  await expect(page.getByRole('button', { name: 'Added acroform.pdf, at the end' })).toBeVisible();
+  await page.getByRole('button', { name: 'Undo' }).click();
+  await expect(page.getByText('3 pages ·')).toBeVisible();
+});
+
+test('add images: each picture becomes a page, before the first page', async ({ page }) => {
+  await page.goto('/workspace');
+  await page.getByLabel('Choose a PDF or drop it here').setInputFiles(fixture('simple.pdf'));
+  await expect(page.getByText('3 pages ·')).toBeVisible();
+  await toolButton(page, 'Add images').click();
+  await expect(page.getByRole('heading', { name: 'Images to PDF', level: 2 })).toBeVisible();
+  await panel(page)
+    .getByLabel('Choose images or drop them here')
+    .setInputFiles([fixture('graphic.png'), fixture('photo.jpg')]);
+  await panel(page).getByLabel('Before the first page').check();
+  await page.getByRole('button', { name: 'Apply' }).click();
+  await expect(page.getByText('5 pages ·')).toBeVisible();
+  const doc = await downloaded(page);
+  expect(doc.getPageCount()).toBe(5);
+  expect(picturesOn(doc).slice(0, 3)).toEqual([true, true, false]);
+});
+
+test('open: several PDFs open as one, and images open as a new PDF', async ({ page }) => {
+  await page.goto('/workspace');
+  await page
+    .getByLabel('Choose a PDF or drop it here')
+    .setInputFiles([fixture('simple.pdf'), fixture('simple.pdf')]);
+  await expect(page.getByRole('heading', { name: 'Workspace: merged.pdf' })).toBeAttached();
+  await expect(page.getByText('6 pages ·')).toBeVisible();
+  await page.getByRole('button', { name: 'Close file' }).click();
+  await page
+    .getByLabel('Choose a PDF or drop it here')
+    .setInputFiles([fixture('graphic.png'), fixture('photo.jpg')]);
+  await expect(page.getByRole('heading', { name: 'Workspace: images.pdf' })).toBeAttached();
+  await expect(page.getByText('2 pages ·')).toBeVisible();
+});
+
+test('merge: an added PDF read in more than one way turns removal off for the session', async ({
+  page,
+}) => {
+  await page.goto('/workspace');
+  await page.getByLabel('Choose a PDF or drop it here').setInputFiles(fixture('simple.pdf'));
+  await toolButton(page, 'Edit').click();
+  const existing = panel(page)
+    .getByRole('group', { name: 'Hide or remove' })
+    .getByRole('button', { name: 'Existing text', exact: true });
+  await expect(existing).not.toHaveAttribute('aria-disabled', 'true');
+  await toolButton(page, 'Merge').click();
+  await panel(page)
+    .getByLabel('Choose PDFs or drop them here')
+    .setInputFiles({
+      name: 'two.pdf',
+      mimeType: 'application/pdf',
+      buffer: await wrongGeneration(),
+    });
+  await page.getByRole('button', { name: 'Apply' }).click();
+  await expect(page.getByText('Changes (1)')).toBeVisible();
+  // Undoing the merge doesn't bring removal back: the file was in the session (R2).
+  await page.getByRole('button', { name: 'Undo' }).click();
+  await toolButton(page, 'Edit').click();
+  await expect(existing).toHaveAttribute('aria-disabled', 'true');
+  await expect(page.locator('#edit-removal-off')).toContainText(
+    'two.pdf can be read in more than one way',
+  );
+});
+
+test('merge after a removal: the scope line says so, and added copies are found', async ({
+  page,
+}) => {
+  await page.goto('/workspace');
+  await page.getByLabel('Choose a PDF or drop it here').setInputFiles(fixture('simple.pdf'));
+  await toolButton(page, 'Edit').click();
+  await removeExisting(page, 'Hello from page 1');
+  await page.getByRole('button', { name: 'Apply' }).click();
+  await expect(page.getByText('Changes (1)')).toBeVisible({ timeout: 30_000 });
+  await toolButton(page, 'Merge').click();
+  await panel(page)
+    .getByLabel('Choose PDFs or drop them here')
+    .setInputFiles(fixture('simple.pdf'));
+  await page.getByRole('button', { name: 'Apply' }).click();
+  await expect(page.getByText('Changes (2)')).toBeVisible();
+  await expect(page.locator('.ws-download')).toContainText('(or pages added after it)');
+  await page.getByRole('button', { name: 'Download PDF' }).click();
+  await expect(page.locator('.ws-download').getByRole('alert')).toContainText('page 4');
 });

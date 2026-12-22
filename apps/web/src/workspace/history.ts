@@ -10,6 +10,8 @@ export interface Version {
   signed?: boolean;
   /** A cover box is in this version: it hides what is under it and removes nothing. */
   covers?: boolean;
+  /** Pages from another file or images were added after a removal, which didn't reach them. */
+  addedPages?: boolean;
   /** Something to know about this change, shown with the tool that made it. */
   note?: string | undefined;
   /**
@@ -44,8 +46,8 @@ export interface History {
 /** Memory kept for versions between the original and the current one. */
 export const BUDGET_BYTES = 300 * 1024 * 1024;
 
-export const start = (bytes: Uint8Array, name: string): History => ({
-  versions: [{ bytes, summary: `Opened ${name}` }],
+export const start = (bytes: Uint8Array, name: string, summary = `Opened ${name}`): History => ({
+  versions: [{ bytes, summary }],
   at: 0,
   dropped: 0,
 });

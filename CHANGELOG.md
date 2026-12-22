@@ -10,7 +10,8 @@ All notable changes to this project are documented here. The format is based on
 
 - **Open in another tool**: when a tool's result is one PDF, it can be opened straight in another
   tool that takes one PDF, which then runs all of its own checks on it. The file stays in this
-  tab's memory and is never stored; a password-protected result isn't offered.
+  tab's memory and is never stored, and can still be downloaded from the tool that opened it; a
+  password-protected result isn't offered.
 
 ### Changed
 

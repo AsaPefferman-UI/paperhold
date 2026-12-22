@@ -18,7 +18,7 @@ All notable changes to this project are documented here. The format is based on
   file is checked again and searched for the removed words, and any found are named before it is
   saved. Form fields are
   filled in on the page itself, and a signature is dragged to its place on any page. Signing is
-  the last change: undo it to change the document again. Merge adds the pages of other PDFs, and Images to PDF adds pictures as pages, before the first page or after the last. Several PDFs dropped at once open as one, and images open as a new PDF. Split and PDF to images make files from
+  the last change: undo it to change the document again. Merge adds the pages of other PDFs, and Images to PDF adds pictures as pages, before the first page or after the last. A protected PDF asks for its password when opened, and the unlocked copy is what you work on (Protect adds a password back at download). Several PDFs dropped at once open as one, and images open as a new PDF. Split and PDF to images make files from
   the PDF as it is now and leave it open. Earlier versions stay in this tab's memory only.
 - **Open in another tool**: when a tool's result is one PDF, it can be opened straight in another
   tool that takes one PDF, which then runs all of its own checks on it. The file stays in this

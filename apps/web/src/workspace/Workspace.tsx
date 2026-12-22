@@ -58,6 +58,7 @@ import {
   type Version,
 } from './history.ts';
 import { readersAgree } from './readers.ts';
+import { mentionsEncrypt, unlockFile } from './unlock.ts';
 import { useFormTool } from './useFormTool.tsx';
 import { useInsertTool } from './useInsertTool.tsx';
 import { useSignTool } from './useSignTool.tsx';
@@ -163,6 +164,10 @@ export default function Workspace() {
 
   const [opening, setOpening] = useState(false);
   const [openError, setOpenError] = useState('');
+  // A protected PDF waits here for its password (Unlock is the way in).
+  const [locked, setLocked] = useState<{ n: number; name: string; bytes: Uint8Array } | null>(null);
+  const [password, setPassword] = useState('');
+  const [wrongPassword, setWrongPassword] = useState(false);
 
   /**
    * Open one PDF; several PDFs, combined into one first; or images, made into a PDF first. Each
@@ -175,6 +180,7 @@ export default function Workspace() {
     setOpenError('');
     if (picked.length === 0) return;
     const n = ++opened.current;
+    setLocked(null);
     setOpening(true);
     try {
       const buffers = await Promise.all(picked.map((p) => p.file.arrayBuffer()));
@@ -186,6 +192,23 @@ export default function Workspace() {
         bytes = new Uint8Array(buffers[0]!);
         fileName = names[0]!;
         summary = `Opened ${fileName}`;
+        if (mentionsEncrypt(bytes)) {
+          // Limits on printing or copying need no password; a password to open does.
+          const unlocked = await unlockFile(fileName, bytes, '');
+          if (n !== opened.current) return;
+          if (unlocked === 'password') {
+            setPassword('');
+            setWrongPassword(false);
+            setLocked({ n, name: fileName, bytes });
+            return;
+          }
+          if (unlocked) {
+            bytes = unlocked;
+            summary = `Opened ${fileName} and removed its limits on printing and copying`;
+          }
+        }
+        await begin(n, bytes, fileName, summary, [{ name: fileName, bytes }]);
+        return;
       } else if (asPdfs) {
         const files = names.map((name, i) => ({ name, bytes: buffers[i]!.slice(0) }));
         const out = await pool().run(
@@ -211,14 +234,61 @@ export default function Workspace() {
         fileName = 'images.pdf';
         summary = `Opened ${picked.length} ${picked.length === 1 ? 'image' : 'images'} as a PDF`;
       }
-      if (n !== opened.current) return;
-      setName(fileName);
-      setRemovable({ ok: null, reason: '' });
-      setHistory(start(bytes, fileName, summary));
-      setOpening(false);
       const sources = asPdfs
         ? names.map((name, i) => ({ name, bytes: buffers[i]! }))
         : [{ name: fileName, bytes }];
+      await begin(n, bytes, fileName, summary, sources);
+    } catch (err) {
+      if (n === opened.current) setOpenError(toOpError(err).message);
+    } finally {
+      if (n === opened.current) setOpening(false);
+    }
+  };
+
+  /** The protected PDF waiting, opened with the password typed: its unlocked copy is version 1. */
+  const unlock = async () => {
+    if (!locked) return;
+    const { n, name: fileName, bytes } = locked;
+    setOpenError('');
+    setWrongPassword(false);
+    setOpening(true);
+    try {
+      const unlocked = await unlockFile(fileName, bytes, password);
+      if (n !== opened.current) return;
+      if (unlocked === 'password') {
+        setWrongPassword(true);
+        return;
+      }
+      setLocked(null);
+      setPassword('');
+      const made = unlocked ?? bytes;
+      await begin(n, made, fileName, `Opened ${fileName} and removed its password`, [
+        { name: fileName, bytes: made },
+      ]);
+    } catch (err) {
+      if (n === opened.current) setOpenError(toOpError(err).message);
+    } finally {
+      if (n === opened.current) setOpening(false);
+    }
+  };
+
+  /**
+   * Show the file as version 1, then check each PDF that made it (R2). `sources` are what entered
+   * the session: the files opened, or Unlock's output for a protected one.
+   */
+  const begin = async (
+    n: number,
+    bytes: Uint8Array,
+    fileName: string,
+    summary: string,
+    sources: { name: string; bytes: Uint8Array | ArrayBuffer }[],
+  ) => {
+    if (n !== opened.current) return;
+    setName(fileName);
+    setRemovable({ ok: null, reason: '' });
+    setHistory(start(bytes, fileName, summary));
+    setOpening(false);
+    {
       let next: Removability = { ok: true, reason: '' };
       for (const src of sources) {
         let ok: boolean;
@@ -238,10 +308,6 @@ export default function Workspace() {
       }
       // A file added meanwhile may already have turned removal off: that stays.
       if (n === opened.current) setRemovable((prev) => (prev.ok === false ? prev : next));
-    } catch (err) {
-      if (n === opened.current) setOpenError(toOpError(err).message);
-    } finally {
-      if (n === opened.current) setOpening(false);
     }
   };
 
@@ -258,6 +324,7 @@ export default function Workspace() {
       live = false;
     };
     // Once, when the page opens.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   return (
@@ -291,6 +358,62 @@ export default function Workspace() {
               hint="It stays open while you switch tools. Several PDFs are combined into one; images become the pages of a new PDF."
               onFiles={(files) => void open(files)}
             />
+            {locked && (
+              <form
+                className="stack ws-unlock"
+                aria-labelledby="ws-unlock-title"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void unlock();
+                }}
+              >
+                <h2 id="ws-unlock-title">{locked.name} has a password</h2>
+                <p className="hint">
+                  Enter it to open the PDF here. The copy you work on has no password; to keep one,
+                  use Protect before you download. Paperhold can’t crack passwords.
+                </p>
+                <label className="field">
+                  <span>Password</span>
+                  <input
+                    type="password"
+                    autoComplete="current-password"
+                    value={password}
+                    disabled={opening}
+                    aria-invalid={wrongPassword || undefined}
+                    aria-describedby={wrongPassword ? 'ws-unlock-wrong' : undefined}
+                    onChange={(e) => {
+                      setPassword(e.target.value);
+                      setWrongPassword(false);
+                    }}
+                    // The form appears after a file is chosen: the password is what comes next.
+                    autoFocus
+                  />
+                </label>
+                {wrongPassword && (
+                  <p id="ws-unlock-wrong" className="stamp stamp-error" role="alert">
+                    <Icon name="alert" />
+                    <span>That password is not correct for this PDF.</span>
+                  </p>
+                )}
+                <div className="row">
+                  <button type="submit" className="button button-primary" disabled={opening}>
+                    Open
+                  </button>
+                  <button
+                    type="button"
+                    className="button"
+                    disabled={opening}
+                    onClick={() => {
+                      opened.current++;
+                      setLocked(null);
+                      setPassword('');
+                    }}
+                  >
+                    Choose another file
+                  </button>
+                </div>
+              </form>
+            )}
             {/* Mounted before it says anything, so the words are read out. */}
             <p className="hint" role="status">
               {opening ? 'Opening…' : ''}

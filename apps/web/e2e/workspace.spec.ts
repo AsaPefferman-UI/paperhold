@@ -1105,3 +1105,75 @@ test('merge: a file that can’t be added leaves removal on, and isn’t called 
       .getByRole('button', { name: 'Existing text', exact: true }),
   ).not.toHaveAttribute('aria-disabled', 'true');
 });
+
+// ---------- Unlock: the way in for a protected PDF ----------
+
+/** simple.pdf with a password to open it, made by the Protect page. */
+async function protectedPdf(page: Page): Promise<Buffer> {
+  await page.goto('/protect');
+  await page.getByLabel('Choose a PDF or drop it here').setInputFiles(fixture('simple.pdf'));
+  await page.getByLabel('Password', { exact: true }).fill('correct horse battery');
+  await page.getByLabel('Type it again').fill('correct horse battery');
+  const pending = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Protect PDF' }).click();
+  await page.getByRole('link', { name: /Download simple-protected\.pdf/ }).click();
+  return readFileSync(await (await pending).path());
+}
+
+const openProtected = async (page: Page, locked: Buffer) => {
+  await page.goto('/workspace');
+  await page.getByLabel('Choose a PDF or drop it here').setInputFiles({
+    name: 'simple-protected.pdf',
+    mimeType: 'application/pdf',
+    buffer: locked,
+  });
+};
+
+test('unlock: a protected PDF asks for its password, and the unlocked copy is version 1', async ({
+  page,
+}) => {
+  await openProtected(page, await protectedPdf(page));
+  await expect(
+    page.getByRole('heading', { name: 'simple-protected.pdf has a password' }),
+  ).toBeVisible();
+  const field = page.getByLabel('Password', { exact: true });
+  await expect(field).toBeFocused();
+  const results = await new AxeBuilder({ page })
+    .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
+    .analyze();
+  expect(results.violations).toEqual([]);
+
+  await field.fill('wrong');
+  await page.getByRole('button', { name: 'Open', exact: true }).click();
+  await expect(page.getByRole('alert')).toContainText('password is not correct');
+  await expect(field).toHaveAttribute('aria-invalid', 'true');
+
+  await field.fill('correct horse battery');
+  await page.getByRole('button', { name: 'Open', exact: true }).click();
+  await expect(page.getByText('3 pages ·')).toBeVisible();
+  // Unlock's output went through the readers' check (R2): removal is on.
+  await toolButton(page, 'Edit').click();
+  await expect(
+    panel(page)
+      .getByRole('group', { name: 'Hide or remove' })
+      .getByRole('button', { name: 'Existing text', exact: true }),
+  ).not.toHaveAttribute('aria-disabled', 'true');
+  // The Changes list shows from the first change: the opened copy is its first entry.
+  await toolButton(page, 'Watermark').click();
+  await page.getByRole('button', { name: 'Apply' }).click();
+  await page.getByText('Changes (1)').click();
+  await expect(
+    page.getByRole('button', { name: 'Opened simple-protected.pdf and removed its password' }),
+  ).toBeVisible();
+  const doc = await downloaded(page);
+  expect(doc.getPageCount()).toBe(3);
+  expect(doc.isEncrypted).toBe(false);
+});
+
+test('unlock: Choose another file goes back to the drop', async ({ page }) => {
+  await openProtected(page, await protectedPdf(page));
+  await page.getByRole('button', { name: 'Choose another file' }).click();
+  await expect(page.getByRole('heading', { name: /has a password/ })).toHaveCount(0);
+  await page.getByLabel('Choose a PDF or drop it here').setInputFiles(fixture('simple.pdf'));
+  await expect(page.getByText('3 pages ·')).toBeVisible();
+});

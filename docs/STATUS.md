@@ -16,6 +16,10 @@ green on `main`. What remains before public launch is owner setup in [LAUNCH.md]
 | M5 OCR (searchable PDFs, integrity-checked self-hosted engine) | Done |
 | M6 Hardening and launch (fuzzing, offline PWA, landing and privacy pages, SEO, Lighthouse, security audit, launch config) | Done |
 
+Since then: Edit PDF (1.1.0 on) and, in 1.7.0, the workspace: one open PDF with several tools,
+undo and one download. What changed in each version is in the [CHANGELOG](../CHANGELOG.md); the
+sections below describe the launch state unless they give a later date.
+
 ## Verified locally (Windows 11, Node 24.19)
 
 - `pnpm typecheck`, `pnpm lint` (ESLint strict, zero warnings, Prettier), `pnpm test` (core,

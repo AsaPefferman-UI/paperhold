@@ -1,6 +1,7 @@
 # One workspace for every tool: feasibility
 
-- Status: discussion only. Nothing is built. Written 2026-12-18 against `main` at `e817b46`
+- Status: built, in Paperhold 1.7.0 (#82, #85, #87); the text below is the study as
+  written, not a description of the result. Written 2026-12-18 against `main` at `e817b46`
   (Paperhold 1.6.2).
 - Question: could a user add a PDF once, apply any number of operations from any tool, in any
   order, to that one document, and export the changed PDF from one place at the end?

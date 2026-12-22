@@ -6,20 +6,25 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+## [1.7.0] - 2026-12-22
+
 ### Added
 
 - **Workspace** (`/workspace`): open one PDF and use several tools on it without opening it
   again. The pages stay on the left; the tools, the chosen tool's settings and Download are on
-  the right. Edit, Organize, Page numbers, Watermark, OCR, Fill form, Sign and Compress change the
-  open PDF in place, with undo and redo, and Protect adds a password to the download. Edit adds
-  text, images, shapes, marks and covers to any page, and removes, redacts or edits existing text
-  with the same checks as the Edit PDF page, run on the version shown. Whether text can be
-  removed at all is decided once, on the file as opened. Before any download after a removal, the
-  file is checked again and searched for the removed words, and any found are named before it is
-  saved. Form fields are
-  filled in on the page itself, and a signature is dragged to its place on any page. Signing is
-  the last change: undo it to change the document again. Merge adds the pages of other PDFs, and Images to PDF adds pictures as pages, before the first page or after the last. A protected PDF asks for its password when opened, and the unlocked copy is what you work on (Protect adds a password back at download). Several PDFs dropped at once open as one, and images open as a new PDF. Split and PDF to images make files from
-  the PDF as it is now and leave it open. Earlier versions stay in this tab's memory only.
+  the right. Edit, Organize, Page numbers, Watermark, OCR, Fill form, Sign and Compress change
+  the open PDF in place, with undo and redo, and Protect adds a password to the download. Edit
+  adds text, images, shapes, marks and covers to any page, and removes, redacts or edits
+  existing text with the same checks as the Edit PDF page, run on the version shown. Whether
+  text can be removed at all is decided once, on the file as opened. Before any download after a
+  removal, the file is checked again and searched for the removed words, and any found are named
+  before it is saved. Form fields are filled in on the page itself, and a signature is dragged
+  to its place on any page. Signing is the last change: undo it to change the document again.
+  Merge adds the pages of other PDFs, and Images to PDF adds pictures as pages, before the first
+  page or after the last. A protected PDF asks for its password when opened, and the unlocked
+  copy is what you work on (Protect adds a password back at download). Several PDFs dropped at
+  once open as one, and images open as a new PDF. Split and PDF to images make files from the
+  PDF as it is now and leave it open. Earlier versions stay in this tab's memory only.
 - **Open in another tool**: when a tool's result is one PDF, it can be opened straight in another
   tool that takes one PDF, which then runs all of its own checks on it. The file stays in this
   tab's memory and is never stored, and can still be downloaded from the tool that opened it; a
@@ -45,8 +50,12 @@ All notable changes to this project are documented here. The format is based on
 ### Security
 
 - **Organize and Split** could leave a page you took out inside the saved file, unseen, when a page
-  that was kept linked to it, shared a form with it, or shared one list of pictures with it. Now
-  nothing of it is saved. Files made before with these tools may still hold such pages.
+  that was kept linked to it, shared a form with it, or shared one list of pictures with it. The
+  page, its comments and the form fields shown only on it are now left out of the file. Not
+  searched: words from it that the rest of the document repeats, such as in attachments, scripts,
+  properties, layer names or a bookmark that has others under it. Fonts are kept whole, and in a damaged file a list of pictures that
+  can't be read is too. Files made before with these tools may still hold such pages: before
+  sharing one, make it again from the original.
 - A crafted PDF can no longer freeze the tab by declaring a huge cross-reference stream. The
   check before opening now reads a NUL byte as a space, and the PDF library Paperhold uses is
   patched to read only what it needs from such a stream and to stop when its data runs out.
@@ -606,7 +615,8 @@ First public release.
 - Landing hero screenshot regenerated with the new header, now `merge-tool.webp` (67 KB; the
   grain made the PNG 323 KB).
 
-[Unreleased]: https://github.com/AsaPefferman-UI/paperhold/compare/v1.6.2...HEAD
+[Unreleased]: https://github.com/AsaPefferman-UI/paperhold/compare/v1.7.0...HEAD
+[1.7.0]: https://github.com/AsaPefferman-UI/paperhold/compare/v1.6.2...v1.7.0
 [1.6.2]: https://github.com/AsaPefferman-UI/paperhold/compare/v1.6.1...v1.6.2
 [1.6.1]: https://github.com/AsaPefferman-UI/paperhold/compare/v1.6.0...v1.6.1
 [1.6.0]: https://github.com/AsaPefferman-UI/paperhold/compare/v1.5.0...v1.6.0

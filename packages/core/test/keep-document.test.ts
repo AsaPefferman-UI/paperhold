@@ -756,7 +756,7 @@ describe('ordinary files', () => {
       const run = async (pages: number[]) => {
         const out = await runOp(
           'organize',
-          { file: file(), pages: pages.map((index) => ({ index, rotate: 0 })) },
+          { file: file(), pages: pages.map((index) => ({ index, rotate: 0 as const })) },
           noopCtx,
         );
         await expectSound(out.files[0]!.bytes);

@@ -8,7 +8,7 @@ All notable changes to this project are documented here. The format is based on
 
 ### Fixed
 
-- **Edit PDF**: kept edits restored after a save were deleted from this device and not shown.
+- **Edit PDF**: kept edits restored after or during a save could be deleted and lost.
   **Restore edits** now brings them back as unsaved changes, and they stay kept until saved.
 
 ### Security

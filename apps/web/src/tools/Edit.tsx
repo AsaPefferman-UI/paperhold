@@ -501,7 +501,7 @@ export default function Edit({ tool, embed }: { tool: ToolMeta; embed?: Embed })
   const restoreDraft = (d: Draft) => {
     // These edits aren't in a file saved (or being saved) before: left as saved, they would be
     // deleted from storage and lost without a warning.
-    if (state.status !== 'idle') reset();
+    reset();
     forgetImages();
     const restored: ImageSource[] = [];
     d.images.forEach((img, i) => {

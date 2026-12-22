@@ -38,11 +38,11 @@ test('a result opens in another tool and chains', async ({ page }) => {
   await menu.getByRole('link', { name: 'Page numbers' }).click();
 
   await expect(page).toHaveURL(/\/page-numbers$/);
-  await expect(page.getByText('simple-organized.pdf')).toBeVisible();
+  await expect(page.getByText('simple-organized.pdf', { exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'Add page numbers' }).click();
   await expect(page.getByText(DONE)).toBeVisible();
   const pending = page.waitForEvent('download');
-  await page.getByRole('link', { name: /^Download / }).click();
+  await page.getByRole('link', { name: /^Download .*numbered/ }).click();
   const pdf = await PDFDocument.load(readFileSync(await (await pending).path()));
   expect(pdf.getPageCount()).toBe(2);
 
@@ -52,6 +52,36 @@ test('a result opens in another tool and chains', async ({ page }) => {
   await go(page, '/page-numbers');
   await expect(page.getByLabel('Choose a PDF or drop it here')).toBeVisible();
   await expect(page.getByText('simple-organized.pdf', { exact: true })).toHaveCount(0);
+});
+
+// The page that made the result is gone, so a tool that can't use the file must still give it back.
+test('a result handed to a tool that can’t use it can still be downloaded', async ({ page }) => {
+  await page.goto('/organize');
+  await page.getByLabel('Choose a PDF or drop it here').setInputFiles(fixture('simple.pdf'));
+  await page.getByRole('button', { name: 'Delete page 2' }).press('Enter');
+  await page.getByRole('button', { name: 'Save PDF' }).click();
+  await expect(page.getByText(DONE)).toBeVisible();
+  const saveLink = page.getByRole('link', { name: 'Download simple-organized.pdf' });
+  const saved = async () => {
+    const pending = page.waitForEvent('download');
+    await saveLink.click();
+    return readFileSync(await (await pending).path());
+  };
+  const made = await saved();
+
+  await page.getByText('Open in another tool').click();
+  await page.getByRole('link', { name: 'Fill form', exact: true }).last().click();
+  await expect(page).toHaveURL(/\/fill-form$/);
+  await expect(page.getByText('This PDF has no fillable fields.')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Save filled PDF' })).toBeDisabled();
+  expect((await saved()).equals(made)).toBe(true);
+  // Taking it out of the tool doesn't lose it either.
+  await page.getByRole('button', { name: 'Remove simple-organized.pdf' }).click();
+  expect((await saved()).equals(made)).toBe(true);
+  // Another file takes its place.
+  await page.getByLabel('Choose a PDF form or drop it here').setInputFiles(fixture('acroform.pdf'));
+  await expect(page.getByText('acroform.pdf', { exact: true })).toBeVisible();
+  await expect(saveLink).toHaveCount(0);
 });
 
 test('a file handed on is dropped by a detour before the tool opens', async ({ page }) => {

@@ -17,7 +17,7 @@ import {
 } from 'pdf-lib';
 import { describe, expect, it } from 'vitest';
 import { fixtureBuffer } from '../fixtures/corpus.ts';
-import { expectValidPdf, noopCtx, openWithPdfjs, pageTexts } from './helpers.ts';
+import { expectValidPdf, noopCtx, openWithPdfjs, pageTexts, renderPage } from './helpers.ts';
 import { qpdfCheck } from './qpdf.ts';
 import { runOp } from './run-op.ts';
 import { nodeServices } from './services.ts';
@@ -599,8 +599,227 @@ describe('LibreOffice files: graphics of the page taken out are gone', () => {
       { file: file(), mode: { kind: 'extract', ranges: '2' } },
       noopCtx,
     );
+    // Split doesn't keep the form, so a viewer draws a field's text its own way.
+    for (const out of name.endsWith('form') ? [a] : [a, b])
+      expect(await differing(new Uint8Array(source), 2, out.files[0]!.bytes, 1)).toBe(0);
     for (const out of [a, b])
       expect(await graphicsText(out.files[0]!.bytes)).not.toContain('SECRET');
+  });
+});
+
+/** How many pixels two pages differ in, clearly. */
+async function differing(a: Uint8Array, pageA: number, b: Uint8Array, pageB: number) {
+  const [x, y] = [await renderPage(a, pageA), await renderPage(b, pageB)];
+  expect([y.width, y.height]).toEqual([x.width, x.height]);
+  let n = 0;
+  for (let i = 0; i < x.data.length; i++) if (Math.abs(x.data[i]! - y.data[i]!) > 32) n++;
+  return n;
+}
+
+describe.each(KEEP_FIRST)('%s: a kept page still draws what it drew', (_, keepFirst) => {
+  const SQUARE = '1 0 0 rg 0 0 150 150 re f';
+  const page = async (
+    content: string,
+    resources: (c: PDFContext, square: ReturnType<PDFContext['register']>) => unknown,
+  ) => {
+    const doc = await PDFDocument.create();
+    const [a] = [doc.addPage(SIZE), doc.addPage(SIZE)];
+    const c = doc.context;
+    const square = c.register(
+      c.stream(SQUARE, { Type: 'XObject', Subtype: 'Form', BBox: [0, 0, 300, 300] }),
+    );
+    a.node.set(N('Resources'), c.obj(resources(c, square) as Record<string, never>));
+    a.node.set(N('Contents'), c.register(c.stream(content)));
+    const before = await doc.save();
+    const blank = await PDFDocument.create();
+    blank.addPage(SIZE);
+    expect(await differing(before, 1, await blank.save(), 1)).toBeGreaterThan(1000);
+    expect(await differing(before, 1, await keepFirst(doc), 1)).toBe(0);
+  };
+
+  it.each([
+    ['byte A0', '\xd0\xa0\xd0\xb8', '\xd0\xa0\xd0\xb8'],
+    ['byte 0B', 'I\x0bm', 'I\x0bm'],
+    ['byte 85', 'I\x85m', 'I\x85m'],
+    ['an escape in lower case', 'I#6d1', 'Im1'],
+    ['an escape in upper case', 'I#6D1', 'Im1'],
+  ])('a name with %s', (_name, inContent, inList) =>
+    page(`/${inContent} Do`, (_c, square) => ({ XObject: { [inList]: square, Not: square } })),
+  );
+
+  const glyphFont = (c: PDFContext) =>
+    c.register(
+      c.obj({
+        Type: 'Font',
+        Subtype: 'Type3',
+        FontBBox: [0, 0, 1, 1],
+        FontMatrix: [1, 0, 0, 1, 0, 0],
+        FirstChar: 97,
+        LastChar: 97,
+        Widths: [1],
+        Encoding: { Type: 'Encoding', Differences: [97, 'g'] },
+        CharProcs: { g: c.register(c.stream('1 0 d0 0.01 0 0 0.01 0 0 cm /Pic Do')) },
+      }),
+    );
+  it('a picture only a letter of a font draws', () =>
+    page('BT /F 100 Tf 10 10 Td (a) Tj ET', (c, square) => ({
+      Font: { F: glyphFont(c) },
+      XObject: { Pic: square, Not: square },
+    })));
+
+  it('a font chosen through a graphics state keeps its pictures', async () => {
+    const doc = await PDFDocument.create();
+    const [a] = [doc.addPage(SIZE), doc.addPage(SIZE)];
+    const c = doc.context;
+    const pic = c.register(c.stream('% PIC', { Subtype: 'Form', BBox: [0, 0, 1, 1] }));
+    a.node.set(
+      N('Resources'),
+      c.obj({ ExtGState: { G: { Font: [glyphFont(c), 100] } }, XObject: { Pic: pic } }),
+    );
+    a.node.set(N('Contents'), c.register(c.stream('/G gs BT (a) Tj ET')));
+    expect(await raw(await keepFirst(doc))).toContain('% PIC');
+  });
+});
+
+describe('a group of buttons across pages', () => {
+  /** One, Two and Three on a page each. */
+  const group = async (chosen: string, withOpt = true) => {
+    const doc = await PDFDocument.create();
+    const g = doc.getForm().createRadioGroup('g');
+    for (const o of ['One', 'Two', 'Three'])
+      g.addOptionToPage(o, doc.addPage(SIZE), { x: 50, y: 50, width: 50, height: 50 });
+    g.select(chosen);
+    if (!withOpt) g.acroField.dict.delete(N('Opt'));
+    return doc;
+  };
+  const bufferOf = (b: Uint8Array) => ({ name: 'a.pdf', bytes: b.slice().buffer as ArrayBuffer });
+  const inspect = async (b: Uint8Array) =>
+    (
+      (await runOp('inspectForm', { file: bufferOf(b), places: true }, noopCtx)).data as {
+        value: string;
+        options: string[];
+        places: { page: number; option: string }[];
+      }[]
+    )[0]!;
+  const where = (f: Awaited<ReturnType<typeof inspect>>) => f.places.map((p) => [p.page, p.option]);
+
+  it('keeps the answer and the labels when another page goes', async () => {
+    const out = await organize(await group('Three'), [1, 2]);
+    const f = await inspect(out);
+    expect(f).toMatchObject({ value: 'Three', options: ['Two', 'Three'] });
+    expect(where(f)).toEqual([
+      [0, 'Two'],
+      [1, 'Three'],
+    ]);
+    // Readers that take a state for a position in the options agree.
+    const g = (await PDFDocument.load(out)).getForm().getRadioGroup('g').acroField;
+    expect(g.getOnValues().map(String)).toEqual(['/0', '/1']);
+    expect(String(g.getValue())).toBe('/1');
+    expect(g.getWidgets().map((w) => String(w.getAppearanceState()))).toEqual(['/Off', '/1']);
+    for (const option of ['Two', 'Three']) {
+      const filled = await runOp(
+        'fillForm',
+        { file: bufferOf(out), values: { g: option }, flatten: false },
+        noopCtx,
+      );
+      expect((await inspect(filled.files[0]!.bytes)).value).toBe(option);
+    }
+  });
+
+  it.each([true, false])('forgets an answer whose page goes (with /Opt: %s)', async (withOpt) => {
+    const f = await inspect(await organize(await group('One', withOpt), [1, 2]));
+    expect(f.value).toBe('');
+    expect(f.options).toEqual(withOpt ? ['Two', 'Three'] : ['1', '2']);
+  });
+
+  it.each([true, false])('works on both copies of a page (with /Opt: %s)', async (withOpt) => {
+    const f = await inspect(await organize(await group('Two', withOpt), [0, 1, 2, 1]));
+    const [one, two, three] = withOpt ? ['One', 'Two', 'Three'] : ['0', '1', '2'];
+    expect(f).toMatchObject({ value: two, options: [one, two, three] });
+    expect(where(f)).toEqual([
+      [0, one],
+      [1, two],
+      [2, three],
+      [3, two],
+    ]);
+  });
+
+  it('split leaves no label of the others', async () => {
+    const out = await runOp(
+      'split',
+      { file: await input(await group('Three')), mode: { kind: 'extract', ranges: '2' } },
+      noopCtx,
+    );
+    const text = await raw(out.files[0]!.bytes);
+    expect(text).toContain('Two');
+    expect(text).not.toMatch(/One|Three/);
+  });
+});
+
+describe('found in review', () => {
+  it('a form whose own list is the one every page uses keeps none of its pictures', async () => {
+    const doc = await PDFDocument.create();
+    const [a, b] = [doc.addPage(SIZE), doc.addPage(SIZE)];
+    const c = doc.context;
+    const pic = c.register(c.stream('% SECRET', { Subtype: 'Form', BBox: [0, 0, 1, 1] }));
+    const res = c.register(c.obj({ XObject: { P: pic }, Font: { Helv: { Type: 'Font' } } }));
+    for (const p of [a, b]) p.node.set(N('Resources'), res);
+    // The field's box is written in the page's own list, and the field doesn't know it.
+    const field = c.register(c.obj({ T: str('f'), FT: 'Tx', V: str('SECRET-VALUE') }));
+    b.node.set(
+      N('Annots'),
+      c.obj([c.obj({ Subtype: 'Widget', Rect: [0, 0, 9, 9], Parent: field })]),
+    );
+    doc.catalog.set(N('AcroForm'), c.obj({ Fields: [field], DR: res }));
+    const text = await raw(await organize(doc, [0]));
+    expect(text).not.toContain('SECRET');
+    expect(text).toContain('Helv');
+  });
+
+  it('a page of another file, named by number, stays a number', async () => {
+    const doc = await PDFDocument.create();
+    const [a] = [doc.addPage(SIZE), doc.addPage(SIZE), doc.addPage(SIZE)];
+    const c = doc.context;
+    const place = c.register(c.obj([2, 'Fit']));
+    const go = { S: 'GoToR', F: str('other.pdf'), D: place };
+    a.node.addAnnot(c.register(c.obj({ Subtype: 'Link', Rect: [0, 0, 9, 9], A: go })));
+    const out = await PDFDocument.load(await organize(doc, [2, 0]));
+    const link = out.getPage(1).node.Annots()!.lookup(0, PDFDict);
+    const d = link.lookup(N('A'), PDFDict).lookup(N('D'), PDFArray);
+    expect(String(d.get(0))).toBe('2');
+  });
+
+  it('a very long list is no trouble', async () => {
+    const doc = await PDFDocument.create();
+    doc.addPage(SIZE);
+    doc.addPage(SIZE);
+    const long = PDFArray.withContext(doc.context);
+    for (let i = 0; i < 300_000; i++) long.push(PDFNumber.of(1));
+    doc.catalog.set(N('AcroForm'), doc.context.obj({ Fields: [], CO: long }));
+    for (const [, keep] of KEEP_FIRST) await keep(doc);
+  });
+
+  it('merge: the same file twice, and no numbers into tags that did not come', async () => {
+    const doc = await PDFDocument.create();
+    const c = doc.context;
+    const a = doc.addPage(SIZE);
+    const link = { Subtype: 'Link', Rect: [0, 0, 9, 9], StructParent: 0, Contents: str('L') };
+    a.node.addAnnot(c.register(c.obj(link)));
+    const file = await input(doc);
+    const out = await runOp('merge', { files: [file, file], base: 0 }, noopCtx);
+    const merged = await PDFDocument.load(out.files[0]!.bytes);
+    expect(merged.getPageCount()).toBe(2);
+    const added = merged.getPage(1).node.Annots()!.lookup(0, PDFDict);
+    expect(added.has(N('StructParent'))).toBe(false);
+  });
+
+  it('split: an object only a link calls a page stays out', async () => {
+    const doc = await PDFDocument.create();
+    const [a] = [doc.addPage(SIZE), doc.addPage(SIZE)];
+    const c = doc.context;
+    const odd = c.register(c.obj({ Contents: c.register(c.stream('% SECRET')) }));
+    a.node.addAnnot(c.register(c.obj({ Subtype: 'Link', Rect: [0, 0, 9, 9], Dest: [odd, 'Fit'] })));
+    for (const [, keep] of KEEP_FIRST) expect(await raw(await keep(doc))).not.toContain('SECRET');
   });
 });
 

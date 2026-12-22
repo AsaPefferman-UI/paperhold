@@ -31,7 +31,7 @@ export async function merge(args: MergeArgs, ctx: OpContext): Promise<OpOutput> 
   const before: PDFRef[] = [];
   const after: PDFRef[] = [];
   for (const [i, file] of args.files.entries()) {
-    if (file !== main) {
+    if (i !== base) {
       await forFile(file.name, async () => {
         const src = await loadPdf(file.bytes, { maxPages: DEFAULT_LIMITS.maxPages - total });
         total += src.getPageCount();

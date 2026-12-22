@@ -652,6 +652,20 @@ test('asks before leaving with a signature that was never applied', async ({ pag
   await expect(page).toHaveURL(/\/workspace$/);
 });
 
+const changesInASecond = (page: Page) =>
+  page.evaluate(
+    () =>
+      new Promise<number>((resolve) => {
+        let n = 0;
+        const seen = new MutationObserver((records) => (n += records.length));
+        seen.observe(document.body, { subtree: true, childList: true, attributes: true });
+        setTimeout(() => {
+          seen.disconnect();
+          resolve(n);
+        }, 1000);
+      }),
+  );
+
 test('edit: the page is quiet while nothing happens', async ({ page }) => {
   await page.goto('/workspace');
   await page.getByLabel('Choose a PDF or drop it here').setInputFiles(fixture('simple.pdf'));
@@ -661,20 +675,11 @@ test('edit: the page is quiet while nothing happens', async ({ page }) => {
   // Also with the editor hidden behind a tool that works alongside waiting edits.
   for (const tool of ['Edit', 'Split']) {
     if (tool !== 'Edit') await toolButton(page, tool).click();
-    await page.waitForTimeout(300);
-    const changes = await page.evaluate(
-      () =>
-        new Promise<number>((resolve) => {
-          let n = 0;
-          const seen = new MutationObserver((records) => (n += records.length));
-          seen.observe(document.body, { subtree: true, childList: true, attributes: true });
-          setTimeout(() => {
-            seen.disconnect();
-            resolve(n);
-          }, 1000);
-        }),
-    );
-    expect(changes, `with ${tool} open`).toBeLessThan(20);
+    // Drawing the panel once is about 27 changes, and on a slow machine that can come late. A page
+    // that keeps drawing never has a quiet second.
+    await expect
+      .poll(() => changesInASecond(page), { message: `with ${tool} open`, timeout: 15_000 })
+      .toBeLessThan(20);
   }
 });
 

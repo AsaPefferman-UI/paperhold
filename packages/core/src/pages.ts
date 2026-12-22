@@ -300,12 +300,12 @@ function cutKids(d: PDFDict, gone: ReadonlySet<PDFObject>): void {
   const states = boxes.map(onState);
   const renamed = new Map<PDFName | undefined, PDFName>();
   const opt = arrayAt(d, 'Opt');
-  if (opt && opt.size() === all.length) {
+  if (opt) {
     d.set(
       N('Opt'),
       listOf(
         d.context,
-        left.map((i) => opt.get(i)),
+        left.filter((i) => i < opt.size()).map((i) => opt.get(i)),
       ),
     );
     if (states.every((s) => s && /^\/\d+$/.test(String(s)) && +s.decodeText() < all.length)) {
@@ -687,35 +687,50 @@ function separate(doc: PDFDocument): void {
     });
     if (lists.length === 0) return null;
     const used = new Set<string>();
-    const read = new Set<PDFObject>();
-    const todo = [...contents];
-    // Glyphs without a list of their own use this one.
+    /** Read already, by the list it looked in: one drawing can be reached with several. */
+    const read = new Map<PDFObject, Set<PDFDict | null>>();
+    /** What is drawn, each with the list of its own it looks in first. */
+    const todo: { v: PDFObject; own: PDFDict | null }[] = contents.map((v) => ({ v, own: null }));
     const addGlyphs = (f: PDFObject | undefined) => {
       const font = ctx.lookup(f);
-      if (font instanceof PDFDict && !dictAt(font, 'Resources'))
-        for (const g of glyphs(font)) todo.push(g);
+      if (!(font instanceof PDFDict)) return;
+      const own = dictAt(font, 'Resources');
+      for (const v of glyphs(font)) todo.push({ v, own });
     };
     for (const f of dictAt(res, 'Font')?.values() ?? []) addGlyphs(f);
     while (todo.length > 0) {
-      const s = ctx.lookup(todo.pop());
+      const { v, own: list } = todo.pop()!;
+      const own = list === res ? null : list;
+      const s = ctx.lookup(v);
       if (s === undefined || s === PDFNull) continue; // missing: draws nothing
       if (!(s instanceof PDFStream)) return null;
-      if (read.has(s)) continue;
-      read.add(s);
+      const lists = read.get(s) ?? new Set();
+      if (lists.has(own)) continue;
+      read.set(s, lists.add(own));
       const found = namesIn(s);
-      if (!found) return null;
+      if (!found) {
+        if (own) continue; // it has a list
+        return null;
+      }
       for (const name of found) {
-        if (used.has(name)) continue;
-        used.add(name);
-        for (const { key, dict } of lists) {
-          for (const entry of entriesOf(dict).get(name) ?? []) {
+        for (const key of LISTS) {
+          const mine = own && dictAt(own, key);
+          let entries = mine ? entriesOf(mine).get(name) : undefined;
+          if (!entries) {
+            // Not in a list of its own: some viewers then look in the page's.
+            const dict = dictAt(res, key);
+            entries = dict ? entriesOf(dict).get(name) : undefined;
+            if (!entries) continue;
+            used.add(name);
+          }
+          for (const entry of entries) {
             let x = ctx.lookup(entry);
             if (key === 'ExtGState' && x instanceof PDFDict) {
               addGlyphs(arrayAt(x, 'Font')?.asArray()[0]);
               x = ctx.lookup(dictAt(x, 'SMask')?.get(N('G')));
             }
-            // A graphic, pattern or mask without a list of its own uses this one too.
-            if (x instanceof PDFStream && !dictAt(x.dict, 'Resources') && !isImage(x)) todo.push(x);
+            if (x instanceof PDFStream && !isImage(x))
+              todo.push({ v: x, own: dictAt(x.dict, 'Resources') ?? own });
           }
         }
       }
@@ -735,6 +750,18 @@ function separate(doc: PDFDocument): void {
   };
   const isImage = (s: PDFStream) => ctx.lookup(s.dict.get(N('Subtype'))) === N('Image');
 
+  /** What annotations look like, when that has no list: it may use the page's. */
+  const looksWithoutList = (leaf: PDFPageLeaf): PDFObject[] =>
+    annotsOf(leaf).flatMap(({ dict }) =>
+      (dictAt(dict, 'AP')?.values() ?? []).flatMap((v) => {
+        const look = ctx.lookup(v);
+        const states = look instanceof PDFDict ? look.values() : [look];
+        return states
+          .map((o) => ctx.lookup(o))
+          .filter((o): o is PDFStream => o instanceof PDFStream && !dictAt(o.dict, 'Resources'));
+      }),
+    );
+
   // Worked out for all before any is changed: a graphic can hold the list others use.
   const changes: [PDFDict, PDFDict][] = [];
   const objects = ctx.enumerateIndirectObjects();
@@ -745,17 +772,16 @@ function separate(doc: PDFDocument): void {
   for (const [, obj] of objects) {
     if (obj instanceof PDFStream) trim(obj.dict, ctx.lookup(obj.dict.get(N('Resources'))), [obj]);
     else if (obj instanceof PDFPageLeaf)
-      trim(
-        obj,
-        ctx.lookup(obj.getInheritableAttribute(N('Resources'))),
-        streamsOf(obj.get(N('Contents'))),
-      );
+      trim(obj, ctx.lookup(obj.getInheritableAttribute(N('Resources'))), [
+        ...streamsOf(obj.get(N('Contents'))),
+        ...looksWithoutList(obj),
+      ]);
     // A font of drawings can be written inside a list of fonts.
     eachInside(obj, (d) => {
       if (d.has(N('CharProcs'))) trim(d, ctx.lookup(d.get(N('Resources'))), glyphs(d));
     });
   }
-  for (const [d, own] of changes) d.set(N('Resources'), own);
+  for (const [d, own] of changes) d.set(N('Resources'), ctx.register(own)); // by reference: a font in it can use it
 
   for (const [, top] of objects) {
     eachInside(top, (d) => {
@@ -1024,6 +1050,12 @@ function writeLabels(doc: PDFDocument, labels: (Label | null)[]): void {
 // ---------------------------------------------------------------------------------------------
 // The two ways in
 
+/** How a destination says what to show of its page: its second entry. */
+const FITS = new Set('XYZ Fit FitH FitV FitR FitB FitBH FitBV'.split(' ').map(N));
+/** Its first entry: a page, by number or not. A name there is something else (a spot colour). */
+const isPlace = (v: PDFObject | undefined) =>
+  v instanceof PDFNumber || v instanceof PDFRef || v instanceof PDFDict;
+
 /**
  * Destinations should name their page by reference, but some programs write its number, which
  * readers follow. Numbers go stale when pages move, so they become references first.
@@ -1041,11 +1073,13 @@ function placesByReference(doc: PDFDocument, pages: readonly PDFRef[]): void {
       if (o instanceof PDFArray) {
         const page = o.size() > 1 ? o.get(0) : undefined;
         const fit = o.size() > 1 ? o.get(1) : undefined;
-        if (page && fit instanceof PDFName && /^\/(XYZ|Fit)/.test(String(fit))) places.push(o);
+        if (isPlace(page) && fit instanceof PDFName && FITS.has(fit)) places.push(o);
         for (const v of o.asArray()) stack.push(v);
       } else if (o instanceof PDFStream) stack.push(o.dict);
       else if (o instanceof PDFDict) {
         const s = ctx.lookup(o.get(N('S')));
+        // Letters of a font by number, and a tag to go to: not pages.
+        for (const key of ['Differences', 'SD']) elsewhere.add(ctx.lookup(o.get(N(key))));
         // These name pages of another file.
         if (s === N('GoToR') || s === N('GoToE')) elsewhere.add(ctx.lookup(o.get(N('D'))));
         for (const v of o.values()) stack.push(v);

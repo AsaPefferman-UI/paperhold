@@ -667,6 +667,71 @@ describe.each(KEEP_FIRST)('%s: a kept page still draws what it drew', (_, keepFi
       XObject: { Pic: square, Not: square },
     })));
 
+  it.each(['Fitness#20Red', 'Fit', 'XYZ1'])('a spot colour called %s', (name) =>
+    page('/C cs 1 scn 0 0 150 150 re f', (c) => {
+      const tint = { FunctionType: 2, Domain: [0, 1], C0: [1, 1, 1], C1: [1, 0, 0], N: 1 };
+      return {
+        ColorSpace: { C: c.obj(['Separation', name.replace('#20', ' '), 'DeviceRGB', tint]) },
+      };
+    }),
+  );
+
+  it.each(['Fit_a', 'Fit'])('a letter called %s', (glyph) =>
+    page('BT /F 100 Tf 10 10 Td (a) Tj ET', (c, square) => {
+      const font = glyphFont(c);
+      const d = c.lookup(font, PDFDict);
+      d.set(N('Encoding'), c.obj({ Type: 'Encoding', Differences: [97, glyph] }));
+      const glyphs = d.lookup(N('CharProcs'), PDFDict);
+      glyphs.set(N(glyph), glyphs.get(N('g'))!);
+      return { Font: { F: font }, XObject: { Pic: square } };
+    }),
+  );
+
+  it('a font of drawings written in the list it uses itself', async () => {
+    const doc = await PDFDocument.create();
+    const [a, b] = [doc.addPage(SIZE), doc.addPage(SIZE)];
+    const c = doc.context;
+    const form = (text: string) =>
+      c.register(c.stream(text, { Subtype: 'Form', BBox: [0, 0, 1, 1] }));
+    const font = c.lookup(glyphFont(c), PDFDict).clone();
+    const res = c.register(
+      c.obj({ Font: { F: font }, XObject: { Pic: form('% PIC'), Not: form('% SECRET') } }),
+    );
+    font.set(N('Resources'), res);
+    for (const p of [a, b]) p.node.set(N('Resources'), res);
+    a.node.set(N('Contents'), c.register(c.stream('BT /F 9 Tf (a) Tj ET')));
+    const text = await raw(await keepFirst(doc));
+    expect(text).toContain('% PIC');
+    expect(text).not.toContain('SECRET');
+  });
+
+  it('what a graphic or an annotation names without listing it stays in the page list', async () => {
+    const doc = await PDFDocument.create();
+    const [a] = [doc.addPage(SIZE), doc.addPage(SIZE)];
+    const c = doc.context;
+    const form = (text: string, more = {}) =>
+      c.register(c.stream(text, { Subtype: 'Form', BBox: [0, 0, 1, 1], ...more }));
+    const outer = form('/Inner Do', { Resources: { XObject: { Own: form('% OWN') } } });
+    a.node.set(
+      N('Resources'),
+      c.obj({
+        XObject: {
+          Outer: outer,
+          Inner: form('% INNER'),
+          Look: form('% LOOK'),
+          Not: form('% SECRET'),
+        },
+      }),
+    );
+    a.node.set(N('Contents'), c.register(c.stream('/Outer Do')));
+    a.node.addAnnot(
+      c.register(c.obj({ Subtype: 'Stamp', Rect: [0, 0, 9, 9], AP: { N: form('/Look Do') } })),
+    );
+    const text = await raw(await keepFirst(doc));
+    for (const s of ['% INNER', '% LOOK']) expect(text).toContain(s);
+    expect(text).not.toMatch(/% (SECRET|OWN)/);
+  });
+
   it('a font chosen through a graphics state keeps its pictures', async () => {
     const doc = await PDFDocument.create();
     const [a] = [doc.addPage(SIZE), doc.addPage(SIZE)];
@@ -724,6 +789,14 @@ describe('a group of buttons across pages', () => {
       );
       expect((await inspect(filled.files[0]!.bytes)).value).toBe(option);
     }
+  });
+
+  it('keeps labels in step when there are fewer than boxes', async () => {
+    const doc = await group('Two');
+    const { dict } = doc.getForm().getRadioGroup('g').acroField;
+    dict.lookup(N('Opt'), PDFArray).remove(2);
+    const f = await inspect(await organize(doc, [1, 2]));
+    expect(f).toMatchObject({ value: 'Two', options: ['Two'] });
   });
 
   it.each([true, false])('forgets an answer whose page goes (with /Opt: %s)', async (withOpt) => {
@@ -787,6 +860,22 @@ describe('found in review', () => {
     const link = out.getPage(1).node.Annots()!.lookup(0, PDFDict);
     const d = link.lookup(N('A'), PDFDict).lookup(N('D'), PDFArray);
     expect(String(d.get(0))).toBe('2');
+  });
+
+  it('a link to a tag survives a new order', async () => {
+    const doc = await PDFDocument.create();
+    const [a] = [doc.addPage(SIZE), doc.addPage(SIZE)];
+    const c = doc.context;
+    const [tree, tag] = [c.nextRef(), c.nextRef()];
+    c.assign(tag, c.obj({ S: 'P', P: tree, Pg: a.ref, K: 0, Alt: str('TAG') }));
+    c.assign(tree, c.obj({ Type: 'StructTreeRoot', K: [tag] }));
+    doc.catalog.set(N('StructTreeRoot'), tree);
+    const go = { S: 'GoTo', D: [a.ref, 'Fit'], SD: [tag, 'Fit'] };
+    a.node.addAnnot(c.register(c.obj({ Subtype: 'Link', Rect: [0, 0, 9, 9], A: go })));
+    const out = await PDFDocument.load(await organize(doc, [1, 0]));
+    const link = out.getPage(1).node.Annots()!.lookup(0, PDFDict);
+    const sd = link.lookup(N('A'), PDFDict).lookup(N('SD'), PDFArray);
+    expect(sd.lookup(0, PDFDict).has(N('Alt'))).toBe(true);
   });
 
   it('a very long list is no trouble', async () => {

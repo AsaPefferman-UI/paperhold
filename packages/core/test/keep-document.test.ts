@@ -411,6 +411,37 @@ describe('pictures of a page taken out, in a list all pages share', () => {
     expect(await left(await split(await sharing(), '3'))).toEqual([2]);
     expect(await left(await split(await sharing(), '1-2'))).toEqual([0, 1]);
   });
+  it('also when the drawing instructions of the page kept are very large', async () => {
+    const filler = Buffer.alloc(40 * 1024 * 1024, '0 0 m 9 9 l n\n');
+    for (const flate of [true, false]) {
+      const doc = await sharing();
+      const c = doc.context;
+      const content = Buffer.concat([filler, Buffer.from('q /I0 Do Q')]);
+      const big = flate ? c.flateStream(content) : c.stream(content);
+      doc.getPage(0).node.set(N('Contents'), c.register(big));
+      const pages = [{ index: 0, rotate: 0 as const }];
+      const out = await runOp('organize', { file: await input(doc), pages }, noopCtx);
+      const saved = Buffer.from(out.files[0]!.bytes);
+      expect(saved.includes('PICTURE-0')).toBe(true);
+      expect(saved.includes('PICTURE-1')).toBe(false);
+      expect(saved.includes('PICTURE-2')).toBe(false);
+    }
+  }, 60_000);
+  it('a name cut in two where the content is read in pieces still counts', async () => {
+    const PIECE = 1024 * 1024;
+    for (const name of ['/I0', '/#49#30'])
+      for (let before = 0; before <= name.length; before++) {
+        const doc = await sharing();
+        const c = doc.context;
+        const text = `${' '.repeat(PIECE - before)}${name} Do`;
+        doc.getPage(0).node.set(N('Contents'), c.register(c.stream(text)));
+        const pages = [{ index: 0, rotate: 0 as const }];
+        const out = await runOp('organize', { file: await input(doc), pages }, noopCtx);
+        const saved = Buffer.from(out.files[0]!.bytes);
+        expect(saved.includes('PICTURE-0'), `${name} ${before}`).toBe(true);
+        expect(saved.includes('PICTURE-1'), `${name} ${before}`).toBe(false);
+      }
+  });
   it('all stay when no page goes', async () => {
     expect(await left(await organize(await sharing(), [2, 1, 0]))).toEqual([0, 1, 2]);
   });

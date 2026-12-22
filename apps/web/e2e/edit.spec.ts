@@ -440,6 +440,101 @@ test('edit: kept edits come back after a reload, and are deleted when saved', as
   await expect(page.getByRole('button', { name: 'Restore edits' })).toHaveCount(0);
 });
 
+test('edit: kept edits restored after a save are not lost with it', async ({ page }) => {
+  const dialogs: string[] = [];
+  page.on('dialog', (d) => {
+    dialogs.push(d.type());
+    void d.accept();
+  });
+  await page.goto('/edit');
+  await page.getByLabel(PICK).setInputFiles(fixture('simple.pdf'));
+  await expect(page.getByRole('img', { name: 'Page 1 of 3' })).toBeVisible();
+  await place(page, 'Text');
+  await page.locator('#edit-text').fill(TYPED);
+  await page.getByLabel('Keep my edits on this device until I save').check();
+  await expect.poll(() => kept(page)).toBe('1/0');
+
+  // Other edits are saved while the kept ones are still on offer.
+  await page.reload();
+  await page.getByLabel(PICK).setInputFiles(fixture('simple.pdf'));
+  const restore = page.getByRole('button', { name: 'Restore edits' });
+  await expect(restore).toBeVisible();
+  await place(page, 'Text');
+  await page.locator('#edit-text').fill('Something else');
+  await page.getByRole('button', { name: 'Save edited PDF' }).click();
+  await expect(page.getByText(DONE)).toBeVisible();
+
+  await restore.click();
+  await expect(page.locator('.edit-text')).toHaveText(TYPED);
+  // Not in the saved file, so no longer shown as saved, and still kept.
+  await expect(page.getByText(DONE)).toHaveCount(0);
+  await page.waitForTimeout(1000); // longer than the draft's write delay
+  expect(await kept(page)).toBe('1/0');
+  await page.reload();
+  await page.getByLabel(PICK).setInputFiles(fixture('simple.pdf'));
+  await restore.click();
+  await expect(page.locator('.edit-text')).toHaveText(TYPED);
+  expect(dialogs).toEqual([]);
+
+  // Saved, they are deleted as usual.
+  await page.getByRole('button', { name: 'Save edited PDF' }).click();
+  await expect(page.getByText(DONE)).toBeVisible();
+  await expect.poll(() => kept(page)).toBe('0/0');
+});
+
+test('edit: kept edits restored during a save are not lost to it', async ({ page }) => {
+  // Saves wait where they read the picture, until let go one by one.
+  await page.addInitScript(() => {
+    const w = window as unknown as { hold: boolean; held: (() => void)[] };
+    w.hold = false;
+    w.held = [];
+    const read = Blob.prototype.arrayBuffer;
+    Blob.prototype.arrayBuffer = async function (this: Blob) {
+      if (w.hold && this.type === 'image/png') await new Promise<void>((go) => w.held.push(go));
+      return read.call(this);
+    };
+  });
+  const held = () => page.evaluate(() => (window as unknown as { held: unknown[] }).held.length);
+  const letGo = (i: number) =>
+    page.evaluate((n) => (window as unknown as { held: (() => void)[] }).held[n]!(), i);
+
+  await page.goto('/edit');
+  await page.getByLabel(PICK).setInputFiles(fixture('simple.pdf'));
+  await expect(page.getByRole('img', { name: 'Page 1 of 3' })).toBeVisible();
+  await place(page, 'Text');
+  await page.locator('#edit-text').fill(TYPED);
+  await page.getByLabel('Keep my edits on this device until I save').check();
+  await expect.poll(() => kept(page)).toBe('1/0');
+  await page.reload();
+  await page.getByLabel(PICK).setInputFiles(fixture('simple.pdf'));
+  const restore = page.getByRole('button', { name: 'Restore edits' });
+  await expect(restore).toBeVisible();
+
+  await page
+    .locator('input[type=file][accept="image/png,image/jpeg"]')
+    .setInputFiles(fixture('graphic.png'));
+  await expect(page.locator('.edit-image img')).toBeVisible();
+  await page.evaluate(() => ((window as unknown as { hold: boolean }).hold = true));
+  const save = page.getByRole('button', { name: 'Save edited PDF' });
+  await save.click();
+  await expect.poll(held).toBe(1);
+  // An edit stops that save, and a second one starts before the first has noticed.
+  await place(page, 'Text');
+  await page.locator('#edit-text').fill('Something else');
+  await save.click();
+  await expect.poll(held).toBe(2);
+  await letGo(0);
+  await page.waitForTimeout(500);
+  await expect(save).toHaveCount(0); // the second is still running, and says so
+
+  await restore.click();
+  await letGo(1);
+  await page.waitForTimeout(1500); // longer than the save and the draft's write delay
+  await expect(page.getByText(DONE)).toHaveCount(0);
+  await expect(page.locator('.edit-text')).toHaveText(TYPED);
+  expect(await kept(page)).toBe('1/0');
+});
+
 test('edit: nothing is kept unless asked, and Forget deletes what was', async ({ page }) => {
   await page.goto('/edit');
   await page.getByLabel(PICK).setInputFiles(fixture('simple.pdf'));

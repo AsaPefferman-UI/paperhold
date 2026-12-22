@@ -302,6 +302,39 @@ describe('cases the random run may miss', () => {
     }
   });
 
+  it('gives the same bytes in pieces, however far back they copy from', () => {
+    const r = rng(SEED);
+    // Noise (stored blocks), text, and a repeat from as far back as deflate reaches.
+    const parts: Buffer[] = [];
+    for (let i = 0; i < 60; i++) {
+      const noise = Buffer.from(Uint8Array.from({ length: 32_500 }, () => Math.floor(r() * 256)));
+      parts.push(
+        noise,
+        noise,
+        Buffer.from(sample(r)),
+        Buffer.alloc(Math.floor(r() * 99_000), 'ab'),
+      );
+    }
+    const all = Buffer.concat(parts);
+    for (const level of [0, 1, 9]) {
+      const z = new Uint8Array(deflateSync(all, { level }));
+      const pieces: Buffer[] = [];
+      let largest = 0;
+      const rest = pdfjsInflate(z, Infinity, (p) => {
+        largest = Math.max(largest, p.length);
+        pieces.push(Buffer.from(p));
+      });
+      expect(rest).toHaveLength(0);
+      expect(pieces.length).toBeGreaterThan(3);
+      expect(largest).toBeLessThanOrEqual(2 << 20);
+      expect(Buffer.concat(pieces).equals(all)).toBe(true);
+      expect(() => pdfjsInflate(z, all.length - 1, () => {})).toThrow(FlateCapError);
+      expect(() => pdfjsInflate(z.subarray(0, z.length >> 1), Infinity, () => {})).toThrow(
+        FlateFormatError,
+      );
+    }
+  });
+
   it('caps output', () => {
     const z = new Uint8Array(deflateSync(new Uint8Array(1 << 20)));
     expect(() => pdfjsInflate(z, 1000)).toThrow(FlateCapError);

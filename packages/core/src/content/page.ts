@@ -2,7 +2,7 @@
 // Decoding is capped (a "zip bomb" stream cannot allocate more than the cap), resource lookups
 // are depth-capped and cycle-safe, and nothing here throws on malformed input: problems become
 // a refusal reason, so one odd page never fails the file.
-import { FlateCapError, pdfjsInflate, zlibHeader } from './flate.ts';
+import { FlateCapError, FlateFormatError, pdfjsInflate, zlibHeader } from './flate.ts';
 import {
   type PDFContext,
   type PDFDocument,
@@ -173,6 +173,57 @@ export function decodeMismatch(ctx: PDFContext, dict: PDFDict): string | null {
  * read as NUL by pdf-lib, hid a `Tf` from the Type 3 rules).
  */
 export function decodeChecked(ctx: PDFContext, stream: PDFRawStream): Uint8Array | null {
+  try {
+    const last = beforeLastFlate(ctx, stream);
+    if (!last) return null;
+    return last.flate ? inflateCapped(last.data, MAX_DECODED_BYTES) : last.data;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * `decodeChecked` for data of any length: hands the decoded bytes to `sink` in pieces, each valid
+ * only during the call, without holding them all. Only data under another filter is still limited.
+ * False when the stream can't be read; what the sink got by then must not be used. What the sink
+ * throws is thrown.
+ */
+export function decodePieces(
+  ctx: PDFContext,
+  stream: PDFStream,
+  sink: (piece: Uint8Array) => void,
+): boolean {
+  let last: { data: Uint8Array; flate: boolean } | null;
+  if (stream instanceof PDFRawStream) {
+    try {
+      last = beforeLastFlate(ctx, stream);
+    } catch {
+      return false;
+    }
+  } else {
+    const all = decodeStream(ctx, stream, Infinity); // made by pdf-lib in memory
+    last = typeof all === 'string' ? null : { data: all, flate: false };
+  }
+  if (!last) return false;
+  const { data, flate } = last;
+  if (!flate || data.length === 0) {
+    for (let i = 0; i < data.length; i += 1 << 20) sink(data.subarray(i, i + (1 << 20)));
+    return true;
+  }
+  try {
+    pdfjsInflate(data, Infinity, sink);
+    return true;
+  } catch (err) {
+    if (err instanceof FlateFormatError) return false;
+    throw err;
+  }
+}
+
+/** A stream decoded up to its last filter, if that is Flate, else in full. Null or throws: can't. */
+function beforeLastFlate(
+  ctx: PDFContext,
+  stream: PDFRawStream,
+): { data: Uint8Array; flate: boolean } | null {
   if (decodeMismatch(ctx, stream.dict)) return null;
   const filter = lookup(ctx, get(stream.dict, 'Filter'));
   const parms = lookup(ctx, get(stream.dict, 'DecodeParms'));
@@ -187,25 +238,22 @@ export function decodeChecked(ctx: PDFContext, stream: PDFRawStream): Uint8Array
       : filter === undefined
         ? []
         : [[filter, parms]];
-  try {
-    let data = stream.contents;
-    for (const [f, p] of steps) {
-      if (!(f instanceof PDFName)) return null;
-      const name = f.decodeText();
-      if (name === 'FlateDecode' || name === 'Fl') {
-        // pdf.js's decoder, not pdf-lib's port of an older one (review 18 L).
-        data = inflateCapped(data, MAX_DECODED_BYTES);
-        continue;
-      }
-      const one = ctx.obj({}) as unknown as PDFDict;
-      one.set(PDFName.of('Filter'), f);
-      if (p instanceof PDFDict) one.set(PDFName.of('DecodeParms'), p);
-      data = decodePDFRawStream(PDFRawStream.of(one, data)).decode();
+  let data = stream.contents;
+  for (const [i, [f, p]] of steps.entries()) {
+    if (!(f instanceof PDFName)) return null;
+    const name = f.decodeText();
+    if (name === 'FlateDecode' || name === 'Fl') {
+      if (i === steps.length - 1) return { data, flate: true };
+      // pdf.js's decoder, not pdf-lib's port of an older one (review 18 L).
+      data = inflateCapped(data, MAX_DECODED_BYTES);
+      continue;
     }
-    return data;
-  } catch {
-    return null;
+    const one = ctx.obj({}) as unknown as PDFDict;
+    one.set(PDFName.of('Filter'), f);
+    if (p instanceof PDFDict) one.set(PDFName.of('DecodeParms'), p);
+    data = decodePDFRawStream(PDFRawStream.of(one, data)).decode();
   }
+  return { data, flate: false };
 }
 
 /** A stream's decoded bytes, or a reason it can't be read. */

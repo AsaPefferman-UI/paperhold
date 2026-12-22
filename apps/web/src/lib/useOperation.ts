@@ -50,6 +50,8 @@ export function useOperation<K extends OpName>(op?: K) {
         results.current = toDownloads(output.files);
         setState({ status: 'done', files: results.current, data: output.data });
       } catch (err) {
+        // A newer run took over while this one was stopping: the state is about that one.
+        if (controller.current !== ctl) return;
         const error = toOpError(err);
         setState(error.code === 'cancelled' ? { status: 'idle' } : { status: 'error', error });
       } finally {

@@ -107,7 +107,7 @@ export function useInsertTool({
     const list = where === 'end' ? [open, ...added] : [...added, open];
     const out = await pool().run(
       'merge',
-      { files: list, outputName: name },
+      { files: list, outputName: name, base: list.indexOf(open) },
       {
         transfer: list.map((f) => f.bytes),
         signal,
@@ -120,8 +120,9 @@ export function useInsertTool({
   const panel = open && (
     <>
       <p className="hint">
-        The pages are combined into a new PDF. Form fields, bookmarks, attachments and document
-        properties aren’t kept, from the open PDF or the added ones; Undo brings them back.
+        {pdfs
+          ? 'The open PDF keeps its form fields, bookmarks, attachments and properties. From the added PDFs only the pages are kept.'
+          : 'The open PDF keeps its form fields, bookmarks, attachments and properties.'}
       </p>
       {/* Nothing changes while a change is being made: what is added now would be lost. */}
       <div className="stack" inert={busy}>

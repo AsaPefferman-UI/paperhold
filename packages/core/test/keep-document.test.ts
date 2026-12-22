@@ -537,6 +537,9 @@ describe.each(KEEP_FIRST)('%s: less usual ways a page lingers', (_, keepFirst) =
     const go = { S: 'GoTo', D: [a.ref, 'Fit'], SD: [one, 'Fit'] };
     a.node.addAnnot(c.register(c.obj({ Subtype: 'Link', Rect: [0, 0, 9, 9], A: go })));
     doc.catalog.set(N('Dests'), c.obj({ place: { D: [a.ref, 'Fit'], SD: [one, 'Fit'] } }));
+    const loose = c.register(c.obj({ S: 'P', Alt: str('SECRET-LOOSE') }));
+    const only = { S: 'GoTo', SD: [loose, 'Fit'] };
+    a.node.addAnnot(c.register(c.obj({ Subtype: 'Link', Rect: [0, 0, 9, 9], A: only })));
     a.node.set(N('PieceInfo'), c.obj({ App: { Private: str('SECRET-PRIVATE') } }));
     a.node.set(N('DPart'), c.register(c.obj({ DPM: { To: str('SECRET-NAME') } })));
     const bead = c.register(c.obj({ T: { I: { Title: str('SECRET-THREAD') } }, P: b.ref }));
@@ -676,6 +679,13 @@ describe.each(KEEP_FIRST)('%s: a kept page still draws what it drew', (_, keepFi
     }),
   );
 
+  it('a spot colour whose kind is written elsewhere', () =>
+    page('/C cs 1 scn 0 0 150 150 re f', (c) => {
+      const tint = { FunctionType: 2, Domain: [0, 1], C0: [1, 1, 1], C1: [1, 0, 0], N: 1 };
+      const kind = c.register(N('Separation'));
+      return { ColorSpace: { C: c.obj([kind, 'Fit', 'DeviceRGB', tint]) } };
+    }));
+
   it.each(['Fit_a', 'Fit'])('a letter called %s', (glyph) =>
     page('BT /F 100 Tf 10 10 Td (a) Tj ET', (c, square) => {
       const font = glyphFont(c);
@@ -791,12 +801,30 @@ describe('a group of buttons across pages', () => {
     }
   });
 
-  it('keeps labels in step when there are fewer than boxes', async () => {
-    const doc = await group('Two');
-    const { dict } = doc.getForm().getRadioGroup('g').acroField;
-    dict.lookup(N('Opt'), PDFArray).remove(2);
-    const f = await inspect(await organize(doc, [1, 2]));
-    expect(f).toMatchObject({ value: 'Two', options: ['Two'] });
+  it.each([
+    ['fewer', 'Two', '2'],
+    ['more', 'Two', 'Three'],
+  ])('keeps labels in step when there are %s than boxes', async (kind, two, three) => {
+    const source = async () => {
+      const doc = await group('Two');
+      const { dict } = doc.getForm().getRadioGroup('g').acroField;
+      const opt = dict.lookup(N('Opt'), PDFArray);
+      if (kind === 'fewer') opt.remove(2);
+      else opt.push(PDFHexString.fromText('Four'));
+      return doc;
+    };
+    const cut = await inspect(await organize(await source(), [1, 2]));
+    expect(cut).toMatchObject({ value: 'Two', options: [two, three] });
+    // The copy, then only the copy.
+    const twice = await organize(await source(), [0, 1, 2, 1]);
+    expect(where(await inspect(twice))).toEqual([
+      [0, 'One'],
+      [1, two],
+      [2, three],
+      [3, two],
+    ]);
+    const copy = await inspect(await organize(await PDFDocument.load(twice), [3]));
+    expect(copy).toMatchObject({ value: 'Two', options: ['Two'] });
   });
 
   it.each([true, false])('forgets an answer whose page goes (with /Opt: %s)', async (withOpt) => {
@@ -877,6 +905,22 @@ describe('found in review', () => {
     const sd = link.lookup(N('A'), PDFDict).lookup(N('SD'), PDFArray);
     expect(sd.lookup(0, PDFDict).has(N('Alt'))).toBe(true);
   });
+
+  it('graphics that all lead to each other are refused, not worked on for minutes', async () => {
+    const doc = await PDFDocument.create();
+    const [a] = [doc.addPage(SIZE), doc.addPage(SIZE)];
+    const c = doc.context;
+    const refs = Array.from({ length: 200 }, () => c.nextRef());
+    const all = Object.fromEntries(refs.map((r, i) => [`G${i}`, r]));
+    const content = refs.map((_, i) => `/G${i} Do`).join(' ');
+    refs.forEach((r, i) => {
+      const own = i % 2 ? { Resources: { XObject: all } } : {};
+      c.assign(r, c.stream(content, { Subtype: 'Form', BBox: [0, 0, 1, 1], ...own } as never));
+    });
+    a.node.set(N('Resources'), c.obj({ XObject: all }));
+    a.node.set(N('Contents'), c.register(c.stream(content)));
+    await expect(organize(doc, [0])).rejects.toMatchObject({ code: 'too_large' });
+  }, 60_000);
 
   it('a very long list is no trouble', async () => {
     const doc = await PDFDocument.create();

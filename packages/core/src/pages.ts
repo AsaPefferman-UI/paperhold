@@ -284,6 +284,19 @@ function onState(box: PDFDict): PDFName | undefined {
   return states?.keys().find((k) => k !== N('Off'));
 }
 
+/** A button group's options, one for each box: a box without one goes by its state's name. */
+function optionsOf(d: PDFDict, boxes: PDFObject[]): PDFObject[] | null {
+  const opt = d.context.lookup(d.get(N('Opt')));
+  if (!opt || opt === PDFNull) return null;
+  const list = opt instanceof PDFArray ? opt.asArray() : [opt];
+  return boxes.map((b, i) => {
+    if (list[i]) return list[i];
+    const box = d.context.lookup(b);
+    const state = box instanceof PDFDict ? onState(box) : undefined;
+    return PDFHexString.fromText(state?.decodeText() ?? '');
+  });
+}
+
 /** Take `gone` boxes (and nulls) out of a field, with what the field keeps about each. */
 function cutKids(d: PDFDict, gone: ReadonlySet<PDFObject>): void {
   const list = arrayAt(d, 'Kids');
@@ -299,13 +312,13 @@ function cutKids(d: PDFDict, gone: ReadonlySet<PDFObject>): void {
   // box's "on" state by that position, so those names move too.
   const states = boxes.map(onState);
   const renamed = new Map<PDFName | undefined, PDFName>();
-  const opt = arrayAt(d, 'Opt');
+  const opt = optionsOf(d, all);
   if (opt) {
     d.set(
       N('Opt'),
       listOf(
         d.context,
-        left.filter((i) => i < opt.size()).map((i) => opt.get(i)),
+        left.map((i) => opt[i]!),
       ),
     );
     if (states.every((s) => s && /^\/\d+$/.test(String(s)) && +s.decodeText() < all.length)) {
@@ -644,6 +657,8 @@ const LISTS = ['XObject', 'Pattern', 'Shading', 'ExtGState', 'Properties'];
 function separate(doc: PDFDocument): void {
   const ctx = doc.context;
   const names = new Map<PDFStream, Set<string> | null>();
+  /** Names looked up to tell what is drawn, over the whole document. */
+  let looked = 0;
   /** Every name in a stream's content, wherever it stands: more than is drawn, never less. */
   const namesIn = (s: PDFStream): Set<string> | null => {
     const known = names.get(s);
@@ -712,6 +727,9 @@ function separate(doc: PDFDocument): void {
         if (own) continue; // it has a list
         return null;
       }
+      // The empty ones count too.
+      looked += found.size + 1;
+      if (looked > MAX_STEPS) throw tooComplex();
       for (const name of found) {
         for (const key of LISTS) {
           const mine = own && dictAt(own, key);
@@ -787,7 +805,7 @@ function separate(doc: PDFDocument): void {
     eachInside(top, (d) => {
       d.delete(N('PieceInfo'));
       // The tag a place leads to, beside the place itself.
-      if (d.has(N('SD')) && d.has(N('D'))) d.delete(N('SD'));
+      if (d.has(N('D')) || ctx.lookup(d.get(N('S'))) === N('GoTo')) d.delete(N('SD'));
       if (d instanceof PDFPageLeaf)
         for (const key of ['B', 'StructParents', 'DPart']) d.delete(N(key));
       else if (d.has(N('Rect'))) d.delete(N('StructParent'));
@@ -935,10 +953,9 @@ function addBox(
   if (!kids) return;
   if (fieldType(owner) === N('Btn')) {
     // The options go with the boxes by position.
-    const opt = ctx.lookup(owner.get(N('Opt')));
-    const all = opt instanceof PDFArray ? opt.asArray() : opt ? [opt] : [];
+    const opt = optionsOf(owner, kids.asArray());
     const at = kids.asArray().findIndex((k) => ctx.lookup(k) === from);
-    if (at >= 0 && all.length === kids.size()) owner.set(N('Opt'), listOf(ctx, [...all, all[at]!]));
+    if (opt && at >= 0) owner.set(N('Opt'), listOf(ctx, [...opt, opt[at]!]));
   }
   kids.push(toRef);
 }
@@ -1073,7 +1090,13 @@ function placesByReference(doc: PDFDocument, pages: readonly PDFRef[]): void {
       if (o instanceof PDFArray) {
         const page = o.size() > 1 ? o.get(0) : undefined;
         const fit = o.size() > 1 ? o.get(1) : undefined;
-        if (isPlace(page) && fit instanceof PDFName && FITS.has(fit)) places.push(o);
+        if (
+          isPlace(page) &&
+          !(ctx.lookup(page) instanceof PDFName) &&
+          fit instanceof PDFName &&
+          FITS.has(fit)
+        )
+          places.push(o);
         for (const v of o.asArray()) stack.push(v);
       } else if (o instanceof PDFStream) stack.push(o.dict);
       else if (o instanceof PDFDict) {

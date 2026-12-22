@@ -1,7 +1,7 @@
 import { PDFDocument } from 'pdf-lib';
 import { PdfToolsError } from '../errors.ts';
 import { baseName, bundle, PDF_MIME } from '../output.ts';
-import { copyPagesInto, placesByReference, setPages } from '../pages.ts';
+import { onlyPages, pageCopier } from '../pages.ts';
 import { forFile, loadPdf, savePdf } from '../pdf.ts';
 import type { OpContext, OpOutput, OutputFile } from '../protocol.ts';
 import { parsePageRanges, rangeIndices, rangeLabel, type PageRange } from '../ranges.ts';
@@ -46,14 +46,11 @@ export async function split(args: SplitArgs, ctx: OpContext): Promise<OpOutput> 
   return forFile(args.file.name, async () => {
     const src = await loadPdf(args.file.bytes);
     const groups = groupsFor(args.mode, src.getPageCount());
-    placesByReference(
-      src,
-      src.getPages().map((p) => p.ref),
-    );
+    const copy = pageCopier(src, { parts: true });
     const files: OutputFile[] = [];
     for (const [i, group] of groups.entries()) {
       const out = await PDFDocument.create();
-      setPages(out, copyPagesInto(out, src, rangeIndices(group)));
+      onlyPages(out, copy(out, rangeIndices(group)));
       const label = group.map(rangeLabel).join(',');
       files.push({ name: `${base}-pages-${label}.pdf`, mime: PDF_MIME, bytes: await savePdf(out) });
       ctx.progress((i + 1) / (groups.length + 1));

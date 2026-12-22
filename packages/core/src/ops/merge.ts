@@ -1,7 +1,7 @@
 import { PDFDocument, type PDFRef } from 'pdf-lib';
 import { PdfToolsError } from '../errors.ts';
 import { DEFAULT_LIMITS } from '../limits.ts';
-import { copyPagesInto, insertPages, placesByReference, setPages } from '../pages.ts';
+import { insertPages, onlyPages, pageCopier } from '../pages.ts';
 import { forFile, loadPdf, savePdf } from '../pdf.ts';
 import type { OpContext, OpOutput } from '../protocol.ts';
 
@@ -35,18 +35,14 @@ export async function merge(args: MergeArgs, ctx: OpContext): Promise<OpOutput> 
       await forFile(file.name, async () => {
         const src = await loadPdf(file.bytes, { maxPages: DEFAULT_LIMITS.maxPages - total });
         total += src.getPageCount();
-        placesByReference(
-          src,
-          src.getPages().map((p) => p.ref),
-        );
-        const pages = copyPagesInto(out, src, src.getPageIndices());
+        const pages = pageCopier(src, { parts: false })(out, src.getPageIndices());
         (base !== undefined && i < base ? before : after).push(...pages);
       });
     }
     ctx.progress((i + 1) / (args.files.length + 1));
   }
   if (main) await forFile(main.name, async () => insertPages(out, before, after));
-  else setPages(out, after);
+  else onlyPages(out, after);
   const bytes = await savePdf(out);
   ctx.progress(1);
   return { files: [{ name: args.outputName ?? 'merged.pdf', mime: 'application/pdf', bytes }] };

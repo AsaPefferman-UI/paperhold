@@ -2,19 +2,23 @@
 // insert, and a page taken out leaves nothing behind, whatever else in the file pointed at it.
 import { readdirSync, readFileSync } from 'node:fs';
 import {
-  type PDFContext,
+  decodePDFRawStream,
   PDFArray,
+  type PDFContext,
   PDFDict,
   PDFDocument,
   PDFHexString,
   PDFName,
   PDFNumber,
+  type PDFObject,
+  PDFPageLeaf,
+  PDFRawStream,
   PDFString,
 } from 'pdf-lib';
 import { describe, expect, it } from 'vitest';
 import { fixtureBuffer } from '../fixtures/corpus.ts';
 import { expectValidPdf, noopCtx, openWithPdfjs, pageTexts } from './helpers.ts';
-import { qpdf, qpdfCheck } from './qpdf.ts';
+import { qpdfCheck } from './qpdf.ts';
 import { runOp } from './run-op.ts';
 import { nodeServices } from './services.ts';
 
@@ -22,18 +26,51 @@ const N = (s: string) => PDFName.of(s);
 const str = (s: string) => PDFString.of(s);
 const SIZE: [number, number] = [300, 300];
 
+/**
+ * Everything the file holds: each object, also ones nothing refers to (qpdf would leave those
+ * out), with its strings as text and its streams decoded.
+ */
 async function raw(bytes: Uint8Array): Promise<string> {
-  const r = await qpdf(
-    ['--qdf', '--object-streams=disable', '/in.pdf', '/out.pdf'],
-    { 'in.pdf': bytes },
-    ['out.pdf'],
-  );
-  const text = Buffer.from(r.files['out.pdf']!).toString('latin1');
-  // pdf-lib writes strings as hex, sometimes UTF-16: read those too.
-  const hex = [...text.matchAll(/<([0-9a-fA-F\s]+)>/g)].map((m) =>
-    Buffer.from(m[1]!.replace(/\s/g, ''), 'hex').toString('latin1').replaceAll('\0', ''),
-  );
-  return `${text}\n${hex.join('\n')}`;
+  const { context } = await PDFDocument.load(bytes, { updateMetadata: false });
+  const out: string[] = [];
+  for (const [, top] of context.enumerateIndirectObjects()) {
+    const stack: PDFObject[] = [top];
+    while (stack.length > 0) {
+      const o = stack.pop()!;
+      if (o instanceof PDFString || o instanceof PDFHexString) out.push(o.decodeText());
+      else if (o instanceof PDFName) out.push(String(o));
+      else if (o instanceof PDFArray) stack.push(...o.asArray());
+      else if (o instanceof PDFDict) {
+        out.push(...o.keys().map(String));
+        if (o instanceof PDFPageLeaf) out.push('/Type /Page');
+        stack.push(...o.values());
+      } else if (o instanceof PDFRawStream) {
+        stack.push(o.dict);
+        let text = Buffer.from(o.contents).toString('latin1');
+        try {
+          text = Buffer.from(decodePDFRawStream(o).decode()).toString('latin1');
+        } catch {
+          // A picture: as it is.
+        }
+        out.push(text);
+        for (const m of text.matchAll(/<([0-9a-fA-F]+)>/g))
+          out.push(Buffer.from(m[1]!, 'hex').toString('latin1'));
+      }
+    }
+  }
+  return out.join('\n');
+}
+
+/** The text of every graphic in the file, drawn or not. */
+async function graphicsText(bytes: Uint8Array): Promise<string> {
+  const doc = await PDFDocument.load(bytes, { updateMetadata: false });
+  for (const [ref, o] of doc.context.enumerateIndirectObjects()) {
+    if (!(o instanceof PDFRawStream) || o.dict.get(N('Subtype')) !== N('Form')) continue;
+    const page = doc.addPage(SIZE);
+    page.node.set(N('Resources'), doc.context.obj({ XObject: { X: ref } }));
+    page.node.set(N('Contents'), doc.context.register(doc.context.stream('/X Do')));
+  }
+  return (await pageTexts(await doc.save())).join('\n');
 }
 
 const input = async (doc: PDFDocument, name = 'a.pdf') => ({
@@ -226,7 +263,7 @@ describe('organize keeps the document', () => {
     for (const s of ['BODY', 'VALUE', 'COMMENT', 'HEADING', 'PLACE'])
       for (const p of order) expect(text, s).toContain(`${s}-${p}`);
     // Exactly the pages asked for, not hidden ones.
-    expect(text.match(/\/Type \/Page\b/g)).toHaveLength(2);
+    expect(text.match(/^\/Type \/Page$/gm)).toHaveLength(2);
     const f = await facts(bytes);
     expect(f.fields).toEqual(
       ['person.name0', 'person.name1', 'person.name2', 'everywhere'].filter(
@@ -395,7 +432,7 @@ describe('split', () => {
         expect(text, s).not.toContain(`${s}-${other}`);
     }
     expect(text).toContain(`BODY-${n - 1}`);
-    expect(text.match(/\/Type \/Page\b/g)).toHaveLength(1);
+    expect(text.match(/^\/Type \/Page$/gm)).toHaveLength(1);
   });
 
   it('links between the pages kept lead to them, not to hidden copies', async () => {
@@ -412,7 +449,158 @@ describe('split', () => {
       .map((a) => doc.context.lookup(a, PDFDict))
       .find((a) => a.has(N('Dest')))!;
     expect(link.lookup(N('Dest'), PDFArray).get(0)).toBe(two!.ref);
-    expect((await raw(out.files[0]!.bytes)).match(/\/Type \/Page\b/g)).toHaveLength(2);
+    expect((await raw(out.files[0]!.bytes)).match(/^\/Type \/Page$/gm)).toHaveLength(2);
+  });
+});
+
+/** Keep the first page only, with each tool. */
+const KEEP_FIRST = [
+  ['organize', (doc: PDFDocument) => organize(doc, [0])],
+  [
+    'split',
+    async (doc: PDFDocument) =>
+      (
+        await runOp(
+          'split',
+          { file: await input(doc), mode: { kind: 'extract', ranges: '1' } },
+          noopCtx,
+        )
+      ).files[0]!.bytes,
+  ],
+] as const;
+
+describe.each(KEEP_FIRST)('%s: less usual ways a page lingers', (_, keepFirst) => {
+  const two = async () => {
+    const doc = await PDFDocument.create();
+    const [a, b] = [doc.addPage(SIZE), doc.addPage(SIZE)];
+    a.drawText('KEPT');
+    b.drawText('SECRET-BODY');
+    await doc.flush();
+    return { doc, c: doc.context, a, b };
+  };
+  const form = (c: PDFContext, content: string, more: Record<string, unknown> = {}) =>
+    c.register(
+      c.stream(content, { Type: 'XObject', Subtype: 'Form', BBox: [0, 0, 9, 9], ...more } as never),
+    );
+
+  it.each(['XObject', 'Pattern', 'ExtGState', 'Properties'])(
+    'one list for everything, with an entry of the other page in /%s',
+    async (kind) => {
+      const { doc, c, a, b } = await two();
+      const res = c.nextRef();
+      const secret = form(c, '% SECRET-GRAPHIC', { Resources: res });
+      const entry =
+        kind === 'ExtGState'
+          ? { SMask: { S: 'Alpha', G: secret } }
+          : kind === 'Properties'
+            ? { ActualText: str('SECRET-WORDS') }
+            : secret;
+      const graphic = form(c, '% USED-GRAPHIC', { Resources: res });
+      const look = form(c, '% LOOK', { Resources: res });
+      const glyph = c.register(c.stream('9 0 d0 % GLYPH'));
+      const font = c.register(
+        c.obj({ Type: 'Font', Subtype: 'Type3', CharProcs: { x: glyph }, Resources: res }),
+      );
+      c.assign(res, c.obj({ [kind]: { Other: entry }, Font: { T3: font } } as never));
+      const list = c.lookup(res, PDFDict);
+      const mine = list.lookupMaybe(N('XObject'), PDFDict) ?? (c.obj({}) as PDFDict);
+      mine.set(N('Mine'), graphic);
+      list.set(N('XObject'), mine);
+      for (const p of [a, b]) p.node.set(N('Resources'), res);
+      a.node.set(N('Contents'), c.register(c.stream('/Mine Do')));
+      b.node.set(N('Contents'), c.register(c.stream('/Other Do')));
+      a.node.set(
+        N('Annots'),
+        c.obj([c.obj({ Subtype: 'Stamp', Rect: [0, 0, 9, 9], AP: { N: look } })]),
+      );
+      const text = await raw(await keepFirst(doc));
+      expect(text).not.toContain('SECRET');
+      for (const s of ['USED-GRAPHIC', 'LOOK', 'GLYPH']) expect(text).toContain(s);
+    },
+  );
+
+  it('a page that lists, itself, pictures it does not draw', async () => {
+    const { doc, c, a } = await two();
+    a.node.set(N('Resources'), c.obj({ XObject: { Other: form(c, '% SECRET-GRAPHIC') } }));
+    a.node.set(N('Contents'), c.register(c.stream('q Q')));
+    expect(await raw(await keepFirst(doc))).not.toContain('SECRET');
+  });
+
+  it('a link to a tag, tags without a /Type, and private data on the page', async () => {
+    const { doc, c, a, b } = await two();
+    const tree = c.nextRef();
+    const [one, other] = [c.nextRef(), c.nextRef()];
+    c.assign(one, c.obj({ S: 'P', P: tree, Pg: a.ref, K: 0 }));
+    c.assign(other, c.obj({ S: 'P', P: tree, Pg: b.ref, K: 0, Alt: str('SECRET-ALT') }));
+    c.assign(tree, c.obj({ K: [one, other] }));
+    doc.catalog.set(N('StructTreeRoot'), tree);
+    const go = { S: 'GoTo', D: [a.ref, 'Fit'], SD: [one, 'Fit'] };
+    a.node.addAnnot(c.register(c.obj({ Subtype: 'Link', Rect: [0, 0, 9, 9], A: go })));
+    doc.catalog.set(N('Dests'), c.obj({ place: { D: [a.ref, 'Fit'], SD: [one, 'Fit'] } }));
+    a.node.set(N('PieceInfo'), c.obj({ App: { Private: str('SECRET-PRIVATE') } }));
+    a.node.set(N('DPart'), c.register(c.obj({ DPM: { To: str('SECRET-NAME') } })));
+    const bead = c.register(c.obj({ T: { I: { Title: str('SECRET-THREAD') } }, P: b.ref }));
+    a.node.set(N('B'), c.obj([bead]));
+    expect(await raw(await keepFirst(doc))).not.toContain('SECRET');
+  });
+
+  it('form fields put together loosely', async () => {
+    const { doc, c, a, b } = await two();
+    const box = { Type: 'Annot', Subtype: 'Widget', Rect: [0, 0, 9, 9] };
+    // A field that doesn't list its box; two written in place, one with its box in place too.
+    const unlisted = c.register(c.obj({ T: str('u'), FT: 'Tx', V: str('SECRET-1') }));
+    b.node.addAnnot(c.register(c.obj({ ...box, Parent: unlisted })));
+    const inPlace = c.obj({ ...box, T: str('p'), FT: 'Tx', V: str('SECRET-2'), P: b.ref });
+    const lone = c.register(c.obj({ ...box, P: b.ref }));
+    const group = c.obj({ T: str('g'), FT: 'Tx', V: str('SECRET-3'), Kids: [lone] });
+    const stays = c.register(
+      c.obj({ ...box, T: str('stays'), FT: 'Tx', V: str('STAYS'), P: a.ref }),
+    );
+    a.node.addAnnot(stays);
+    doc.catalog.set(N('AcroForm'), c.obj({ Fields: [unlisted, inPlace, group, stays] }));
+    // A comment the page doesn't list, answered on the page kept.
+    const comment = c.register(
+      c.obj({ Subtype: 'Text', Rect: [0, 0, 9, 9], Contents: str('SECRET-4'), P: b.ref }),
+    );
+    a.node.addAnnot(
+      c.register(c.obj({ Subtype: 'Text', Rect: [0, 0, 9, 9], Contents: str('R'), IRT: comment })),
+    );
+    const text = await raw(await keepFirst(doc));
+    expect(text).not.toContain('SECRET');
+    expect(text).toContain('STAYS');
+  });
+});
+
+it('a bookmark whose action goes on to the page taken out goes too', async () => {
+  const doc = await full();
+  const c = doc.context;
+  const item = c.nextRef();
+  const root = c.register(c.obj({ First: item, Last: item, Count: 1 }));
+  const next = { S: 'GoTo', D: str('PLACE-1') };
+  c.assign(
+    item,
+    c.obj({ Title: str('CHAIN'), Parent: root, A: { S: 'Named', N: 'Print', Next: next } }),
+  );
+  doc.catalog.set(N('Outlines'), root);
+  const text = await raw(await organize(doc, [0, 2]));
+  expect(text).not.toMatch(/CHAIN|PLACE-1/);
+});
+
+// LibreOffice gives every page, and every see-through graphic, one list for the whole file.
+describe('LibreOffice files: graphics of the page taken out are gone', () => {
+  const real = ['lo-draw-2pages-transp', 'lo-impress-2slides-transp', 'lo-impress-2slides-form'];
+  it.each(real)('%s', async (name) => {
+    const source = readFileSync(new URL(`../fixtures/real/${name}.pdf`, import.meta.url));
+    const file = () => ({ name, bytes: new Uint8Array(source).buffer as ArrayBuffer });
+    expect(await graphicsText(new Uint8Array(source))).toContain('SECRET');
+    const a = await runOp('organize', { file: file(), pages: [{ index: 1, rotate: 0 }] }, noopCtx);
+    const b = await runOp(
+      'split',
+      { file: file(), mode: { kind: 'extract', ranges: '2' } },
+      noopCtx,
+    );
+    for (const out of [a, b])
+      expect(await graphicsText(out.files[0]!.bytes)).not.toContain('SECRET');
   });
 });
 

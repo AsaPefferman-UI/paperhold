@@ -6,7 +6,7 @@
 // - A page taken out must really be gone. Bookmarks, links, form fields and tags point at pages,
 //   and one such reference is enough to keep a whole page in the file. `keepOnly` cuts them all.
 // - `copyPages` has the same trap the other way round: it follows a link on a copied page and
-//   brings the page it points to along, unseen. `copyPagesInto` copies only what was asked for,
+//   brings the page it points to along, unseen. `pageCopier` copies only what was asked for,
 //   and links between copied pages lead to the copies.
 import {
   PDFArray,
@@ -22,11 +22,12 @@ import {
   type PDFPage,
   PDFPageLeaf,
   PDFPageTree,
+  PDFRawStream,
   PDFRef,
   PDFStream,
   PDFString,
 } from 'pdf-lib';
-import { decodeStream, MAX_CONTENT_BYTES } from './content/page.ts';
+import { decodeChecked, decodeStream, MAX_CONTENT_BYTES } from './content/page.ts';
 import { sweepUnreachable } from './content/remove.ts';
 import { PdfToolsError } from './errors.ts';
 import { stampMetadata } from './pdf.ts';
@@ -69,7 +70,7 @@ function ownInherited(leaf: PDFPageLeaf): void {
 }
 
 /** Make `pages` the document's pages, in order, in one flat tree. Each must be listed once. */
-export function setPages(doc: PDFDocument, pages: readonly PDFRef[]): void {
+function setPages(doc: PDFDocument, pages: readonly PDFRef[]): void {
   const ctx = doc.context;
   const leaves = pages.map((ref) => {
     const leaf = ctx.lookup(ref);
@@ -93,66 +94,125 @@ export function setPages(doc: PDFDocument, pages: readonly PDFRef[]): void {
 // What goes when a page goes
 
 /**
- * Everything that belongs only to pages not in `live`: those pages (also ones the page tree
- * doesn't list), their annotations, and the form fields shown nowhere else, with their values.
- * A field that shows on no page at all stays: it isn't any page's.
+ * What goes with the pages: references, and dictionaries written in place. pdf-lib keeps one
+ * PDFRef per number and generation, so references can be compared as they are.
  */
-function deadWithout(doc: PDFDocument, live: ReadonlySet<string>): Set<string> {
+type Dead = Set<PDFObject>;
+
+/** What `deadWithout` needs to know of a document, whichever pages stay. Read once. */
+interface Survey {
+  /** Every page, also ones the page tree doesn't list. */
+  leaves: { ref: PDFRef; leaf: PDFPageLeaf }[];
+  /** Annotations by the page they say they are on (/P), listed there or not. */
+  claimed: Map<PDFObject, PDFRef[]>;
+  /** The boxes of each field that name it as their parent, listed there or not. */
+  boxes: Map<PDFObject, PDFRef[]>;
+  /** The document's tags. */
+  tags: PDFRef[];
+}
+
+function survey(doc: PDFDocument): Survey {
   const ctx = doc.context;
-  const dead = new Set<string>();
-  const kept = new Set<string>();
-  const roots: PDFObject[] = [...(formOf(doc)?.fields?.asArray() ?? [])];
-  const others: PDFPageLeaf[] = [];
+  const out: Survey = { leaves: [], claimed: new Map(), boxes: new Map(), tags: [] };
+  const add = (map: Map<PDFObject, PDFRef[]>, key: PDFObject, ref: PDFRef) => {
+    const list = map.get(key);
+    if (list) list.push(ref);
+    else map.set(key, [ref]);
+  };
+  const tags = new Set<PDFRef>();
   for (const [ref, obj] of ctx.enumerateIndirectObjects()) {
-    if (!(obj instanceof PDFPageLeaf)) continue;
-    if (!live.has(String(ref))) {
-      dead.add(String(ref));
-      others.push(obj);
-      continue;
+    if (obj instanceof PDFPageLeaf) out.leaves.push({ ref, leaf: obj });
+    else if (obj instanceof PDFDict && !(obj instanceof PDFPageTree)) {
+      const type = ctx.lookup(obj.get(N('Type')));
+      if (type === N('StructElem') || type === N('StructTreeRoot')) {
+        tags.add(ref);
+        continue;
+      }
+      if (!obj.has(N('Subtype'))) continue;
+      const page = obj.get(N('P'));
+      if (page instanceof PDFRef) add(out.claimed, page, ref);
+      const field = obj.get(N('Parent'));
+      if (field instanceof PDFRef && ctx.lookup(obj.get(N('Subtype'))) === N('Widget'))
+        add(out.boxes, field, ref);
     }
-    for (const { ref: r, dict } of annotsOf(obj)) {
-      if (r) kept.add(String(r));
-      const popup = dict.get(N('Popup'));
-      if (popup instanceof PDFRef) kept.add(String(popup));
-      // A field the form doesn't list is still reached through its widget.
+  }
+  // /Type may be left out of an element, so the tree is walked too.
+  const stack: PDFObject[] = [];
+  const root = doc.catalog.get(N('StructTreeRoot'));
+  if (root) stack.push(root);
+  const seen = new Set<PDFObject>();
+  while (stack.length > 0) {
+    const v = stack.pop()!;
+    const o = ctx.lookup(v);
+    if (o === undefined || seen.has(o)) continue;
+    seen.add(o);
+    if (o instanceof PDFArray) stack.push(...o.asArray());
+    // An entry that names an annotation or a graphic is not an element itself, but only tags
+    // use it.
+    else if (o instanceof PDFDict && !(o instanceof PDFPageLeaf)) {
+      if (v instanceof PDFRef) tags.add(v);
+      const kids = o.get(N('K'));
+      if (kids) stack.push(kids);
+    }
+  }
+  out.tags = [...tags];
+  return out;
+}
+
+/**
+ * Everything that belongs only to pages not in `live`: those pages, their annotations, and the
+ * form fields shown nowhere else, with their values. A field that shows on no page at all stays:
+ * it isn't any page's.
+ */
+function deadWithout(doc: PDFDocument, s: Survey, live: ReadonlySet<PDFRef>): Dead {
+  const ctx = doc.context;
+  const dead: Dead = new Set();
+  const kept = new Set<PDFObject>();
+  const roots: PDFObject[] = [...(formOf(doc)?.fields?.asArray() ?? [])];
+  const others: { ref: PDFRef; leaf: PDFPageLeaf }[] = [];
+  for (const page of s.leaves) {
+    const stays = live.has(page.ref);
+    if (!stays) {
+      dead.add(page.ref);
+      others.push(page);
+    }
+    for (const { ref, dict } of annotsOf(page.leaf)) {
+      if (stays) {
+        kept.add(ref ?? dict);
+        const popup = dict.get(N('Popup'));
+        if (popup instanceof PDFRef) kept.add(popup);
+      }
+      // A field the form doesn't list is still reached through its box.
       const top = topField(dict);
       if (top) roots.push(top);
     }
   }
-  const pages = new Set(dead);
-  for (const leaf of others) {
-    for (const { ref, dict } of annotsOf(leaf)) {
-      for (const r of [ref, dict.get(N('Popup'))])
-        if (r instanceof PDFRef && !kept.has(String(r))) dead.add(String(r));
-    }
+  for (const { ref: page, leaf } of others) {
+    const mine = annotsOf(leaf).flatMap(({ ref, dict }) => [ref ?? dict, dict.get(N('Popup'))]);
+    for (const a of [...mine, ...(s.claimed.get(page) ?? [])])
+      if (a && (a instanceof PDFRef || a instanceof PDFDict) && !kept.has(a)) dead.add(a);
   }
-  const seen = new Set<string>();
+  const seen = new Set<PDFObject>();
   /** Whether a field, or one of its boxes, goes. Adds what goes to `dead`. */
   const goes = (v: PDFObject, depth: number): boolean => {
     if (depth > MAX_DEPTH) throw tooComplex();
-    const key = v instanceof PDFRef ? String(v) : null;
-    if (key) {
-      if (seen.has(key)) return dead.has(key);
-      seen.add(key);
-    }
+    if (seen.has(v)) return dead.has(v);
+    seen.add(v);
     const d = ctx.lookup(v);
     if (!(d instanceof PDFDict)) return false;
-    const kids = arrayAt(d, 'Kids')?.asArray() ?? [];
-    const real = kids.filter((k) => ctx.lookup(k) instanceof PDFDict);
-    let gone: boolean;
-    if (real.length > 0) {
-      // No short circuit: every child is looked at, so each one that goes is recorded.
-      gone = real.map((k) => goes(k, depth + 1)).every(Boolean);
-    } else {
-      const page = d.get(N('P'));
-      gone =
-        (key !== null && dead.has(key)) ||
-        (page instanceof PDFRef && pages.has(String(page)) && !(key && kept.has(key)));
-    }
-    if (key) {
-      if (gone) dead.add(key);
-      else dead.delete(key);
-    }
+    const kids = new Set([
+      ...(arrayAt(d, 'Kids')?.asArray() ?? []),
+      ...(v instanceof PDFRef ? (s.boxes.get(v) ?? []) : []),
+    ]);
+    const real = [...kids].filter((k) => ctx.lookup(k) instanceof PDFDict);
+    const page = d.get(N('P'));
+    const gone =
+      real.length > 0
+        ? // No short circuit: every child is looked at, so each one that goes is recorded.
+          real.map((k) => goes(k, depth + 1)).every(Boolean)
+        : dead.has(v) || (page instanceof PDFRef && dead.has(page) && !kept.has(v));
+    if (gone) dead.add(v);
+    else dead.delete(v);
     return gone;
   };
   for (const r of roots) goes(r, 0);
@@ -180,11 +240,11 @@ function topField(widget: PDFDict): PDFRef | null {
 }
 
 /** Take `gone` entries (and nulls) out of a list, in place. */
-function filterRefs(list: PDFArray | null, gone: ReadonlySet<string>): void {
+function filterList(list: PDFArray | null, gone: ReadonlySet<PDFObject>): void {
   if (!list) return;
   for (let i = list.size() - 1; i >= 0; i--) {
     const v = list.get(i);
-    if (v === PDFNull || (v instanceof PDFRef && gone.has(String(v)))) list.remove(i);
+    if (v === PDFNull || gone.has(v)) list.remove(i);
   }
 }
 
@@ -212,7 +272,7 @@ const NAMES_KEPT = new Set(['Dests', 'EmbeddedFiles', 'JavaScript']);
  * Called once the new page tree is set. The document's tags go as a whole: an element can repeat
  * the words of a page (alternative text) without saying which page they are from.
  */
-function keepOnly(doc: PDFDocument, live: ReadonlySet<string>, dead: ReadonlySet<string>): void {
+function keepOnly(doc: PDFDocument, live: ReadonlySet<PDFRef>, dead: Dead): void {
   const ctx = doc.context;
   const catalog = doc.catalog;
   for (const key of catalog.keys()) if (!CATALOG_KEPT.has(key.decodeText())) catalog.delete(key);
@@ -228,7 +288,7 @@ function keepOnly(doc: PDFDocument, live: ReadonlySet<string>, dead: ReadonlySet
     if (d instanceof PDFDict) d = ctx.lookup(d.get(N('D')));
     if (d instanceof PDFArray) {
       const page = d.size() > 0 ? d.get(0) : undefined;
-      return page instanceof PDFRef ? !live.has(String(page)) : true;
+      return page instanceof PDFRef ? !live.has(page) : true;
     }
     const key = nameKey(d);
     return key !== null && deadNames.has(key);
@@ -241,6 +301,25 @@ function keepOnly(doc: PDFDocument, live: ReadonlySet<string>, dead: ReadonlySet
   }
   if (names) pruneNameTree(names, 'Dests', deadPlace, deadNames);
 
+  /** Whether an action, with those after it, goes to pages taken out and to no other. */
+  const leadsOnly = (first: PDFObject | undefined): boolean => {
+    const stack = [first];
+    const seen = new Set<PDFObject>();
+    let gone = false;
+    while (stack.length > 0) {
+      const a = ctx.lookup(stack.pop());
+      if (!a || seen.has(a)) continue;
+      seen.add(a);
+      if (a instanceof PDFArray) stack.push(...a.asArray());
+      if (!(a instanceof PDFDict)) continue;
+      if (ctx.lookup(a.get(N('S'))) === N('GoTo')) {
+        if (!deadPlace(a.get(N('D')))) return false;
+        gone = true;
+      }
+      stack.push(a.get(N('Next')));
+    }
+    return gone;
+  };
   /** Drop a destination or go-to action that leads to a page taken out. True if it did. */
   const cutPlace = (d: PDFDict, action: string): boolean => {
     let cut = false;
@@ -249,11 +328,7 @@ function keepOnly(doc: PDFDocument, live: ReadonlySet<string>, dead: ReadonlySet
       cut = true;
     }
     const a = ctx.lookup(d.get(N(action)));
-    const goes =
-      a instanceof PDFDict
-        ? ctx.lookup(a.get(N('S'))) === N('GoTo') && deadPlace(a.get(N('D')))
-        : a instanceof PDFArray && deadPlace(a);
-    if (goes) {
+    if (a instanceof PDFArray ? deadPlace(a) : leadsOnly(a)) {
       d.delete(N(action));
       cut = true;
     }
@@ -273,22 +348,16 @@ function keepOnly(doc: PDFDocument, live: ReadonlySet<string>, dead: ReadonlySet
   if (form) {
     // XFA is a second copy of the whole form, values included. Readers use one or the other.
     form.dict.delete(N('XFA'));
-    filterRefs(arrayAt(form.dict, 'CO'), dead);
-    filterRefs(form.fields, dead);
+    filterList(arrayAt(form.dict, 'CO'), dead);
+    filterList(form.fields, dead);
   }
   for (const [ref, obj] of ctx.enumerateIndirectObjects()) {
-    if (!(obj instanceof PDFDict) || dead.has(String(ref))) continue;
+    if (!(obj instanceof PDFDict) || dead.has(ref)) continue;
     if (obj instanceof PDFPageLeaf) {
-      if (!live.has(String(ref))) continue;
-      obj.delete(N('B')); // article threads run across pages
-      obj.delete(N('StructParents'));
-      for (const { dict } of annotsOf(obj)) {
-        cutPlace(dict, 'A');
-        dict.delete(N('StructParent'));
-      }
-    } else if (!(obj instanceof PDFPageTree)) filterRefs(arrayAt(obj, 'Kids'), dead);
+      if (live.has(ref)) for (const { dict } of annotsOf(obj)) cutPlace(dict, 'A');
+    } else if (!(obj instanceof PDFPageTree)) filterList(arrayAt(obj, 'Kids'), dead);
   }
-  cutRemaining(doc, live, dead);
+  cutRemaining(doc, live, dead, deadPlace);
 }
 
 /** Whether the document's XMP holds a picture (a thumbnail of a page), or can't be read. */
@@ -415,19 +484,17 @@ function pruneOutline(root: PDFDict, cut: (item: PDFDict) => boolean): number {
  */
 function cutRemaining(
   doc: PDFDocument,
-  live: ReadonlySet<string>,
-  dead: ReadonlySet<string>,
+  live: ReadonlySet<PDFRef>,
+  dead: Dead,
+  deadPlace: (v: PDFObject | undefined) => boolean,
 ): void {
   const ctx = doc.context;
   const root = ctx.lookup(doc.catalog.get(N('Pages')));
   const cut = (v: PDFObject): boolean => {
-    if (v instanceof PDFRef && dead.has(String(v))) return true;
+    if (dead.has(v)) return true;
     const o = ctx.lookup(v);
-    if (o instanceof PDFPageLeaf) return !(v instanceof PDFRef && live.has(String(v)));
-    if (o instanceof PDFPageTree) return o !== root;
-    if (!(o instanceof PDFDict)) return false;
-    const type = ctx.lookup(o.get(N('Type')));
-    return type === N('StructElem') || type === N('StructTreeRoot');
+    if (o instanceof PDFPageLeaf) return !(v instanceof PDFRef && live.has(v));
+    return o instanceof PDFPageTree && o !== root;
   };
   const seen = new Set<PDFObject>();
   const stack: PDFObject[] = [];
@@ -451,7 +518,8 @@ function cutRemaining(
       continue;
     }
     const d = o instanceof PDFStream ? o.dict : (o as PDFDict);
-    if (ctx.lookup(d.get(N('S'))) === N('GoTo')) d.delete(N('SD')); // a tag to go to
+    // A place by name keeps the name, which is often a heading.
+    if (ctx.lookup(d.get(N('S'))) === N('GoTo') && deadPlace(d.get(N('D')))) d.delete(N('D'));
     for (const [key, v] of d.entries()) {
       if (cut(v)) d.delete(key);
       else go(v);
@@ -460,91 +528,154 @@ function cutRemaining(
 }
 
 // ---------------------------------------------------------------------------------------------
-// Pictures of a page taken out, still listed for the others
+// What a kept page lists but doesn't use
+
+/** Lists whose entries can hold what another page shows. Fonts and colours are left whole. */
+const LISTS = ['XObject', 'Pattern', 'Shading', 'ExtGState', 'Properties'];
 
 /**
- * Some programs give every page the same list of pictures. A page kept would then keep the
- * pictures of the ones taken out. Where a list is shared with such a page (`shared`), the page
- * gets its own, with only the pictures and graphics its content names. Null when nothing needs
- * to change, or when what the page draws can't be told for sure.
+ * Called once, before pages go. Everything that draws (a page, a graphic, a pattern, an
+ * annotation's look, a font of drawings) has a list of the pictures and graphics it may use, and
+ * many programs write one list for the whole file. One kept page, or one graphic on it, would
+ * then keep the pictures of every page. Each gets a list of its own with only what its content
+ * names. That is right whoever draws it, so the document itself can be changed.
+ *
+ * It also drops, from what stays, the entries that lead across pages: tags, article threads,
+ * programs' private data (which can hold a copy of the whole file) and print-job parts.
  */
-function narrowedResources(leaf: PDFPageLeaf, shared: ReadonlySet<PDFDict>): PDFDict | null {
-  const ctx = leaf.context;
-  const res = ctx.lookup(leaf.getInheritableAttribute(N('Resources')));
-  if (!(res instanceof PDFDict)) return null;
-  const xobjects = dictAt(res, 'XObject');
-  if (!xobjects || !(shared.has(res) || shared.has(xobjects))) return null;
-  // Glyphs and masks without resources of their own use the page's.
-  for (const [, f] of dictAt(res, 'Font')?.entries() ?? []) {
-    const font = ctx.lookup(f);
-    if (
-      font instanceof PDFDict &&
-      ctx.lookup(font.get(N('Subtype'))) === N('Type3') &&
-      !dictAt(font, 'Resources')
-    )
-      return null;
-  }
-  for (const [, g] of dictAt(res, 'ExtGState')?.entries() ?? []) {
-    const state = ctx.lookup(g);
-    const mask = state instanceof PDFDict ? dictAt(state, 'SMask') : null;
-    const group = mask && ctx.lookup(mask.get(N('G')));
-    if (group instanceof PDFStream && !dictAt(group.dict, 'Resources')) return null;
-  }
-  for (const [, p] of dictAt(res, 'Pattern')?.entries() ?? []) {
-    const pattern = ctx.lookup(p);
-    if (pattern instanceof PDFStream && !dictAt(pattern.dict, 'Resources')) return null;
-  }
+function separate(doc: PDFDocument): void {
+  const ctx = doc.context;
+  const names = new Map<PDFStream, Set<PDFName> | null>();
+  /** Every name in a stream's content, wherever it stands: more than is drawn, never less. */
+  const namesIn = (s: PDFStream): Set<PDFName> | null => {
+    const known = names.get(s);
+    if (known !== undefined) return known;
+    let bytes: Uint8Array | null | string = decodeStream(ctx, s, MAX_CONTENT_BYTES);
+    if (typeof bytes === 'string')
+      bytes =
+        s instanceof PDFRawStream && bytes === 'content-filter' ? decodeChecked(ctx, s) : null;
+    let found: Set<PDFName> | null = null;
+    if (bytes) {
+      found = new Set();
+      for (const m of latin1(bytes).matchAll(/\/([^\s\0/[\]()<>{}%]+)/g))
+        found.add(PDFName.of(m[1]!));
+    }
+    names.set(s, found);
+    return found;
+  };
+  const streamsOf = (v: PDFObject | undefined): PDFObject[] => {
+    const o = ctx.lookup(v);
+    return o instanceof PDFArray ? o.asArray() : o ? [o] : [];
+  };
+  const glyphs = (font: PDFDict) => [...(dictAt(font, 'CharProcs')?.values() ?? [])];
 
-  const contents = ctx.lookup(leaf.get(N('Contents')));
-  const todo: PDFObject[] =
-    contents instanceof PDFArray ? contents.asArray().slice() : contents ? [contents] : [];
-  const used = new Set<string>();
-  const read = new Set<PDFStream>();
-  while (todo.length > 0) {
-    const s = ctx.lookup(todo.pop()!);
-    if (!(s instanceof PDFStream)) return null;
-    if (read.has(s)) continue;
-    read.add(s);
-    const bytes = decodeStream(ctx, s, MAX_CONTENT_BYTES);
-    if (typeof bytes === 'string') return null;
-    // Every name in the content, wherever it stands: more than is drawn, never less.
-    for (const m of latin1(bytes).matchAll(/\/([^\s\0/[\]()<>{}%]+)/g)) {
-      const name = PDFName.of(m[1]!);
-      if (used.has(String(name))) continue;
-      used.add(String(name));
-      const x = ctx.lookup(xobjects.get(name));
-      if (x instanceof PDFStream && !dictAt(x.dict, 'Resources')) {
-        if (ctx.lookup(x.dict.get(N('Subtype'))) === N('Form')) todo.push(x);
+  /** `res` with only what `contents` use, or null to leave it: nothing to drop, or in doubt. */
+  const narrowed = (res: PDFDict, contents: PDFObject[]): PDFDict | null => {
+    const lists = LISTS.flatMap((key) => {
+      const dict = dictAt(res, key);
+      return dict && dict.keys().length > 0 ? [{ key, dict }] : [];
+    });
+    if (lists.length === 0) return null;
+    const used = new Set<PDFName>();
+    const read = new Set<PDFObject>();
+    const todo = [...contents];
+    // Glyphs without a list of their own use this one.
+    for (const [, f] of dictAt(res, 'Font')?.entries() ?? []) {
+      const font = ctx.lookup(f);
+      if (font instanceof PDFDict && !dictAt(font, 'Resources')) todo.push(...glyphs(font));
+    }
+    while (todo.length > 0) {
+      const s = ctx.lookup(todo.pop());
+      if (!(s instanceof PDFStream)) return null;
+      if (read.has(s)) continue;
+      read.add(s);
+      const found = namesIn(s);
+      if (!found) return null;
+      for (const name of found) {
+        if (used.has(name)) continue;
+        used.add(name);
+        for (const { key, dict } of lists) {
+          let x = ctx.lookup(dict.get(name));
+          if (key === 'ExtGState')
+            x = x instanceof PDFDict ? ctx.lookup(dictAt(x, 'SMask')?.get(N('G'))) : undefined;
+          // A graphic, pattern or mask without a list of its own uses this one too.
+          if (x instanceof PDFStream && !dictAt(x.dict, 'Resources') && !isImage(x)) todo.push(x);
+        }
       }
     }
+    const out = PDFDict.withContext(ctx);
+    for (const [k, v] of res.entries()) out.set(k, v);
+    let less = false;
+    for (const { key, dict } of lists) {
+      const own = PDFDict.withContext(ctx);
+      for (const [k, v] of dict.entries()) if (used.has(k)) own.set(k, v);
+      if (own.keys().length === dict.keys().length) continue;
+      less = true;
+      out.set(N(key), own);
+    }
+    return less ? out : null;
+  };
+  const isImage = (s: PDFStream) => ctx.lookup(s.dict.get(N('Subtype'))) === N('Image');
+
+  // Worked out for all before any is changed: a graphic can hold the list others use.
+  const changes: [PDFDict, PDFDict][] = [];
+  const objects = ctx.enumerateIndirectObjects();
+  for (const [, obj] of objects) {
+    const d = obj instanceof PDFStream ? obj.dict : obj;
+    if (!(d instanceof PDFDict)) continue;
+    const res =
+      d instanceof PDFPageLeaf
+        ? ctx.lookup(d.getInheritableAttribute(N('Resources')))
+        : dictAt(d, 'Resources');
+    if (!(res instanceof PDFDict)) continue;
+    const contents =
+      obj instanceof PDFStream
+        ? [obj]
+        : d instanceof PDFPageLeaf
+          ? streamsOf(d.get(N('Contents')))
+          : glyphs(d);
+    if (!(obj instanceof PDFStream || d instanceof PDFPageLeaf) && contents.length === 0) continue;
+    const own = narrowed(res, contents);
+    if (own) changes.push([d, own]);
   }
-  const own = PDFDict.withContext(ctx);
-  for (const [k, v] of xobjects.entries()) if (used.has(String(k))) own.set(k, v);
-  const copy = PDFDict.withContext(ctx);
-  for (const [k, v] of res.entries()) copy.set(k, v);
-  copy.set(N('XObject'), own);
-  return copy;
+  for (const [d, own] of changes) d.set(N('Resources'), own);
+
+  for (const [, top] of objects) {
+    eachInside(top, (d) => {
+      d.delete(N('PieceInfo'));
+      // The tag a place leads to, beside the place itself.
+      if (d.has(N('SD')) && d.has(N('D'))) d.delete(N('SD'));
+      if (d instanceof PDFPageLeaf)
+        for (const key of ['B', 'StructParents', 'DPart']) d.delete(N(key));
+      else if (d.has(N('Rect'))) d.delete(N('StructParent'));
+    });
+  }
 }
+
+/** Visit every dictionary written inside an object (not through references). */
+function eachInside(top: PDFObject, visit: (d: PDFDict) => void): void {
+  const stack: PDFObject[] = [top];
+  let steps = 0;
+  while (stack.length > 0) {
+    if (++steps > MAX_STEPS) throw tooComplex();
+    const o = stack.pop()!;
+    if (o instanceof PDFStream) stack.push(o.dict);
+    else if (o instanceof PDFDict) {
+      visit(o);
+      for (const v of o.values()) if (isContainer(v)) stack.push(v);
+    } else if (o instanceof PDFArray)
+      for (const v of o.asArray()) if (isContainer(v)) stack.push(v);
+  }
+}
+const isContainer = (v: PDFObject) =>
+  v instanceof PDFDict || v instanceof PDFArray || v instanceof PDFStream;
 
 /** Bytes as characters one for one, as pdf-lib reads names (TextDecoder's latin1 is not). */
 function latin1(bytes: Uint8Array): string {
-  let s = '';
+  const parts: string[] = [];
   for (let i = 0; i < bytes.length; i += 8192)
-    s += String.fromCharCode(...bytes.subarray(i, i + 8192));
-  return s;
-}
-
-/** The resource and picture lists the given pages use. */
-function listsOf(leaves: PDFPageLeaf[]): Set<PDFDict> {
-  const out = new Set<PDFDict>();
-  for (const leaf of leaves) {
-    const res = leaf.context.lookup(leaf.getInheritableAttribute(N('Resources')));
-    if (!(res instanceof PDFDict)) continue;
-    out.add(res);
-    const x = dictAt(res, 'XObject');
-    if (x) out.add(x);
-  }
-  return out;
+    parts.push(String.fromCharCode(...bytes.subarray(i, i + 8192)));
+  return parts.join('');
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -758,7 +889,7 @@ function writeLabels(doc: PDFDocument, labels: (Label | null)[]): void {
  * Destinations should name their page by reference, but some programs write its number, which
  * readers follow. Numbers go stale when pages move, so they become references first.
  */
-export function placesByReference(doc: PDFDocument, pages: readonly PDFRef[]): void {
+function placesByReference(doc: PDFDocument, pages: readonly PDFRef[]): void {
   const ctx = doc.context;
   let steps = 0;
   for (const [, top] of ctx.enumerateIndirectObjects()) {
@@ -799,25 +930,23 @@ export function rearrangePages(doc: PDFDocument, order: readonly number[]): PDFP
   const refs = pages.map((p) => p.ref);
   const labels = readLabels(doc, pages.length);
   placesByReference(doc, refs);
-  const live = new Set(order.map((i) => String(refs[i]!)));
-  const taken = pages.filter((p) => !live.has(String(p.ref)));
-  const dead = taken.length > 0 ? deadWithout(doc, live) : null;
-  if (dead) {
-    const lists = listsOf(taken.map((p) => p.node));
-    for (const p of pages) {
-      const own = live.has(String(p.ref)) && narrowedResources(p.node, lists);
-      if (own) p.node.set(N('Resources'), own);
-    }
+  const live = new Set(order.map((i) => refs[i]!));
+  let dead: Dead | null = null;
+  if (refs.some((r) => !live.has(r))) {
+    separate(doc);
+    const about = survey(doc);
+    dead = deadWithout(doc, about, live);
+    for (const t of about.tags) dead.add(t);
   }
-  const used = new Set<string>();
+  const used = new Set<PDFRef>();
   const next = order.map((i) => {
     const { ref, node } = pages[i]!;
-    if (!used.has(String(ref))) {
-      used.add(String(ref));
+    if (!used.has(ref)) {
+      used.add(ref);
       return ref;
     }
     const copy = duplicatePage(doc, node);
-    live.add(String(copy));
+    live.add(copy);
     return copy;
   });
   setPages(doc, next);
@@ -833,7 +962,7 @@ export function rearrangePages(doc: PDFDocument, order: readonly number[]): PDFP
   return leaves;
 }
 
-/** Put pages (made by `copyPagesInto`) before and after the document's own, ready to save. */
+/** Put pages (made by `pageCopier`) before and after the document's own, ready to save. */
 export function insertPages(
   doc: PDFDocument,
   before: readonly PDFRef[],
@@ -843,10 +972,10 @@ export function insertPages(
   const labels = readLabels(doc, own.length);
   placesByReference(doc, own);
   // A tree may list one page twice; each place needs its own.
-  const used = new Set<string>();
+  const used = new Set<PDFRef>();
   const mine = own.map((ref) => {
-    if (used.has(String(ref))) return duplicatePage(doc, doc.context.lookup(ref) as PDFPageLeaf);
-    used.add(String(ref));
+    if (used.has(ref)) return duplicatePage(doc, doc.context.lookup(ref) as PDFPageLeaf);
+    used.add(ref);
     return ref;
   });
   setPages(doc, [...before, ...mine, ...after]);
@@ -906,57 +1035,60 @@ function renumber(ctx: PDFContext): void {
 }
 
 /**
- * Copy pages of `src` into `out`, returning their references there, in order. Only these pages
- * come along: whatever pointed at another page is left pointing at nothing. The copies are not
- * in `out`'s page tree yet (`setPages`, `insertPages`). Call `placesByReference` on `src` first.
+ * Copies pages of `src` into other documents. Only the pages asked for come along: whatever
+ * pointed at another page, or at the document's tags, is left pointing at nothing. `src` is
+ * changed on the way, and is only good for copying from afterwards. `parts` says that some pages
+ * will be left out, so what belongs to one page must be told apart from the rest first.
  */
-export function copyPagesInto(
-  out: PDFDocument,
+export function pageCopier(
   src: PDFDocument,
-  indices: readonly number[],
-): PDFRef[] {
+  { parts }: { parts: boolean },
+): (out: PDFDocument, indices: readonly number[]) => PDFRef[] {
   const pages: PDFPage[] = src.getPages();
-  const live = new Set(indices.map((i) => String(pages[i]!.ref)));
-  const dead = deadWithout(src, live);
-  const lists = listsOf(pages.filter((p) => !live.has(String(p.ref))).map((p) => p.node));
-  const copier = PDFObjectCopier.for(src.context, out.context);
-  // pdf-lib's own record of what has been copied, by reference: filled in before it starts.
-  const copied = (copier as unknown as { traversedObjects: Map<PDFObject, PDFObject> })
-    .traversedObjects;
-  for (const key of dead) copied.set(refOf(key), PDFNull);
-  const made = new Map<string, PDFRef>();
-  for (const i of indices) {
-    const { ref } = pages[i]!;
-    if (made.has(String(ref))) continue;
-    const to = out.context.nextRef();
-    made.set(String(ref), to);
-    copied.set(ref, to);
-  }
-  const done = new Set<string>();
-  const result = indices.map((i) => {
-    const { ref, node } = pages[i]!;
-    const to = made.get(String(ref))!;
-    if (done.has(String(ref))) return duplicatePage(out, out.context.lookup(to) as PDFPageLeaf);
-    done.add(String(ref));
-    const own = node.clone();
-    const resources = narrowedResources(node, lists);
-    if (resources) own.set(N('Resources'), resources);
-    const leaf = copier.copy(own);
-    leaf.delete(N('StructParents'));
-    leaf.delete(N('B'));
-    out.context.assign(to, leaf);
-    return to;
-  });
-  if (dead.size > 0) {
-    for (const [, o] of out.context.enumerateIndirectObjects()) {
-      if (!(o instanceof PDFDict)) continue;
-      for (const key of ['Kids', 'Annots']) filterRefs(arrayAt(o, key), new Set());
+  placesByReference(
+    src,
+    pages.map((p) => p.ref),
+  );
+  if (parts) separate(src);
+  const about = survey(src);
+  return (out, indices) => {
+    const live = new Set(indices.map((i) => pages[i]!.ref));
+    const dead = deadWithout(src, about, live);
+    for (const t of about.tags) dead.add(t);
+    const copier = PDFObjectCopier.for(src.context, out.context);
+    // pdf-lib's own record of what has been copied: filled in before it starts.
+    const copied = (copier as unknown as { traversedObjects: Map<PDFObject, PDFObject> })
+      .traversedObjects;
+    for (const d of dead) copied.set(d, PDFNull);
+    const made = new Map<PDFRef, PDFRef>();
+    for (const ref of live) {
+      const to = out.context.nextRef();
+      made.set(ref, to);
+      copied.set(ref, to);
     }
-  }
-  return result;
+    const done = new Set<PDFRef>();
+    const result = indices.map((i) => {
+      const { ref, node } = pages[i]!;
+      const to = made.get(ref)!;
+      if (done.has(ref)) return duplicatePage(out, out.context.lookup(to) as PDFPageLeaf);
+      done.add(ref);
+      const own = node.clone();
+      for (const key of ['B', 'StructParents']) own.delete(N(key));
+      out.context.assign(to, copier.copy(own));
+      return to;
+    });
+    if (dead.size > 0) {
+      for (const [, o] of out.context.enumerateIndirectObjects()) {
+        if (!(o instanceof PDFDict)) continue;
+        for (const key of ['Kids', 'Annots']) filterList(arrayAt(o, key), new Set());
+      }
+    }
+    return result;
+  };
 }
 
-function refOf(key: string): PDFRef {
-  const [num, gen] = key.split(' ').map(Number);
-  return PDFRef.of(num!, gen!);
+/** Make copied pages the whole of a new document, ready to save. */
+export function onlyPages(out: PDFDocument, pages: readonly PDFRef[]): void {
+  setPages(out, pages);
+  finish(out);
 }

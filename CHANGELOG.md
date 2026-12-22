@@ -27,6 +27,12 @@ All notable changes to this project are documented here. The format is based on
 
 ### Changed
 
+- **Privacy page:** "Things we cannot see" now says exactly what Keep my edits stores in this
+  browser: the boxes, shapes and highlights you draw and the original words of any line you
+  change with Edit text, besides the text and images you add, with a fingerprint (SHA-256) of the
+  file and its page count. After 7 days kept edits are no longer offered and are deleted the next
+  time a file is opened in Edit PDF. It also says that Edit in the workspace never keeps edits,
+  and that the browser remembers which tools you have rated.
 - The header's **Edit** tab goes straight to Edit PDF instead of opening a menu with one item.
 
 ### Security

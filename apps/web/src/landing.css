@@ -54,25 +54,12 @@
     text-wrap: pretty;
   }
 
-  .hero-actions {
-    display: flex;
-    flex-wrap: wrap;
-    justify-content: center;
-    align-items: center;
-    gap: var(--space-3) var(--space-5);
-    margin-top: var(--space-5);
+  .hero .drop {
+    max-width: 40rem;
+    margin: var(--space-5) auto 0;
   }
 
-  /* Tool index: the folder's contents, grouped like divider sections. Focus lands here from
-     "Choose a tool" so Tab continues into the list; the section itself shows no ring. */
-  .index {
-    scroll-margin-top: var(--space-5);
-
-    &:focus {
-      outline: none;
-    }
-  }
-
+  /* Tool index: the folder's contents, grouped like divider sections. */
   .index h2,
   .facts h2 {
     font-size: clamp(1.5rem, 1.2rem + 1vw, 2rem);

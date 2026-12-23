@@ -21,8 +21,8 @@ import {
   type ReactNode,
 } from 'react';
 import { ErrorBoundary } from '../components/ErrorBoundary.tsx';
-import { FileDrop } from '../components/FileDrop.tsx';
 import { Icon } from '../components/Icon.tsx';
+import { OpenPdfDrop } from '../components/OpenPdfDrop.tsx';
 import { PageGrid, type PageItem } from '../components/PageGrid.tsx';
 import { ToolIcon } from '../components/ToolIcon.tsx';
 import { startBusy } from '../lib/busy.ts';
@@ -347,14 +347,14 @@ export default function Workspace() {
     }
   };
 
-  // A file picked on the home page opens straight away. In a microtask,
+  // Files picked on the home page open straight away. In a microtask,
   // so StrictMode's first, discarded mount doesn't take it.
   useEffect(() => {
     let live = true;
     queueMicrotask(() => {
       if (!live) return;
       const handed = takePicked();
-      if (handed) void open([handed]);
+      if (handed) void open(handed);
     });
     return () => {
       live = false;
@@ -388,12 +388,7 @@ export default function Workspace() {
             <Icon name="lock" size={18} /> Your files stay on this device. Nothing is uploaded.
           </p>
           <section className="sheet" ref={drop}>
-            <FileDrop
-              accept="application/pdf,.pdf,image/*,.heic,.heif,.avif"
-              label="Choose a PDF or drop it here"
-              hint="It stays open while you switch tools. Several PDFs are combined into one; images become the pages of a new PDF."
-              onFiles={(files) => void open(files)}
-            />
+            <OpenPdfDrop onFiles={(files) => void open(files)} />
             {locked && (
               <form
                 className="stack ws-unlock"

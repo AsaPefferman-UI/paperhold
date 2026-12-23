@@ -6,6 +6,12 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Changed
+
+- **Home page**: the workspace's drop target replaces the "Add your PDF", "Choose a tool" and
+  "Check it yourself" links. Drop or choose one or more PDFs, or images, and they open in the
+  workspace. "all on your own device." links to the privacy page.
+
 ### Fixed
 
 - **Edit PDF**: kept edits restored after or during a save could be deleted and lost.

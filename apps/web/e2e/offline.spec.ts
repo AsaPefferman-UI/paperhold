@@ -108,15 +108,26 @@ test('an update already waiting when a page loads is offered', async ({ browser 
  * build the other tests use: everything comes from the preview server except sw.js.
  */
 async function siteWithUpdates(baseURL: string) {
-  let sw = await (await fetch(new URL('/sw.js', baseURL))).text();
+  const { hostname, port } = new URL(baseURL);
+  const built = await fetch(new URL('/sw.js', baseURL));
+  let sw = await built.text();
+  // Its own security headers too; the body is sent as it is, not compressed.
+  const swHeaders = Object.fromEntries(
+    [...built.headers].filter(
+      ([name]) =>
+        !/^(content-(encoding|length)|etag|connection|keep-alive|transfer-encoding)$/.test(name),
+    ),
+  );
   const server = createServer((req, res) => {
     if (req.url === '/sw.js') {
-      res.writeHead(200, { 'content-type': 'text/javascript', 'cache-control': 'no-cache' });
+      res.writeHead(200, swHeaders);
       res.end(sw);
       return;
     }
-    const ask = request(new URL(req.url!, baseURL), { headers: req.headers }, (got) => {
+    // Only ever the preview server: the request chooses the path, never the host.
+    const ask = request({ hostname, port, path: req.url, headers: req.headers }, (got) => {
       res.writeHead(got.statusCode!, got.headers);
+      got.on('error', () => res.destroy());
       got.pipe(res);
     });
     ask.on('error', () => res.destroy());
@@ -140,9 +151,10 @@ test('a new version waits, and the update button is disabled while a task runs',
 }) => {
   test.skip(browserName === 'firefox', 'Covered in Chromium and WebKit');
   const site = await siteWithUpdates(baseURL!);
-  // Its own context: the shared one only lets requests through to the preview server.
-  const context = await browser.newContext({ baseURL: site.url });
   try {
+    // Its own context: the shared one only lets requests through to the preview server. The
+    // browser closes it if the test fails.
+    const context = await browser.newContext({ baseURL: site.url });
     const page = await context.newPage();
     await page.goto('/ocr');
     await waitForServiceWorker(page);
@@ -174,8 +186,8 @@ test('a new version waits, and the update button is disabled while a task runs',
     await Promise.all([page.waitForEvent('load'), reload.click()]);
     await waitForServiceWorker(page);
     await expect(reload).toHaveCount(0);
-  } finally {
     await context.close();
+  } finally {
     site.close();
   }
 });

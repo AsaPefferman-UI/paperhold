@@ -29,6 +29,8 @@ All notable changes to this project are documented here. The format is based on
   stay in the file because the drawing instructions of a page you keep are over 32 MB unpacked.
   A file with more than 2 GB of them past that size is refused. When the instructions can't be
   read at all, such graphics can still stay if the two pages share one list of them.
+  Files made earlier from such pages, with 1.7.0 too, may still hold them: before sharing one,
+  make it again from the original.
 
 ## [1.7.0] - 2026-12-22
 

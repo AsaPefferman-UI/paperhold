@@ -10,8 +10,10 @@ const notify = () => listeners.forEach((l) => l());
 
 function track(reg: ServiceWorkerRegistration): void {
   const check = () => {
-    // Only offer an update when this page is already controlled by an older version.
-    if (reg.waiting && navigator.serviceWorker.controller) {
+    // Only offer an update when this page is already controlled by an older version. On a first
+    // visit WebKit can name the worker being installed as the controller before it is active.
+    const { controller } = navigator.serviceWorker;
+    if (reg.waiting && controller && controller !== reg.waiting) {
       waiting = reg.waiting;
       notify();
     }

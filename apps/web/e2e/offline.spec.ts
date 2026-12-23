@@ -54,6 +54,26 @@ test('a returning visitor gets every page from the service worker, with no redir
   expect(direct.status()).toBe(200);
 });
 
+test('a first visit is never told that a new version is ready', async ({ browser }) => {
+  // Regression: WebKit can name the first service worker as the page's controller while it is
+  // still waiting, in some visits. Several fresh ones, so a return of it is likely to be caught.
+  await Promise.all(
+    Array.from({ length: 4 }, async () => {
+      const context = await browser.newContext();
+      const page = await context.newPage();
+      await page.goto('/');
+      await waitForServiceWorker(page);
+      // Its last state change, after which nothing more is heard from it.
+      await page.waitForFunction(
+        async () => (await navigator.serviceWorker.ready).active?.state === 'activated',
+      );
+      await page.waitForTimeout(500);
+      await expect(page.getByRole('button', { name: 'Reload for update' })).toHaveCount(0);
+      await context.close();
+    }),
+  );
+});
+
 test('a new version waits, and the update button is disabled while a task runs', async ({
   page,
   browserName,

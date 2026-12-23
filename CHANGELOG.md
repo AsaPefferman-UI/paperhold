@@ -6,11 +6,13 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+## [1.7.1] - 2026-12-23
+
 ### Changed
 
-- **Home page**: the workspace's drop target replaces the "Add your PDF", "Choose a tool" and
-  "Check it yourself" links. Drop or choose one or more PDFs, or images, and they open in the
-  workspace. "all on your own device." links to the privacy page.
+- **Home page**: the workspace's drop target replaces the "Add your PDF" and "Choose a tool"
+  buttons and the "Check it yourself" link. Drop or choose one or more PDFs, or images, and they
+  open in the workspace. "all on your own device." links to the privacy page.
 
 ### Fixed
 
@@ -643,7 +645,8 @@ First public release.
 - Landing hero screenshot regenerated with the new header, now `merge-tool.webp` (67 KB; the
   grain made the PNG 323 KB).
 
-[Unreleased]: https://github.com/AsaPefferman-UI/paperhold/compare/v1.7.0...HEAD
+[Unreleased]: https://github.com/AsaPefferman-UI/paperhold/compare/v1.7.1...HEAD
+[1.7.1]: https://github.com/AsaPefferman-UI/paperhold/compare/v1.7.0...v1.7.1
 [1.7.0]: https://github.com/AsaPefferman-UI/paperhold/compare/v1.6.2...v1.7.0
 [1.6.2]: https://github.com/AsaPefferman-UI/paperhold/compare/v1.6.1...v1.6.2
 [1.6.1]: https://github.com/AsaPefferman-UI/paperhold/compare/v1.6.0...v1.6.1

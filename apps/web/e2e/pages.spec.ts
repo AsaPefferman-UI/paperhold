@@ -21,7 +21,12 @@ test('landing page: the promise, a link to every tool, and the real policy line'
     ).toHaveAttribute('href', tool.path);
   }
   await expect(page.locator('.proof code')).toHaveText("connect-src 'self'");
-  await page.getByRole('link', { name: 'Check it yourself' }).click();
+  // Replaced by the drop target, with the tools listed right below it.
+  await expect(page.getByLabel('Choose a PDF or drop it here')).toBeAttached();
+  await expect(
+    page.locator('.hero').getByText(/Add your PDF|Choose a tool|Check it yourself/),
+  ).toHaveCount(0);
+  await page.getByRole('link', { name: 'all on your own device.' }).click();
   await expect(page).toHaveURL(/\/privacy$/);
 });
 

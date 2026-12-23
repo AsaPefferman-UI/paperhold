@@ -5,8 +5,8 @@
 interface Handoff {
   /** A tool's result, only in memory: the page that takes it must be able to give it back. */
   result?: File;
-  /** A file just picked from the device (Home), which is still there. */
-  picked?: File;
+  /** Files just picked from the device (Home), which are still there. */
+  picked?: File[];
   /** The route the file is meant for; no other page may take it. */
   path: string;
 }
@@ -21,9 +21,9 @@ export function setHandoff(file: File, path: string): void {
   pending = { result: file, path: route(path) };
 }
 
-/** Hold a file just picked from the device for the page at `path`, replacing any held before. */
-export function setPicked(file: File, path: string): void {
-  pending = { picked: file, path: route(path) };
+/** Hold files just picked from the device for the page at `path`, replacing any held before. */
+export function setPicked(files: File[], path: string): void {
+  pending = { picked: files, path: route(path) };
 }
 
 /** Whatever is held, if it is for the route shown now. It is gone afterwards either way. */
@@ -41,8 +41,8 @@ export function takeHandoff(): File | null {
   return take()?.result ?? null;
 }
 
-/** The same, for a file picked from the device. */
-export function takePicked(): File | null {
+/** The same, for files picked from the device. */
+export function takePicked(): File[] | null {
   return take()?.picked ?? null;
 }
 

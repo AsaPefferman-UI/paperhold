@@ -1,6 +1,7 @@
-import { useEffect, useRef, type MouseEvent } from 'react';
+import { useEffect } from 'react';
 import { contentSecurityPolicy } from '../../security-headers.ts';
 import { Icon } from '../components/Icon.tsx';
+import { OpenPdfDrop } from '../components/OpenPdfDrop.tsx';
 import { ToolIcon } from '../components/ToolIcon.tsx';
 import { setPicked } from '../lib/handoff.ts';
 import { Link, navigate } from '../router.tsx';
@@ -27,25 +28,15 @@ const indexBoxes: ToolGroup[][] = (() => {
   );
 })();
 
-/** Glide to the tool index (instant under reduced motion) and start keyboard focus there. */
-function toTools(e: MouseEvent<HTMLAnchorElement>) {
-  const target = document.getElementById('tools');
-  if (!target) return;
-  e.preventDefault();
-  const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-  target.scrollIntoView({ behavior: reduce ? 'auto' : 'smooth', block: 'start' });
-  target.focus({ preventScroll: true });
-}
-
 export default function Home() {
   useEffect(() => {
     document.title = `${SITE.name}: ${PAGES[0]!.name}`;
   }, []);
-  // The main way in: pick a PDF here and it opens in the workspace, with every tool beside it.
-  const picker = useRef<HTMLInputElement>(null);
-  const openInWorkspace = (file: File | undefined) => {
-    if (!file) return;
-    setPicked(file, '/workspace');
+  // The main way in: files chosen or dropped here open in the workspace, with every tool beside
+  // them. Something dragged that isn't a file (text, a link) brings none.
+  const openInWorkspace = (files: File[]) => {
+    if (files.length === 0) return;
+    setPicked(files, '/workspace');
     navigate('/workspace');
   };
   // The real policy this site is served with, so the claim on this page cannot drift from it.
@@ -59,37 +50,16 @@ export default function Home() {
         <div className="hero-copy">
           <h1 id="hero-title">Your PDFs never leave this tab</h1>
           <p className="hero-lede">
-            Edit, merge, split, compress, sign and OCR, all on your own device.
-          </p>
-          <div className="hero-actions">
-            <button
-              type="button"
-              className="button button-primary"
-              onClick={() => picker.current?.click()}
-            >
-              <Icon name="upload" /> Add your PDF
-            </button>
-            <input
-              ref={picker}
-              type="file"
-              accept="application/pdf,.pdf"
-              hidden
-              onChange={(e) => {
-                openInWorkspace(e.target.files?.[0]);
-                e.target.value = '';
-              }}
-            />
-            <a className="button button-quiet" href="#tools" onClick={toTools}>
-              Choose a tool
-            </a>
+            Edit, merge, split, compress, sign and OCR,{' '}
             <Link className="text-link" href="/privacy">
-              Check it yourself
+              all on your own device.
             </Link>
-          </div>
+          </p>
+          <OpenPdfDrop onFiles={openInWorkspace} />
         </div>
       </section>
 
-      <section id="tools" className="index" aria-labelledby="tools-title" tabIndex={-1}>
+      <section id="tools" className="index" aria-labelledby="tools-title">
         {/* Kept for screen readers and the heading outline; not shown. */}
         <h2 id="tools-title" className="visually-hidden">
           All tools

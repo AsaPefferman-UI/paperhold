@@ -64,13 +64,13 @@ describe('handoff', () => {
   });
 
   // Only a result is offered back as a download ("The file from the tool before").
-  it('keeps a file picked from the device apart from a tool’s result', () => {
+  it('keeps files picked from the device apart from a tool’s result', () => {
     at('/workspace');
-    setPicked(file('a.pdf'), '/workspace');
+    setPicked([file('a.pdf'), file('b.pdf')], '/workspace');
     expect(takeHandoff()).toBeNull();
     expect(takePicked()).toBeNull();
-    setPicked(file('a.pdf'), '/workspace');
-    expect(takePicked()?.name).toBe('a.pdf');
+    setPicked([file('a.pdf'), file('b.pdf')], '/workspace');
+    expect(takePicked()?.map((f) => f.name)).toEqual(['a.pdf', 'b.pdf']);
     setHandoff(file('b.pdf'), '/workspace');
     expect(takePicked()).toBeNull();
   });

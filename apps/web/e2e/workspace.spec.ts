@@ -6,7 +6,7 @@ import { PDFDict, PDFDocument, PDFName } from 'pdf-lib';
 import { unzipSync } from 'fflate';
 import { readFileSync } from 'node:fs';
 import AxeBuilder from './axe.ts';
-import { expect, fixture, test } from './fixtures.ts';
+import { expect, fixture, fixtureBytes, test } from './fixtures.ts';
 
 test('applies tools in turn to the open PDF, undoes, and downloads the current version', async ({
   page,
@@ -683,26 +683,64 @@ test('edit: the page is quiet while nothing happens', async ({ page }) => {
   }
 });
 
-test('home: “Add your PDF” opens the file in the workspace', async ({ page }) => {
+test('home: a file chosen in the drop target opens in the workspace', async ({ page }) => {
   await page.goto('/');
-  const add = page.getByRole('button', { name: 'Add your PDF' });
-  await expect(add).toHaveClass(/button-primary/);
+  const target = page.getByLabel('Choose a PDF or drop it here');
   const chooser = page.waitForEvent('filechooser');
-  await add.click();
+  await page.locator('.hero .drop-label').click();
   await (await chooser).setFiles(fixture('simple.pdf'));
   await expect(page).toHaveURL(/\/workspace$/);
   await expect(page.getByRole('heading', { name: 'Workspace: simple.pdf' })).toBeVisible();
   await expect(page.getByRole('img', { name: 'Page 3' })).toBeVisible();
   // Not a PDF: the workspace says so instead of opening it.
   await page.goto('/');
-  const again = page.waitForEvent('filechooser');
-  await page.getByRole('button', { name: 'Add your PDF' }).click();
-  await (
-    await again
-  ).setFiles({ name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('hi') });
+  await target.setInputFiles({
+    name: 'notes.txt',
+    mimeType: 'text/plain',
+    buffer: Buffer.from('hi'),
+  });
   await expect(page).toHaveURL(/\/workspace$/);
   await expect(page.getByRole('alert')).toContainText('notes.txt');
-  await expect(page.getByLabel('Choose a PDF or drop it here')).toBeVisible();
+  await expect(target).toBeVisible();
+});
+
+/** Drop files on the home page's target, as a drag from the desktop does. */
+async function dropOnHome(page: Page, names: string[]) {
+  const files = names.map((name) => ({ name, base64: fixtureBytes(name).toString('base64') }));
+  const data = await page.evaluateHandle((list) => {
+    const dt = new DataTransfer();
+    for (const f of list) {
+      const bytes = Uint8Array.from(atob(f.base64), (c) => c.charCodeAt(0));
+      dt.items.add(new File([bytes], f.name, { type: 'application/pdf' }));
+    }
+    return dt;
+  }, files);
+  await page.locator('.hero .drop').dispatchEvent('drop', { dataTransfer: data });
+}
+
+test('home: several PDFs dropped open as one; a drop with no file does nothing', async ({
+  page,
+}) => {
+  await page.goto('/');
+  await dropOnHome(page, []);
+  await expect(page).toHaveURL(/\/$/);
+  await dropOnHome(page, ['simple.pdf', 'simple.pdf']);
+  await expect(page).toHaveURL(/\/workspace$/);
+  await expect(page.getByRole('heading', { name: 'Workspace: merged.pdf' })).toBeVisible();
+  await expect(page.getByRole('img', { name: 'Page 6' })).toBeVisible();
+});
+
+test('home: an image chosen opens as a new PDF', async ({ page }) => {
+  await page.goto('/');
+  await page.getByLabel('Choose a PDF or drop it here').setInputFiles({
+    name: 'dot.png',
+    mimeType: 'image/png',
+    buffer: Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
+      'base64',
+    ),
+  });
+  await expect(page.getByRole('heading', { name: 'Workspace: images.pdf' })).toBeVisible();
 });
 
 // ---------- Removal in the workspace (docs/plans/single-page-workspace.md, 4.3) ----------

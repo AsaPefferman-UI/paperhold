@@ -62,6 +62,8 @@ import { mentionsEncrypt, unlockFile } from './unlock.ts';
 import { useFormTool } from './useFormTool.tsx';
 import { useInsertTool } from './useInsertTool.tsx';
 import { useSignTool } from './useSignTool.tsx';
+// The notices' own styles: without this they had none until Edit was opened.
+import '../components/ToolPage.css';
 import './Workspace.css';
 
 // Its own chunk, loaded when Edit is first opened.
@@ -157,6 +159,12 @@ export const refusalFor = (file: string, unchecked: boolean) =>
 const EXPORT_TWO_WAYS =
   'The file to download can be read in more than one way, so it isn’t offered: text you removed could still be read in another PDF app. Undo the last change, or save the original again in another PDF app and start from that copy.';
 
+/** Images chosen together with a PDF, in one line however many: only the PDFs open. */
+const imagesLeftOut = (images: File[]) =>
+  `${images.length === 1 ? `${images[0]!.name} was` : `${images.length} images were`} left out: images and PDFs don’t open together. Once a PDF is open, the Add images tool adds pictures to it.`;
+/** The most lines about left-out files above an open document, so they never crowd it out. */
+const LEFT_OUT_LINES = 3;
+
 /** Whether text may be removed from the session's file (R2): null while it is checked. */
 export interface Removability {
   ok: boolean | null;
@@ -190,9 +198,18 @@ export default function Workspace() {
    * PDF that enters the session is checked for removal (R2).
    */
   const open = async (list: File[]) => {
+    // Something dragged that isn't a file.
+    if (list.length === 0) return;
     const asPdfs = list.some(isPdf);
-    const { picked, refused } = pickFiles(list, asPdfs ? isPdf : isImage);
-    setRefused(refused);
+    const images = asPdfs ? list.filter((f) => !isPdf(f) && isImage(f)) : [];
+    const { picked, refused } = pickFiles(
+      list.filter((f) => !images.includes(f)),
+      asPdfs ? isPdf : isImage,
+    );
+    const said = [...(images.length > 0 ? [imagesLeftOut(images)] : []), ...refused];
+    // With nothing to open, a file on its way in keeps what was said about the ones beside it.
+    const adds = picked.length === 0 && (opening || locked !== null);
+    setRefused((prev) => (adds ? [...prev, ...said] : said));
     setOpenError('');
     if (picked.length === 0) return;
     const n = ++opened.current;
@@ -372,8 +389,11 @@ export default function Workspace() {
           setHistory={setHistory}
           removable={removable}
           onRefused={(reason) => setRemovable({ ok: false, reason })}
+          leftOut={refused}
+          onLeftOutSeen={() => setRefused([])}
           onClose={() => {
             opened.current++;
+            setRefused([]);
             setHistory(null);
           }}
         />
@@ -441,6 +461,7 @@ export default function Workspace() {
                       opened.current++;
                       setLocked(null);
                       setPassword('');
+                      setRefused([]);
                       setOpening(false);
                       requestAnimationFrame(() =>
                         drop.current?.querySelector<HTMLElement>('input, button')?.focus(),
@@ -464,8 +485,8 @@ export default function Workspace() {
             )}
             {refused.length > 0 && (
               <ul className="refused" role="alert">
-                {refused.map((r) => (
-                  <li key={r}>{r}</li>
+                {refused.map((r, i) => (
+                  <li key={i}>{r}</li>
                 ))}
               </ul>
             )}
@@ -483,11 +504,23 @@ interface DeskProps {
   removable: Removability;
   /** A PDF added to the open one fails the readers' check (R2). */
   onRefused: (reason: string) => void;
+  /** Files chosen with the open one that didn't open, each with the reason. */
+  leftOut: string[];
+  onLeftOutSeen: () => void;
   onClose: () => void;
 }
 
 /** The workspace with a file open: pages on the left, tools and download on the right. */
-function Desk({ name, history, setHistory, removable, onRefused, onClose }: DeskProps) {
+function Desk({
+  name,
+  history,
+  setHistory,
+  removable,
+  onRefused,
+  leftOut,
+  onLeftOutSeen,
+  onClose,
+}: DeskProps) {
   const version = current(history);
   const file = useMemo(
     () => new File([version.bytes as Uint8Array<ArrayBuffer>], name, { type: 'application/pdf' }),
@@ -1178,6 +1211,34 @@ function Desk({ name, history, setHistory, removable, onRefused, onClose }: Desk
       <p className="visually-hidden" role="status">
         {announce}
       </p>
+
+      {leftOut.length > 0 && (
+        <div className="notice ws-left-out">
+          <div role="alert" aria-label="Files left out">
+            <ul>
+              {leftOut
+                .slice(0, leftOut.length > LEFT_OUT_LINES + 1 ? LEFT_OUT_LINES : undefined)
+                .map((said, i) => (
+                  <li key={i}>{said}</li>
+                ))}
+              {leftOut.length > LEFT_OUT_LINES + 1 && (
+                <li>{leftOut.length - LEFT_OUT_LINES} more files were left out.</li>
+              )}
+            </ul>
+          </div>
+          <button
+            type="button"
+            className="button button-quiet"
+            onClick={() => {
+              onLeftOutSeen();
+              // The button goes with the notice: carry on from the panel.
+              panelSection.current?.focus({ preventScroll: true });
+            }}
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
 
       <section className="ws-doc" aria-label="Document">
         <div className="ws-file">

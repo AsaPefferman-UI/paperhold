@@ -18,6 +18,8 @@ All notable changes to this project are documented here. The format is based on
   **Restore edits** now brings them back as unsaved changes, and they stay kept until saved.
 - **Workspace**: when files chosen or dropped together don't all open, a notice above the open
   document says so. An image dropped with a PDF was left out without a word.
+- **Update banner**: a new version that was already waiting when a page loaded was not offered in
+  Chrome and other Chromium browsers, so an old version could stay in use.
 - **Update banner**: in browsers built on WebKit, Safari's engine, a first visit could be told that
   a new version was ready when there was none.
 - **Workspace**: a banner that appeared while a PDF was open pushed Download partly out of view.

@@ -1,7 +1,7 @@
 // Service worker registration and the "Reload for update" flow. A new version waits until the
 // user asks for it, and the button is disabled while any operation runs (see busy.ts), so code
 // is never swapped mid-operation.
-import { useEffect, useState } from 'react';
+import { useSyncExternalStore } from 'react';
 import { isBusy } from './busy.ts';
 
 let waiting: ServiceWorker | null = null;
@@ -43,12 +43,13 @@ export function applyUpdate(): boolean {
   return true;
 }
 
+const subscribe = (l: () => void) => {
+  listeners.add(l);
+  return () => void listeners.delete(l);
+};
+
 export function useUpdateAvailable(): boolean {
-  const [available, setAvailable] = useState(waiting !== null);
-  useEffect(() => {
-    const l = () => setAvailable(waiting !== null);
-    listeners.add(l);
-    return () => void listeners.delete(l);
-  }, []);
-  return available;
+  // Also reads it again right after subscribing: an update already waiting when the page loads is
+  // found between the first render and that moment.
+  return useSyncExternalStore(subscribe, () => waiting !== null);
 }

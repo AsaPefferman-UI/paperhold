@@ -7,6 +7,8 @@ import AxeBuilder from './axe.ts';
 import { expect, fixture, test } from './fixtures.ts';
 
 const DONE = 'Done on this device. Nothing was uploaded.';
+/** A save also checks the finished file, which can pass the default 5 s on a slow CI machine. */
+const SAVED = { timeout: 20_000 };
 const PICK = 'Choose a PDF or drop it here';
 const TYPED = 'Zephyrine quokka 4711';
 
@@ -137,7 +139,7 @@ test('edit: add text, image, rectangle and highlight, then save', async ({ page 
   await expect(page.locator('.edit-image img')).toBeVisible();
 
   await page.getByRole('button', { name: 'Save edited PDF' }).click();
-  await expect(page.getByText(DONE)).toBeVisible();
+  await expect(page.getByText(DONE)).toBeVisible(SAVED);
   const bytes = await download(page, /Download simple-edited\.pdf/);
   expect(bytes.subarray(0, 5).toString()).toBe('%PDF-');
   const doc = await PDFDocument.load(bytes);
@@ -182,7 +184,7 @@ test('edit: keyboard only', async ({ page }) => {
   const save = page.getByRole('button', { name: 'Save edited PDF' });
   await save.focus();
   await page.keyboard.press('Enter');
-  await expect(page.getByText(DONE)).toBeVisible();
+  await expect(page.getByText(DONE)).toBeVisible(SAVED);
   const bytes = await download(page, /Download simple-edited\.pdf/);
   expect(await pageText(bytes, 1)).toContain(TYPED);
 });
@@ -269,7 +271,7 @@ test('edit: warns when a cover overlaps a link or comment', async ({ page }) => 
   await expect(warning).toBeVisible();
   await expect(warning).toContainText('use Redact area instead');
   await page.getByRole('button', { name: 'Save edited PDF' }).click();
-  await expect(page.getByText(DONE)).toBeVisible();
+  await expect(page.getByText(DONE)).toBeVisible(SAVED);
   await expect(
     page.getByText('2 form fields, comments or links overlap cover boxes'),
   ).toBeVisible();
@@ -427,7 +429,7 @@ test('edit: kept edits come back after a reload, and are deleted when saved', as
   await expect(page.locator('.edit-image img')).toBeVisible();
 
   await page.getByRole('button', { name: 'Save edited PDF' }).click();
-  await expect(page.getByText(DONE)).toBeVisible();
+  await expect(page.getByText(DONE)).toBeVisible(SAVED);
   expect(await pageText(await download(page, /Download simple-edited\.pdf/), 1)).toContain(TYPED);
   await expect.poll(() => kept(page)).toBe('0/0');
   await expect(page.getByRole('button', { name: 'Forget kept edits' })).toBeDisabled();
@@ -462,7 +464,7 @@ test('edit: kept edits restored after a save are not lost with it', async ({ pag
   await place(page, 'Text');
   await page.locator('#edit-text').fill('Something else');
   await page.getByRole('button', { name: 'Save edited PDF' }).click();
-  await expect(page.getByText(DONE)).toBeVisible();
+  await expect(page.getByText(DONE)).toBeVisible(SAVED);
 
   await restore.click();
   await expect(page.locator('.edit-text')).toHaveText(TYPED);
@@ -478,7 +480,7 @@ test('edit: kept edits restored after a save are not lost with it', async ({ pag
 
   // Saved, they are deleted as usual.
   await page.getByRole('button', { name: 'Save edited PDF' }).click();
-  await expect(page.getByText(DONE)).toBeVisible();
+  await expect(page.getByText(DONE)).toBeVisible(SAVED);
   await expect.poll(() => kept(page)).toBe('0/0');
 });
 
@@ -637,7 +639,7 @@ test('edit: remove text already on the page', async ({ page }) => {
   ).toBeVisible();
 
   await page.getByRole('button', { name: 'Save edited PDF' }).click();
-  await expect(page.getByText(DONE)).toBeVisible();
+  await expect(page.getByText(DONE)).toBeVisible(SAVED);
   await expect(page.getByText('One piece of text was removed.')).toBeVisible();
   const bytes = await download(page, /Download simple-edited\.pdf/);
   expect(await pageText(bytes, 1)).not.toContain('Hello from page 1');
@@ -677,7 +679,7 @@ test('edit: edit text, with the keyboard only', async ({ page }) => {
   await box.fill(TYPED);
 
   await page.getByRole('button', { name: 'Save edited PDF' }).click();
-  await expect(page.getByText(DONE)).toBeVisible();
+  await expect(page.getByText(DONE)).toBeVisible(SAVED);
   const bytes = await download(page, /Download simple-edited\.pdf/);
   const text = await pageText(bytes, 1);
   expect(text).toContain(TYPED);
@@ -758,7 +760,7 @@ test('edit: the same word drawn twice (fake bold) is removed in one go', async (
   await textList(page).getByRole('button', { name: 'BOLDWORD' }).first().click();
   await removeButton(page).click();
   await page.getByRole('button', { name: 'Save edited PDF' }).click();
-  await expect(page.getByText(DONE)).toBeVisible();
+  await expect(page.getByText(DONE)).toBeVisible(SAVED);
   await expect(page.getByText('2 pieces of text were removed.')).toBeVisible();
   const text = await pageText(await download(page, /Download bold-edited\.pdf/), 1);
   expect(text).not.toContain('BOLDWORD');
@@ -776,7 +778,7 @@ test('edit: warns when the removed words can still be read elsewhere', async ({ 
   await textList(page).getByRole('button', { name: 'VISIBLESECRET' }).first().click();
   await removeButton(page).click();
   await page.getByRole('button', { name: 'Save edited PDF' }).click();
-  await expect(page.getByText(DONE)).toBeVisible();
+  await expect(page.getByText(DONE)).toBeVisible(SAVED);
   await expect(page.getByRole('alert')).toContainText(
     'The same words can still be read elsewhere in the saved file: page 1, page 2.',
   );
@@ -876,7 +878,7 @@ test('edit: type text on the page, then save it', async ({ page }) => {
   await page.keyboard.press('Escape');
 
   await page.getByRole('button', { name: 'Save edited PDF' }).click();
-  await expect(page.getByText(DONE)).toBeVisible();
+  await expect(page.getByText(DONE)).toBeVisible(SAVED);
   const bytes = await download(page, /Download simple-edited\.pdf/);
   expect(await pageText(bytes, 1)).toContain(`${TYPED}!`);
 });
@@ -961,7 +963,7 @@ test('edit: after saving, keep editing or edit the saved file', async ({ page })
     .click();
   await page.locator('#edit-text').fill(TYPED);
   await page.getByRole('button', { name: 'Save edited PDF' }).click();
-  await expect(page.getByText(DONE)).toBeVisible();
+  await expect(page.getByText(DONE)).toBeVisible(SAVED);
   // The saved file is shown.
   await expect(page.getByRole('img', { name: 'Page 1 of 3, as it will be saved' })).toBeVisible();
   await expect(page.getByText('Page 1 of the saved file.')).toBeVisible();
@@ -971,7 +973,7 @@ test('edit: after saving, keep editing or edit the saved file', async ({ page })
   await expect(page.getByRole('img', { name: 'Page 1 of 3' })).toBeVisible();
   await expect(items(page)).toHaveCount(1);
   await page.getByRole('button', { name: 'Save edited PDF' }).click();
-  await expect(page.getByText(DONE)).toBeVisible();
+  await expect(page.getByText(DONE)).toBeVisible(SAVED);
 
   // Edit the saved file: it becomes the file being edited, with no edits yet.
   await page.getByRole('button', { name: 'Edit the saved file' }).click();
@@ -1143,7 +1145,7 @@ test('edit: Keep editing puts focus on the page and does not ask before leaving'
   await expect(page.getByRole('img', { name: 'Page 1 of 3' })).toBeVisible();
   await place(page, 'Rectangle');
   await page.getByRole('button', { name: 'Save edited PDF' }).click();
-  await expect(page.getByText(DONE)).toBeVisible();
+  await expect(page.getByText(DONE)).toBeVisible(SAVED);
   await page.getByRole('button', { name: 'Keep editing' }).click();
   await expect(page.getByRole('region', { name: 'Page view' })).toBeFocused();
   // Nothing changed since the save: leaving does not ask.
@@ -1177,7 +1179,7 @@ test('edit: Whole line picks the pieces of a line, and Remove all takes them out
   ).toBeVisible();
 
   await page.getByRole('button', { name: 'Save edited PDF' }).click();
-  await expect(page.getByText(DONE)).toBeVisible();
+  await expect(page.getByText(DONE)).toBeVisible(SAVED);
   await expect(page.getByText('3 pieces of text were removed.')).toBeVisible();
   const text = await pageText(await download(page, /Download line-edited\.pdf/), 1);
   expect(text).not.toMatch(/Account|number:|12345/);
@@ -1296,7 +1298,7 @@ test('edit: several pieces replaced with one text box, joined in reading order',
   await expect(page.locator('.edit-removed')).toHaveCount(3);
   await box.fill(TYPED);
   await page.getByRole('button', { name: 'Save edited PDF' }).click();
-  await expect(page.getByText(DONE)).toBeVisible();
+  await expect(page.getByText(DONE)).toBeVisible(SAVED);
   const text = await pageText(await download(page, /Download line-edited\.pdf/), 1);
   expect(text).toContain(TYPED);
   expect(text).not.toMatch(/Account|12345/);
@@ -1363,7 +1365,7 @@ test('edit: Edit text keeps the line’s own font, says when it can’t, and squ
   await expect(page.getByRole('button', { name: 'Don’t squeeze' })).toBeVisible();
 
   await page.getByRole('button', { name: 'Save edited PDF' }).click();
-  await expect(page.getByText(DONE)).toBeVisible();
+  await expect(page.getByText(DONE)).toBeVisible(SAVED);
   const bytes = await download(page, /Download own-edited\.pdf/);
   const text = await pageText(bytes, 1);
   expect(text).toContain('Hello world!');
@@ -1434,7 +1436,7 @@ test('edit: Edit text uses an installed font when the line’s own font lacks a 
   );
 
   await page.getByRole('button', { name: 'Save edited PDF' }).click();
-  await expect(page.getByText(DONE)).toBeVisible();
+  await expect(page.getByText(DONE)).toBeVisible(SAVED);
   const bytes = await download(page, /Download local-edited\.pdf/);
   const text = await pageText(bytes, 1);
   expect(text).toContain('Hello wörld Ω');
@@ -1477,7 +1479,7 @@ test('edit: Find lists every copy, hidden ones included, and removes them all', 
   await expect(page.getByRole('button', { name: 'Nothing left to remove' })).toBeDisabled();
   await expect(results.getByText('Removing')).toHaveCount(3);
   await page.getByRole('button', { name: 'Save edited PDF' }).click();
-  await expect(page.getByText(DONE)).toBeVisible();
+  await expect(page.getByText(DONE)).toBeVisible(SAVED);
   await expect(page.getByText('3 pieces of text were removed.')).toBeVisible();
   await expect(page.getByText('The same words can still be read elsewhere')).toHaveCount(0);
   const out = await download(page, /Download find-edited\.pdf/);
@@ -1650,7 +1652,7 @@ test('edit: Repeat on pages copies text to each page in the same place', async (
   await page.getByRole('button', { name: 'Repeat', exact: true }).click();
   await expect(page.getByText('2 items on other pages.')).toBeVisible();
   await page.getByRole('button', { name: 'Save edited PDF' }).click();
-  await expect(page.getByText(DONE)).toBeVisible();
+  await expect(page.getByText(DONE)).toBeVisible(SAVED);
   const bytes = await download(page, /Download simple-edited\.pdf/);
   for (const n of [1, 2, 3]) expect(await pageText(bytes, n)).toContain(TYPED);
 });
@@ -1735,7 +1737,7 @@ test('edit: tick, cross and today’s date go on the page and into the saved PDF
   await expect(items(page)).toHaveCount(3);
 
   await page.getByRole('button', { name: 'Save edited PDF' }).click();
-  await expect(page.getByText(DONE)).toBeVisible();
+  await expect(page.getByText(DONE)).toBeVisible(SAVED);
   const bytes = await download(page, /Download simple-edited\.pdf/);
   expect(await pageText(bytes, 1)).toContain(date);
 });
@@ -1786,7 +1788,7 @@ test('edit: a signature is made in a dialog and added as an image', async ({ pag
   await expect(items(page)).toHaveCount(1);
 
   await page.getByRole('button', { name: 'Save edited PDF' }).click();
-  await expect(page.getByText(DONE)).toBeVisible();
+  await expect(page.getByText(DONE)).toBeVisible(SAVED);
   const bytes = await download(page, /Download simple-edited\.pdf/);
   const doc = await PDFDocument.load(bytes);
   expect(doc.getPageCount()).toBe(3);

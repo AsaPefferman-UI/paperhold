@@ -159,9 +159,11 @@ export const refusalFor = (file: string, unchecked: boolean) =>
 const EXPORT_TWO_WAYS =
   'The file to download can be read in more than one way, so it isn’t offered: text you removed could still be read in another PDF app. Undo the last change, or save the original again in another PDF app and start from that copy.';
 
-/** An image dropped together with a PDF: only the PDFs open. */
-const imageLeftOut = (file: string) =>
-  `${file} was left out: images and PDFs don’t open together. The Add images tool can add it to the open PDF.`;
+/** Images chosen together with a PDF, in one line however many: only the PDFs open. */
+const imagesLeftOut = (images: File[]) =>
+  `${images.length === 1 ? `${images[0]!.name} was` : `${images.length} images were`} left out: images and PDFs don’t open together. Once a PDF is open, the Add images tool adds pictures to it.`;
+/** The most lines about left-out files above an open document, so they never crowd it out. */
+const LEFT_OUT_LINES = 3;
 
 /** Whether text may be removed from the session's file (R2): null while it is checked. */
 export interface Removability {
@@ -196,13 +198,18 @@ export default function Workspace() {
    * PDF that enters the session is checked for removal (R2).
    */
   const open = async (list: File[]) => {
+    // Something dragged that isn't a file.
+    if (list.length === 0) return;
     const asPdfs = list.some(isPdf);
     const images = asPdfs ? list.filter((f) => !isPdf(f) && isImage(f)) : [];
     const { picked, refused } = pickFiles(
       list.filter((f) => !images.includes(f)),
       asPdfs ? isPdf : isImage,
     );
-    setRefused([...images.map((f) => imageLeftOut(f.name)), ...refused]);
+    const said = [...(images.length > 0 ? [imagesLeftOut(images)] : []), ...refused];
+    // With nothing to open, a file on its way in keeps what was said about the ones beside it.
+    const adds = picked.length === 0 && (opening || locked !== null);
+    setRefused((prev) => (adds ? [...prev, ...said] : said));
     setOpenError('');
     if (picked.length === 0) return;
     const n = ++opened.current;
@@ -454,6 +461,7 @@ export default function Workspace() {
                       opened.current++;
                       setLocked(null);
                       setPassword('');
+                      setRefused([]);
                       setOpening(false);
                       requestAnimationFrame(() =>
                         drop.current?.querySelector<HTMLElement>('input, button')?.focus(),
@@ -477,8 +485,8 @@ export default function Workspace() {
             )}
             {refused.length > 0 && (
               <ul className="refused" role="alert">
-                {refused.map((r) => (
-                  <li key={r}>{r}</li>
+                {refused.map((r, i) => (
+                  <li key={i}>{r}</li>
                 ))}
               </ul>
             )}
@@ -1208,9 +1216,14 @@ function Desk({
         <div className="notice ws-left-out">
           <div role="alert" aria-label="Files left out">
             <ul>
-              {leftOut.map((said, i) => (
-                <li key={i}>{said}</li>
-              ))}
+              {leftOut
+                .slice(0, leftOut.length > LEFT_OUT_LINES + 1 ? LEFT_OUT_LINES : undefined)
+                .map((said, i) => (
+                  <li key={i}>{said}</li>
+                ))}
+              {leftOut.length > LEFT_OUT_LINES + 1 && (
+                <li>{leftOut.length - LEFT_OUT_LINES} more files were left out.</li>
+              )}
             </ul>
           </div>
           <button

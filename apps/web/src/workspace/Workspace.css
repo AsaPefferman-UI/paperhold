@@ -66,16 +66,21 @@
     margin-left: auto;
   }
 
-  /* Files that didn't open with the one shown, until dismissed. Across the top, above the tools
-     on a phone too, where the pages start below the fold. */
+  /* Files that didn't open with the one shown, until dismissed. Above the document, and on a
+     phone above the tools, as the pages start below the fold there. */
   .notice.ws-left-out {
-    grid-column: 1 / -1;
     display: flex;
+    flex-wrap: wrap;
     align-items: flex-start;
-    justify-content: space-between;
     gap: var(--space-3);
     max-width: none;
     margin: 0;
+
+    /* Too narrow for both: the button goes under the words. */
+    & > [role='alert'] {
+      flex: 1 1 16rem;
+      min-width: 0;
+    }
 
     & ul {
       display: grid;
@@ -233,6 +238,12 @@
   @media (min-width: 56.01rem) {
     .workspace:has(> .ws-left-out) {
       grid-template-rows: auto minmax(0, 1fr);
+      row-gap: var(--space-3);
+
+      /* The tools and Download stay where they are. */
+      & > .ws-side {
+        grid-area: 1 / 2 / span 2;
+      }
     }
 
     .ws-panel {

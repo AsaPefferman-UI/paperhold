@@ -1086,7 +1086,7 @@ test('open: files left out of a mixed choice are named on the open document', as
   await expect(page.getByRole('heading', { name: 'Workspace: simple.pdf' })).toBeAttached();
   await expect(page.getByText('3 pages ·')).toBeVisible();
   await expect(leftOut.getByRole('listitem')).toHaveText([
-    /^photo\.jpg was left out: .* The Add images tool can add it to the open PDF\.$/,
+    /^photo\.jpg was left out: .* the Add images tool adds pictures to it\.$/,
     /^notes\.txt: /,
   ]);
   expect((await new AxeBuilder({ page }).include('.ws-left-out').analyze()).violations).toEqual([]);
@@ -1110,6 +1110,56 @@ test('open: files left out of a mixed choice are named on the open document', as
   await choice.setInputFiles(fixture('simple.pdf'));
   await expect(page.getByText('3 pages ·')).toBeVisible();
   await expect(leftOut).toHaveCount(0);
+});
+
+test('open: many files left out never crowd out the document', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await page.goto('/workspace');
+  const jpg = fixtureBytes('photo.jpg');
+  await page.getByLabel('Choose a PDF or drop it here').setInputFiles([
+    { name: 'simple.pdf', mimeType: 'application/pdf', buffer: fixtureBytes('simple.pdf') },
+    ...Array.from({ length: 25 }, (_, i) => ({
+      name: `photo-${i}.jpg`,
+      mimeType: 'image/jpeg',
+      buffer: jpg,
+    })),
+    ...Array.from({ length: 10 }, (_, i) => ({
+      name: `notes-${i}.txt`,
+      mimeType: 'text/plain',
+      buffer: Buffer.from('hi'),
+    })),
+  ]);
+  const lines = page.getByRole('alert', { name: 'Files left out' }).getByRole('listitem');
+  await expect(lines).toHaveText([
+    /^25 images were left out: /,
+    /^notes-0\.txt: /,
+    /^notes-1\.txt: /,
+    '8 more files were left out.',
+  ]);
+  await expect(page.getByText('3 pages ·')).toBeVisible();
+  expect((await page.locator('.ws-doc').boundingBox())!.height).toBeGreaterThan(300);
+  await expect(page.getByRole('button', { name: 'Download PDF' })).toBeInViewport({ ratio: 1 });
+});
+
+test('open: a password form keeps what was said, and Choose another file clears it', async ({
+  page,
+}) => {
+  await page.goto('/workspace');
+  const choice = page.getByLabel('Choose a PDF or drop it here');
+  await choice.setInputFiles([fixture('encrypted.pdf'), fixture('photo.jpg')]);
+  await expect(page.getByRole('heading', { name: /has a password$/ })).toBeVisible();
+  // Nothing to open in this choice: the first message stays beside the new one.
+  await choice.setInputFiles({
+    name: 'notes.txt',
+    mimeType: 'text/plain',
+    buffer: Buffer.from('hi'),
+  });
+  await expect(page.locator('.refused li')).toHaveText([
+    /^photo\.jpg was left out/,
+    /^notes\.txt: /,
+  ]);
+  await page.getByRole('button', { name: 'Choose another file' }).click();
+  await expect(page.locator('.refused')).toHaveCount(0);
 });
 
 test('merge: an added PDF read in more than one way turns removal off for the session', async ({

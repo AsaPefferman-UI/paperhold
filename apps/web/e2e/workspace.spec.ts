@@ -1072,6 +1072,46 @@ test('open: several PDFs open as one, and images open as a new PDF', async ({ pa
   await expect(page.getByText('2 pages ·')).toBeVisible();
 });
 
+test('open: files left out of a mixed choice are named on the open document', async ({ page }) => {
+  const text = { name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('hi') };
+  const choice = page.getByLabel('Choose a PDF or drop it here');
+  const leftOut = page.getByRole('alert', { name: 'Files left out' });
+  // From the home page, where one selection can hold anything.
+  await page.goto('/');
+  await choice.setInputFiles([
+    { name: 'photo.jpg', mimeType: 'image/jpeg', buffer: fixtureBytes('photo.jpg') },
+    { name: 'simple.pdf', mimeType: 'application/pdf', buffer: fixtureBytes('simple.pdf') },
+    text,
+  ]);
+  await expect(page.getByRole('heading', { name: 'Workspace: simple.pdf' })).toBeAttached();
+  await expect(page.getByText('3 pages ·')).toBeVisible();
+  await expect(leftOut.getByRole('listitem')).toHaveText([
+    /^photo\.jpg was left out: .* The Add images tool can add it to the open PDF\.$/,
+    /^notes\.txt: /,
+  ]);
+  expect((await new AxeBuilder({ page }).include('.ws-left-out').analyze()).violations).toEqual([]);
+  // On a phone it comes before the tools, not down by the pages.
+  await page.setViewportSize({ width: 375, height: 812 });
+  await expect(leftOut).toBeInViewport({ ratio: 1 });
+  const box = await page.locator('.ws-left-out').boundingBox();
+  const tools = await page.locator('.ws-tools').boundingBox();
+  expect(box!.y + box!.height).toBeLessThanOrEqual(tools!.y);
+  await page.getByRole('button', { name: 'Dismiss' }).click();
+  await expect(leftOut).toHaveCount(0);
+  await expect(panel(page)).toBeFocused();
+
+  // Closing the file takes the message with it, and the next file starts without one.
+  await page.getByRole('button', { name: 'Close file' }).click();
+  await choice.setInputFiles([fixture('simple.pdf'), fixture('photo.jpg')]);
+  await expect(leftOut).toContainText('photo.jpg');
+  await page.getByRole('button', { name: 'Close file' }).click();
+  await expect(choice).toBeAttached();
+  await expect(page.getByText('photo.jpg')).toHaveCount(0);
+  await choice.setInputFiles(fixture('simple.pdf'));
+  await expect(page.getByText('3 pages ·')).toBeVisible();
+  await expect(leftOut).toHaveCount(0);
+});
+
 test('merge: an added PDF read in more than one way turns removal off for the session', async ({
   page,
 }) => {

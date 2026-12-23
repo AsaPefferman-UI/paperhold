@@ -66,6 +66,31 @@
     margin-left: auto;
   }
 
+  /* Files that didn't open with the one shown, until dismissed. Across the top, above the tools
+     on a phone too, where the pages start below the fold. */
+  .notice.ws-left-out {
+    grid-column: 1 / -1;
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: var(--space-3);
+    max-width: none;
+    margin: 0;
+
+    & ul {
+      display: grid;
+      gap: var(--space-2);
+      margin: 0;
+      padding: 0;
+      list-style: none;
+      overflow-wrap: anywhere;
+    }
+
+    & .button {
+      flex: none;
+    }
+  }
+
   .ws-pages {
     list-style: none;
     margin: 0;
@@ -206,6 +231,10 @@
 
   /* Apply stays in reach at the foot of a long panel. */
   @media (min-width: 56.01rem) {
+    .workspace:has(> .ws-left-out) {
+      grid-template-rows: auto minmax(0, 1fr);
+    }
+
     .ws-panel {
       /* A scrollbar that appears must not move the signature pad between strokes. */
       scrollbar-gutter: stable;
@@ -409,6 +438,10 @@
 
     .ws-side {
       display: contents;
+    }
+
+    .notice.ws-left-out {
+      order: -3;
     }
 
     .ws-tools {

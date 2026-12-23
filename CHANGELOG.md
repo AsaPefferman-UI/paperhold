@@ -16,6 +16,9 @@ All notable changes to this project are documented here. The format is based on
 
 - **Edit PDF**: kept edits restored after or during a save could be deleted and lost.
   **Restore edits** now brings them back as unsaved changes, and they stay kept until saved.
+- **Workspace**: when files chosen or dropped together don't all open, the ones left out are named
+  above the open document. An image dropped with a PDF was left out without a word.
+- **Workspace**: notices had no box or spacing until Edit was opened.
 
 ### Security
 

@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { useFileOpen } from '../lib/fileOpen.ts';
 import { Link } from '../router.tsx';
 import { SITE } from '../site.ts';
-import { TOOL_GROUPS } from '../tools.ts';
+import { TOOL_GROUPS, TOOLS } from '../tools.ts';
 import { Icon } from './Icon.tsx';
 import { Logo } from './Logo.tsx';
 import { ThemeToggle } from './ThemeToggle.tsx';
@@ -9,19 +10,23 @@ import { UpdateBanner } from './UpdateBanner.tsx';
 import './Layout.css';
 
 /**
- * Manila band with one folder tab per tool group. Each tab opens a menu of its tools (the
- * disclosure pattern: a button and a list of links); a group of one tool is a plain link to it,
- * with no menu. The current tool's group tab joins the sheet below it.
+ * Manila band with folder tabs: a way to open a PDF in the workspace, one menu of every tool (the
+ * disclosure pattern: a button and lists of links) and the privacy page. The current page's tab
+ * joins the sheet below it. While the workspace has a file open the tabs are gone: its own tools
+ * are the only ones shown, and none of them closes the file.
  */
 export function Layout({ path, children }: { path: string; children: ReactNode }) {
   const nav = useRef<HTMLElement>(null);
-  const [open, setOpen] = useState<string | null>(null);
+  const menuButton = useRef<HTMLButtonElement>(null);
+  const [open, setOpen] = useState(false);
+  const fileOpen = useFileOpen();
+  const onTool = TOOLS.some((t) => t.path === path);
 
   // Close on a click or focus anywhere outside the tabs (choosing a tool closes it too).
   useEffect(() => {
-    if (open === null) return;
+    if (!open) return;
     const outside = (e: Event) => {
-      if (!nav.current?.contains(e.target as Node)) setOpen(null);
+      if (!nav.current?.contains(e.target as Node)) setOpen(false);
     };
     document.addEventListener('pointerdown', outside);
     document.addEventListener('focusin', outside);
@@ -32,10 +37,24 @@ export function Layout({ path, children }: { path: string; children: ReactNode }
   }, [open]);
 
   const onKeyDown = (e: KeyboardEvent<HTMLElement>) => {
-    if (e.key !== 'Escape' || open === null) return;
-    nav.current?.querySelector<HTMLButtonElement>(`[aria-controls="menu-${open}"]`)?.focus();
-    setOpen(null);
+    if (e.key !== 'Escape' || !open) return;
+    menuButton.current?.focus();
+    setOpen(false);
   };
+
+  const pageTab = (href: string, text: string, className = 'tab-link') => (
+    <li>
+      <Link
+        className={className}
+        href={href}
+        aria-current={path === href ? 'page' : undefined}
+        data-current={path === href || undefined}
+        onClick={() => setOpen(false)}
+      >
+        {text}
+      </Link>
+    </li>
+  );
 
   return (
     <>
@@ -47,71 +66,54 @@ export function Layout({ path, children }: { path: string; children: ReactNode }
           <Link className="wordmark" href="/" aria-current={path === '/' ? 'page' : undefined}>
             <Logo />
           </Link>
-          <nav aria-label="Tools" ref={nav} onKeyDown={onKeyDown}>
-            <ul className="tabs">
-              <li className="tab-group">
-                <Link
-                  className="tab-link"
-                  href="/workspace"
-                  aria-current={path === '/workspace' ? 'page' : undefined}
-                  data-current={path === '/workspace' || undefined}
-                  onClick={() => setOpen(null)}
-                >
-                  <TabLabel text="Workspace" />
-                </Link>
-              </li>
-              {TOOL_GROUPS.map((g, i) => {
-                const id = `menu-${i}`;
-                const expanded = open === String(i);
-                const current = g.tools.some((t) => t.path === path);
-                const [only] = g.tools;
-                if (g.tools.length === 1 && only) {
-                  return (
-                    <li key={g.title} className="tab-group">
-                      <Link
-                        className="tab-link"
-                        href={only.path}
-                        aria-current={current ? 'page' : undefined}
-                        data-current={current || undefined}
-                        onClick={() => setOpen(null)}
-                      >
-                        <TabLabel text={g.tab} />
-                      </Link>
-                    </li>
-                  );
-                }
-                return (
-                  <li key={g.title} className="tab-group">
-                    <button
-                      type="button"
-                      className="tab-link"
-                      aria-expanded={expanded}
-                      aria-controls={id}
-                      data-current={current || undefined}
-                      onClick={() => setOpen(expanded ? null : String(i))}
-                    >
-                      <TabLabel text={g.tab} />
-                      <Icon name="chevronDown" size={16} />
-                    </button>
-                    <ul className="tab-menu" id={id} hidden={!expanded}>
-                      {g.tools.map((t) => (
-                        <li key={t.path}>
-                          <Link
-                            className="tab-menu-link"
-                            href={t.path}
-                            aria-current={path === t.path ? 'page' : undefined}
-                            onClick={() => setOpen(null)}
-                          >
-                            {t.name}
-                          </Link>
-                        </li>
+          {!fileOpen && (
+            <nav aria-label="Main" ref={nav} onKeyDown={onKeyDown}>
+              <ul className="tabs">
+                {pageTab('/workspace', 'Open a PDF', 'tab-link tab-open')}
+                <li>
+                  <button
+                    ref={menuButton}
+                    type="button"
+                    className="tab-link"
+                    aria-expanded={open}
+                    aria-controls="all-tools"
+                    data-current={onTool || undefined}
+                    onClick={() => setOpen(!open)}
+                  >
+                    All tools
+                    <Icon name="chevronDown" size={16} />
+                  </button>
+                  <div className="tab-menu" id="all-tools" hidden={!open}>
+                    {/* Only while open: a hidden list named Pages or Password would share its name
+                        with a tool's own field. */}
+                    {open &&
+                      TOOL_GROUPS.map((g, i) => (
+                        <div key={g.title}>
+                          <p className="tab-menu-title" id={`all-tools-${i}`}>
+                            {g.title}
+                          </p>
+                          <ul aria-labelledby={`all-tools-${i}`}>
+                            {g.tools.map((t) => (
+                              <li key={t.path}>
+                                <Link
+                                  className="tab-menu-link"
+                                  href={t.path}
+                                  aria-current={path === t.path ? 'page' : undefined}
+                                  onClick={() => setOpen(false)}
+                                >
+                                  {t.name}
+                                </Link>
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
                       ))}
-                    </ul>
-                  </li>
-                );
-              })}
-            </ul>
-          </nav>
+                  </div>
+                </li>
+                {pageTab('/privacy', 'Is it private?')}
+              </ul>
+            </nav>
+          )}
           <ThemeToggle />
         </div>
       </header>
@@ -127,21 +129,5 @@ export function Layout({ path, children }: { path: string; children: ReactNode }
         </p>
       </footer>
     </>
-  );
-}
-
-/**
- * A group tab's label. On narrow screens only its first word shows ("Sign" for "Sign &
- * secure"), so all five tabs fit the row; the rest stays for screen readers, so the name still
- * contains the word shown.
- */
-function TabLabel({ text }: { text: string }) {
-  const space = text.indexOf(' ');
-  if (space < 0) return <>{text}</>;
-  return (
-    <span>
-      {text.slice(0, space)}
-      <span className="tab-label-more">{text.slice(space)}</span>
-    </span>
   );
 }

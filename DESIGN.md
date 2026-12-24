@@ -37,9 +37,11 @@ icons, Open Graph images and the landing screenshot are regenerated from them wi
 
 ## Components
 
-- **Band and folder tabs**: the header is the folder edge; each tool group is a tab that opens a
-  menu of its tools (a disclosure: button plus links, Escape closes); the current tool's group tab
-  takes the ground colour and joins the page below it.
+- **Band and folder tabs**: the header is the folder edge. It holds **Open a PDF** (a solid ink
+  button, to the workspace), **All tools** (a disclosure: button plus grouped links, Escape closes)
+  and **Is it private?**. The current page's tab takes the ground colour and joins the page below
+  it. While the workspace has a file open only the logo and theme button stay, so there is one list
+  of tools and none of it closes the file.
 - **Sheet**: white work area with hairline edge and soft shadow; one per step ("1. Add PDFs",
   "2. Merge"). On screens 64rem and wider the steps sit side by side and the run step is sticky.
 - **Drop sheet**: a real file input styled as a dashed manila pocket; focus ring on the pocket.

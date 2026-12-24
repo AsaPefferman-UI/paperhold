@@ -232,7 +232,9 @@ test('edit: Alt+arrow keys resize and never go Back or Forward', async ({ page }
 test('edit: asks before leaving with unsaved edits', async ({ page }) => {
   // Arrive from the home page through the header, so Back has somewhere to go.
   await page.goto('/');
-  await page.getByRole('navigation', { name: 'Tools' }).getByRole('link', { name: 'Edit' }).click();
+  const nav = page.getByRole('navigation', { name: 'Main' });
+  await nav.getByRole('button', { name: 'All tools' }).click();
+  await nav.getByRole('link', { name: 'Edit PDF' }).click();
   await page.getByLabel(PICK).setInputFiles(fixture('simple.pdf'));
   await place(page, 'Ellipse');
   const link = page.locator('header a.wordmark');

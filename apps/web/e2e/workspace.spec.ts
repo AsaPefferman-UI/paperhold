@@ -523,13 +523,62 @@ test('edit: a cover is never called a removal, and the download says so', async 
   await expect(page.getByRole('group', { name: 'Add to this page' })).toHaveCount(0);
 });
 
+/** The logo: with a file open, the header's only way out. */
+const homeLink = (page: Page) => page.locator('header a.wordmark');
+
+test('with a file open the header has no tools, and leaving asks first', async ({ page }) => {
+  await page.goto('/workspace');
+  const nav = page.getByRole('navigation', { name: 'Main' });
+  await expect(nav).toBeVisible();
+  await page.getByLabel('Choose a PDF or drop it here').setInputFiles(fixture('simple.pdf'));
+  await expect(page.getByRole('heading', { name: 'Workspace: simple.pdf' })).toBeAttached();
+  await expect(nav).toHaveCount(0);
+  await expect(page.getByRole('banner').getByRole('link')).toHaveCount(1);
+  await expect(page.getByRole('button', { name: /^Switch to/ })).toBeVisible();
+
+  // Nothing changed yet, but the file would still close.
+  let asked = '';
+  page.once('dialog', (d) => {
+    asked = d.message();
+    void d.dismiss();
+  });
+  await homeLink(page).click();
+  expect(asked).toContain('The open file will close');
+  await expect(page).toHaveURL(/\/workspace$/);
+  await expect(page.getByText('3 pages ·')).toBeVisible();
+
+  // Closing the file brings the tabs back, and then nothing asks.
+  await page.getByRole('button', { name: 'Close file' }).click();
+  await expect(nav).toBeVisible();
+  await homeLink(page).click();
+  await expect(page).toHaveURL(/\/$/);
+  await expect(nav).toBeVisible();
+});
+
+test('leaving a PDF made from several files says it is the only copy', async ({ page }) => {
+  await page.goto('/workspace');
+  await page
+    .getByLabel('Choose a PDF or drop it here')
+    .setInputFiles([fixture('simple.pdf'), fixture('simple.pdf')]);
+  await expect(page.getByText('6 pages ·')).toBeVisible();
+  let asked = '';
+  page.once('dialog', (d) => {
+    asked = d.message();
+    void d.accept();
+  });
+  await homeLink(page).click();
+  await expect(page).toHaveURL(/\/$/);
+  expect(asked).toContain('kept only on this page');
+  await expect(page.getByRole('navigation', { name: 'Main' })).toBeVisible();
+});
+
 test('asks before leaving with answers that were never applied', async ({ page }) => {
   await page.goto('/workspace');
   await page.getByLabel('Choose a PDF or drop it here').setInputFiles(fixture('acroform.pdf'));
   await toolButton(page, 'Fill form').click();
   await page.getByLabel('full_name, on page 1').fill('Ada');
   const asked = page.waitForEvent('dialog');
-  const click = page.getByRole('link', { name: 'Edit', exact: true }).click();
+  const click = homeLink(page).click();
   await (await asked).dismiss();
   await click;
   await expect(page).toHaveURL((url) => url.pathname === '/workspace');
@@ -543,7 +592,7 @@ test('asks before leaving with changes', async ({ page }) => {
   await page.getByRole('button', { name: 'Apply' }).click();
   await expect(page.getByText('Changes (1)')).toBeVisible();
   page.once('dialog', (d) => void d.dismiss());
-  await page.getByRole('link', { name: 'Edit', exact: true }).click();
+  await homeLink(page).click();
   await expect(page).toHaveURL(/\/workspace$/);
   await expect(page.getByText('Changes (1)')).toBeVisible();
 });
@@ -596,7 +645,7 @@ for (const width of [1280, 320]) {
 test('every header tab fits the screen, down to 320px', async ({ page }) => {
   await page.goto('/workspace');
   const tabs = page.getByRole('banner').locator('.tab-link');
-  await expect(tabs).toHaveCount(5);
+  await expect(tabs).toHaveCount(3);
   for (const width of [
     320, 340, 360, 375, 390, 400, 412, 430, 441, 480, 520, 545, 600, 641, 768, 800, 808, 900,
   ]) {
@@ -648,7 +697,7 @@ test('asks before leaving with a signature that was never applied', async ({ pag
   await page.getByRole('radio', { name: 'Type' }).check();
   await page.getByLabel('Your name').fill('Ada Lovelace');
   page.once('dialog', (d) => void d.dismiss());
-  await page.getByRole('link', { name: 'Edit', exact: true }).click();
+  await homeLink(page).click();
   await expect(page).toHaveURL(/\/workspace$/);
 });
 
@@ -1501,8 +1550,8 @@ test('closing the file, or leaving, lets go of every page picture', async ({ pag
   await page.getByLabel('Choose a PDF or drop it here').setInputFiles(fixture('simple.pdf'));
   await expect(page.getByRole('img', { name: 'Page 3' })).toBeVisible();
   await expect.poll(live).toBe(3);
-  await page.getByRole('link', { name: 'Edit', exact: true }).click();
-  await expect(page).toHaveURL(/\/edit$/);
+  await homeLink(page).click();
+  await expect(page).toHaveURL(/\/$/);
   await expect.poll(live).toBe(0);
 });
 

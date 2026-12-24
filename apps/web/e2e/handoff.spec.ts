@@ -54,6 +54,46 @@ test('a result opens in another tool and chains', async ({ page }) => {
   await expect(page.getByText('simple-organized.pdf', { exact: true })).toHaveCount(0);
 });
 
+test('a result opens in the workspace, and is still there after its file is closed', async ({
+  page,
+}) => {
+  await page.goto('/organize');
+  await page.getByLabel('Choose a PDF or drop it here').setInputFiles(fixture('simple.pdf'));
+  await page.getByRole('button', { name: 'Delete page 2' }).press('Enter');
+  await page.getByRole('button', { name: 'Save PDF' }).click();
+  await expect(page.getByText(DONE)).toBeVisible();
+  await page.getByText('Open in another tool').click();
+  const menu = page.getByRole('list', { name: 'Open simple-organized.pdf in' });
+  // Offered first.
+  await expect(menu.getByRole('link').first()).toHaveAttribute('href', '/workspace');
+  await menu.getByRole('link').first().click();
+  await expect(page).toHaveURL(/\/workspace$/);
+  await expect(
+    page.getByRole('heading', { name: 'Workspace: simple-organized.pdf' }),
+  ).toBeAttached();
+  await expect(page.getByText('2 pages ·')).toBeVisible();
+
+  let asked = '';
+  page.once('dialog', (d) => {
+    asked = d.message();
+    void d.dismiss();
+  });
+  await page.getByRole('banner').getByRole('link').click();
+  expect(asked).toContain('kept only on this page');
+
+  await page.getByRole('button', { name: 'Close file' }).click();
+  const pending = page.waitForEvent('download');
+  await page.getByRole('link', { name: 'Download simple-organized.pdf' }).click();
+  const pdf = await PDFDocument.load(readFileSync(await (await pending).path()));
+  expect(pdf.getPageCount()).toBe(2);
+  // Another file takes its place.
+  await page.getByLabel('Choose a PDF or drop it here').setInputFiles(fixture('simple.pdf'));
+  await expect(page.getByText('3 pages ·')).toBeVisible();
+  await page.getByRole('button', { name: 'Close file' }).click();
+  await expect(page.getByLabel('Choose a PDF or drop it here')).toBeAttached();
+  await expect(page.getByRole('link', { name: /^Download simple/ })).toHaveCount(0);
+});
+
 // The page that made the result is gone, so a tool that can't use the file must still give it back.
 test('a result handed to a tool that can’t use it can still be downloaded', async ({ page }) => {
   await page.goto('/organize');

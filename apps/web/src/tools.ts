@@ -307,17 +307,14 @@ export const TOOLS: readonly ToolMeta[] = [
   },
 ];
 
-/** How tools are grouped, on the home index and in the header menus. Every tool is in one group. */
+/** How tools are grouped, on the home index and in the header's menu. Every tool is in one group. */
 export interface ToolGroup {
   title: string;
-  /** Label on the header's folder tab. */
-  tab: string;
   tools: readonly ToolMeta[];
 }
 
-const group = (title: string, tab: string, paths: readonly ToolMeta['path'][]): ToolGroup => ({
+const group = (title: string, paths: readonly ToolMeta['path'][]): ToolGroup => ({
   title,
-  tab,
   tools: paths.map((p) => {
     const tool = TOOLS.find((t) => t.path === p);
     if (!tool) throw new Error(`Unknown tool in group ${title}: ${p}`);
@@ -326,10 +323,10 @@ const group = (title: string, tab: string, paths: readonly ToolMeta['path'][]): 
 });
 
 export const TOOL_GROUPS: readonly ToolGroup[] = [
-  group('Edit', 'Edit', ['/edit']),
-  group('Arrange', 'Arrange', ['/merge', '/split', '/organize', '/page-numbers', '/watermark']),
-  group('Convert', 'Convert', ['/compress', '/images-to-pdf', '/pdf-to-images', '/ocr']),
-  group('Sign and secure', 'Sign & secure', ['/fill-form', '/sign', '/protect', '/unlock']),
+  group('Edit and sign', ['/edit', '/fill-form', '/sign', '/watermark', '/page-numbers']),
+  group('Pages', ['/organize', '/merge', '/split']),
+  group('Convert and compress', ['/compress', '/images-to-pdf', '/pdf-to-images', '/ocr']),
+  group('Password', ['/protect', '/unlock']),
 ];
 
 /** Non-tool pages with their own route, title, and description (for SEO and the sitemap). */

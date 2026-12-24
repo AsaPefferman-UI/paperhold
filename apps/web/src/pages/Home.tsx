@@ -10,13 +10,13 @@ import { PAGES, TOOL_GROUPS, type ToolGroup } from '../tools.ts';
 import '../landing.css';
 
 /**
- * Which tool groups share a white box on the index, in order. Edit has a single tool, so Sign and
- * secure sits below it in the same box. Any group not listed gets a box of its own.
+ * Which tool groups share a white box on the index, in order. Password has only two tools, so it
+ * sits below Pages in the same box. Any group not listed gets a box of its own.
  */
 const BOXES: readonly (readonly string[])[] = [
-  ['Edit', 'Sign and secure'],
-  ['Arrange'],
-  ['Convert'],
+  ['Edit and sign'],
+  ['Pages', 'Password'],
+  ['Convert and compress'],
 ];
 
 const indexBoxes: ToolGroup[][] = (() => {

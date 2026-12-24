@@ -5,8 +5,8 @@ import {
   route,
   setHandoff,
   setPicked,
+  takeForWorkspace,
   takeHandoff,
-  takePicked,
 } from './handoff.ts';
 
 const at = (pathname: string) => {
@@ -68,10 +68,13 @@ describe('handoff', () => {
     at('/workspace');
     setPicked([file('a.pdf'), file('b.pdf')], '/workspace');
     expect(takeHandoff()).toBeNull();
-    expect(takePicked()).toBeNull();
+    expect(takeForWorkspace()).toBeNull();
     setPicked([file('a.pdf'), file('b.pdf')], '/workspace');
-    expect(takePicked()?.map((f) => f.name)).toEqual(['a.pdf', 'b.pdf']);
-    setHandoff(file('b.pdf'), '/workspace');
-    expect(takePicked()).toBeNull();
+    expect(takeForWorkspace()?.files.map((f) => f.name)).toEqual(['a.pdf', 'b.pdf']);
+    // A tool's result comes marked as one: there is no copy of it on the device.
+    const b = file('b.pdf');
+    setHandoff(b, '/workspace');
+    expect(takeForWorkspace()).toEqual({ files: [b], result: b });
+    expect(takeForWorkspace()).toBeNull();
   });
 });

@@ -6,6 +6,17 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Changed
+
+- **Header**: now **Open a PDF** (the workspace), **All tools** (one menu of every tool, in groups)
+  and **Is it private?** (the privacy page), in full on phones too. It replaces the Workspace, Edit,
+  Arrange, Convert and Sign & secure tabs.
+- **Tool groups**, in the header and on the home page: Edit and sign, Pages, Convert and compress,
+  and Password.
+- **Workspace**: while a file is open the header shows only the logo and the theme button, and
+  leaving the page asks first even when nothing was changed.
+- **Open in another tool** offers the workspace first.
+
 ## [1.7.1] - 2026-12-24
 
 ### Changed

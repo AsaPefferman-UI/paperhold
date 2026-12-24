@@ -1,8 +1,9 @@
 import { formatBytes } from '@pdf-tools/core';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { pickFiles, type PickedFile } from '../lib/files.ts';
 import { takeHandoff } from '../lib/handoff.ts';
 import { FileDrop } from './FileDrop.tsx';
+import { HandedFile } from './HandedFile.tsx';
 import { Icon } from './Icon.tsx';
 import './FileList.css';
 
@@ -15,13 +16,6 @@ interface Props {
   onChange: (file: PickedFile | null) => void;
 }
 
-/** An object URL for a file while it is shown, or null. */
-function useFileUrl(file: File | null): string | null {
-  const url = useMemo(() => (file ? URL.createObjectURL(file) : null), [file]);
-  useEffect(() => () => void (url && URL.revokeObjectURL(url)), [url]);
-  return url;
-}
-
 /** Pick exactly one file; once picked, show it as a tabbed sheet with a way to replace it. */
 export function SingleFile({ accept, isAccepted, label, hint, file, onChange }: Props) {
   const [refused, setRefused] = useState<string[]>([]);
@@ -29,7 +23,6 @@ export function SingleFile({ accept, isAccepted, label, hint, file, onChange }: 
   // downloadable here until another file takes its place, even if this tool can't use it.
   const [handed, setHanded] = useState<File | null>(null);
   const keep = handed && (!file || file.file === handed) ? handed : null;
-  const keepUrl = useFileUrl(keep);
   const add = (list: File[]) => {
     const result = pickFiles(list.slice(0, 1), isAccepted);
     setRefused(result.refused);
@@ -78,17 +71,7 @@ export function SingleFile({ accept, isAccepted, label, hint, file, onChange }: 
       ) : (
         <FileDrop accept={accept} multiple={false} label={label} hint={hint} onFiles={add} />
       )}
-      {keep && keepUrl && (
-        <div className="cluster">
-          <a className="button button-quiet" href={keepUrl} download={keep.name}>
-            <Icon name="download" /> Download {keep.name}
-          </a>
-          <span className="hint">
-            The file from the tool before, without anything done here. Download it if you still need
-            it.
-          </span>
-        </div>
-      )}
+      {keep && <HandedFile file={keep} />}
       {refused.length > 0 && (
         <ul className="refused" role="alert">
           {refused.map((r) => (

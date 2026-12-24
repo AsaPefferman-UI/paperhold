@@ -16,7 +16,11 @@ export function OpenIn({ files }: { files: DownloadableFile[] }) {
   if (files.length !== 1 || !only || only.blob.type !== 'application/pdf' || path === '/protect') {
     return null;
   }
-  const targets = TOOLS.filter((t) => OPEN_IN_TOOLS.includes(t.path) && t.path !== path);
+  // The workspace first: it takes the file through several tools without opening it again.
+  const targets: { path: string; name: string }[] = [
+    { path: '/workspace', name: 'Workspace (use several tools)' },
+    ...TOOLS.filter((t) => OPEN_IN_TOOLS.includes(t.path) && t.path !== path),
+  ];
   const open = (to: string) => {
     setHandoff(new File([only.blob], only.name, { type: only.blob.type }), to);
     navigate(to);

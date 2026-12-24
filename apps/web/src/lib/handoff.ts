@@ -41,9 +41,11 @@ export function takeHandoff(): File | null {
   return take()?.result ?? null;
 }
 
-/** The same, for files picked from the device. */
-export function takePicked(): File[] | null {
-  return take()?.picked ?? null;
+/** For the workspace, which takes both: files picked from the device, or another tool's result. */
+export function takeForWorkspace(): { files: File[]; result: File | null } | null {
+  const held = take();
+  if (held?.result) return { files: [held.result], result: held.result };
+  return held?.picked ? { files: held.picked, result: null } : null;
 }
 
 export function clearHandoff(): void {

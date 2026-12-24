@@ -25,9 +25,11 @@ import { Icon } from '../components/Icon.tsx';
 import { OpenPdfDrop } from '../components/OpenPdfDrop.tsx';
 import { PageGrid, type PageItem } from '../components/PageGrid.tsx';
 import { ToolIcon } from '../components/ToolIcon.tsx';
+import { HandedFile } from '../components/HandedFile.tsx';
 import { startBusy } from '../lib/busy.ts';
 import { isImage, isPdf, pickFiles } from '../lib/files.ts';
-import { takePicked } from '../lib/handoff.ts';
+import { useMarkFileOpen } from '../lib/fileOpen.ts';
+import { takeForWorkspace } from '../lib/handoff.ts';
 import { useThumbnails } from '../lib/useThumbnails.ts';
 import { setLeaveGuard } from '../router.tsx';
 import { SITE } from '../site.ts';
@@ -129,6 +131,12 @@ const naturalOrder = (count: number): PageItem[] =>
 
 const LEAVE_MESSAGE =
   'Leave the workspace? Your changes are kept only on this page and will be lost unless you download the PDF first.';
+/** Nothing to lose but the place: the file is still on the device. */
+const LEAVE_UNCHANGED =
+  'Leave the workspace? The open file will close, and you would have to open it again.';
+/** Unchanged, but made here or by another tool, so there is no copy on the device. */
+const LEAVE_ONLY_COPY =
+  'Leave the workspace? This PDF is kept only on this page and will be lost unless you download it first.';
 const SIGNED_LOCK = 'Signing is the last change. Undo the signature to change the document again.';
 /** The same words again still change the live region, so they are read out again. */
 const again = (said: string) => (was: string) => (was === said ? `${said}\u00a0` : said);
@@ -183,6 +191,11 @@ export default function Workspace() {
   // that saves the file again could launder one that readers disagree on.
   const [removable, setRemovable] = useState<Removability>({ ok: null, reason: '' });
   const opened = useRef(0);
+  // Another tool's result, only in memory: downloadable from here until another file's pages show.
+  const [handed, setHanded] = useState<File | null>(null);
+  const handedIsOpen = useRef(false);
+  // The file open is not one on the device: a result handed over, or made from several files.
+  const [onlyCopy, setOnlyCopy] = useState(false);
 
   const [opening, setOpening] = useState(false);
   const [openError, setOpenError] = useState('');
@@ -195,11 +208,13 @@ export default function Workspace() {
 
   /**
    * Open one PDF; several PDFs, combined into one first; or images, made into a PDF first. Each
-   * PDF that enters the session is checked for removal (R2).
+   * PDF that enters the session is checked for removal (R2). `from` is a result handed over.
    */
-  const open = async (list: File[]) => {
+  const open = async (list: File[], from: File | null = null) => {
     // Something dragged that isn't a file.
     if (list.length === 0) return;
+    // Before anything can refuse it: the page that made it is gone.
+    if (from) setHanded(from);
     const asPdfs = list.some(isPdf);
     const images = asPdfs ? list.filter((f) => !isPdf(f) && isImage(f)) : [];
     const { picked, refused } = pickFiles(
@@ -213,6 +228,8 @@ export default function Workspace() {
     setOpenError('');
     if (picked.length === 0) return;
     const n = ++opened.current;
+    handedIsOpen.current = from !== null;
+    setOnlyCopy(from !== null || !asPdfs || picked.length > 1);
     setLocked(null);
     setPassword('');
     setOpening(true);
@@ -364,14 +381,19 @@ export default function Workspace() {
     }
   };
 
-  // Files picked on the home page open straight away. In a microtask,
+  /** The open file can be read. One that couldn't be must not cost the result handed over. */
+  const onReadable = useCallback(() => {
+    if (!handedIsOpen.current) setHanded(null);
+  }, []);
+
+  // Files picked on the home page, or another tool's result, open straight away. In a microtask,
   // so StrictMode's first, discarded mount doesn't take it.
   useEffect(() => {
     let live = true;
     queueMicrotask(() => {
       if (!live) return;
-      const handed = takePicked();
-      if (handed) void open(handed);
+      const given = takeForWorkspace();
+      if (given) void open(given.files, given.result);
     });
     return () => {
       live = false;
@@ -391,6 +413,8 @@ export default function Workspace() {
           onRefused={(reason) => setRemovable({ ok: false, reason })}
           leftOut={refused}
           onLeftOutSeen={() => setRefused([])}
+          onlyCopy={onlyCopy}
+          onReadable={onReadable}
           onClose={() => {
             opened.current++;
             setRefused([]);
@@ -473,6 +497,7 @@ export default function Workspace() {
                 </div>
               </form>
             )}
+            {handed && !opening && <HandedFile file={handed} />}
             {/* Mounted before it says anything, so the words are read out. */}
             <p className="hint" role="status">
               {opening ? 'Opening…' : ''}
@@ -507,6 +532,10 @@ interface DeskProps {
   /** Files chosen with the open one that didn't open, each with the reason. */
   leftOut: string[];
   onLeftOutSeen: () => void;
+  /** The file as opened is nowhere on the device. */
+  onlyCopy: boolean;
+  /** Its pages are shown, so it opened. Must be stable. */
+  onReadable: () => void;
   onClose: () => void;
 }
 
@@ -519,14 +548,21 @@ function Desk({
   onRefused,
   leftOut,
   onLeftOutSeen,
+  onlyCopy,
+  onReadable,
   onClose,
 }: DeskProps) {
+  useMarkFileOpen();
   const version = current(history);
   const file = useMemo(
     () => new File([version.bytes as Uint8Array<ArrayBuffer>], name, { type: 'application/pdf' }),
     [version, name],
   );
   const thumbs = useThumbnails(file, PAGE_WIDTH, true);
+  const readable = thumbs.pageCount !== null;
+  useEffect(() => {
+    if (readable) onReadable();
+  }, [readable, onReadable]);
   // The pages shown are an earlier version's while the new one draws.
   const fresh = thumbs.current === true;
   const [chosen, setChosen] = useState<PanelTool | null>(null);
@@ -907,7 +943,7 @@ function Desk({
     rearranged && 'the new page order',
   ].filter((x) => x !== false);
 
-  // Leaving loses the versions, and anything not applied: ask first.
+  // Leaving closes the file, and loses the versions and anything not applied: ask first.
   const pending =
     form.pending ||
     signing.pending ||
@@ -916,18 +952,17 @@ function Desk({
     rearranged ||
     edits.count > 0;
   const unsaved = history.versions.length > 1 || pending;
+  const leaveMessage = unsaved ? LEAVE_MESSAGE : onlyCopy ? LEAVE_ONLY_COPY : LEAVE_UNCHANGED;
+  useEffect(() => setLeaveGuard(() => leaveMessage), [leaveMessage]);
+  // Closing or reloading the tab asks only when there are changes.
   useEffect(() => {
     if (!unsaved) return;
-    const remove = setLeaveGuard(() => LEAVE_MESSAGE);
     const onBeforeUnload = (e: BeforeUnloadEvent) => {
       e.preventDefault();
       e.returnValue = ''; // older browsers prompt only when this is set
     };
     window.addEventListener('beforeunload', onBeforeUnload);
-    return () => {
-      remove();
-      window.removeEventListener('beforeunload', onBeforeUnload);
-    };
+    return () => window.removeEventListener('beforeunload', onBeforeUnload);
   }, [unsaved]);
   const close = () => {
     const question = LEAVE_MESSAGE.replace('Leave the workspace', 'Close this file');

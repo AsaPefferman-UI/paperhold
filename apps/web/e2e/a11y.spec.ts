@@ -27,6 +27,24 @@ for (const path of [...PAGES.map((p) => p.path), ...TOOLS.map((t) => t.path), '/
   });
 }
 
+for (const theme of ['light', 'dark']) {
+  for (const width of [1280, 320]) {
+    test(`no axe violations or sideways scroll with the tools menu open, ${theme}, ${width}px`, async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width, height: 800 });
+      await page.goto('/merge');
+      if (theme === 'dark') await page.getByRole('button', { name: 'Switch to dark mode' }).click();
+      await page.getByRole('button', { name: 'All tools' }).click();
+      await expect(page.locator('#all-tools')).toBeVisible();
+      await expectNoAxeViolations(page);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(
+        width,
+      );
+    });
+  }
+}
+
 test('no axe violations on merge with files and a result', async ({ page }) => {
   await page.goto('/merge');
   await page

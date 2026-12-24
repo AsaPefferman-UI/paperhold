@@ -191,8 +191,9 @@ export default function Workspace() {
   // that saves the file again could launder one that readers disagree on.
   const [removable, setRemovable] = useState<Removability>({ ok: null, reason: '' });
   const opened = useRef(0);
-  // Another tool's result, only in memory: downloadable from here until another file opens.
+  // Another tool's result, only in memory: downloadable from here until another file's pages show.
   const [handed, setHanded] = useState<File | null>(null);
+  const handedIsOpen = useRef(false);
   // The file open is not one on the device: a result handed over, or made from several files.
   const [onlyCopy, setOnlyCopy] = useState(false);
 
@@ -212,6 +213,8 @@ export default function Workspace() {
   const open = async (list: File[], from: File | null = null) => {
     // Something dragged that isn't a file.
     if (list.length === 0) return;
+    // Before anything can refuse it: the page that made it is gone.
+    if (from) setHanded(from);
     const asPdfs = list.some(isPdf);
     const images = asPdfs ? list.filter((f) => !isPdf(f) && isImage(f)) : [];
     const { picked, refused } = pickFiles(
@@ -225,9 +228,8 @@ export default function Workspace() {
     setOpenError('');
     if (picked.length === 0) return;
     const n = ++opened.current;
-    const result = picked.length === 1 && picked[0]!.file === from ? from : null;
-    setHanded(result);
-    setOnlyCopy(result !== null || !asPdfs || picked.length > 1);
+    handedIsOpen.current = from !== null;
+    setOnlyCopy(from !== null || !asPdfs || picked.length > 1);
     setLocked(null);
     setPassword('');
     setOpening(true);
@@ -379,6 +381,11 @@ export default function Workspace() {
     }
   };
 
+  /** The open file can be read. One that couldn't be must not cost the result handed over. */
+  const onReadable = useCallback(() => {
+    if (!handedIsOpen.current) setHanded(null);
+  }, []);
+
   // Files picked on the home page, or another tool's result, open straight away. In a microtask,
   // so StrictMode's first, discarded mount doesn't take it.
   useEffect(() => {
@@ -407,6 +414,7 @@ export default function Workspace() {
           leftOut={refused}
           onLeftOutSeen={() => setRefused([])}
           onlyCopy={onlyCopy}
+          onReadable={onReadable}
           onClose={() => {
             opened.current++;
             setRefused([]);
@@ -526,6 +534,8 @@ interface DeskProps {
   onLeftOutSeen: () => void;
   /** The file as opened is nowhere on the device. */
   onlyCopy: boolean;
+  /** Its pages are shown, so it opened. Must be stable. */
+  onReadable: () => void;
   onClose: () => void;
 }
 
@@ -539,6 +549,7 @@ function Desk({
   leftOut,
   onLeftOutSeen,
   onlyCopy,
+  onReadable,
   onClose,
 }: DeskProps) {
   useMarkFileOpen();
@@ -548,6 +559,10 @@ function Desk({
     [version, name],
   );
   const thumbs = useThumbnails(file, PAGE_WIDTH, true);
+  const readable = thumbs.pageCount !== null;
+  useEffect(() => {
+    if (readable) onReadable();
+  }, [readable, onReadable]);
   // The pages shown are an earlier version's while the new one draws.
   const fresh = thumbs.current === true;
   const [chosen, setChosen] = useState<PanelTool | null>(null);

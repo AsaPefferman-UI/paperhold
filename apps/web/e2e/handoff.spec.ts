@@ -94,6 +94,62 @@ test('a result opens in the workspace, and is still there after its file is clos
   await expect(page.getByRole('link', { name: /^Download simple/ })).toHaveCount(0);
 });
 
+/** Make a two-page PDF with Organize, then choose the workspace for it. */
+async function organizeIntoWorkspace(page: Page) {
+  await page.goto('/organize');
+  await page.getByLabel('Choose a PDF or drop it here').setInputFiles(fixture('simple.pdf'));
+  await page.getByRole('button', { name: 'Delete page 2' }).press('Enter');
+  await page.getByRole('button', { name: 'Save PDF' }).click();
+  await expect(page.getByText(DONE)).toBeVisible();
+  await page.getByText('Open in another tool').click();
+  await page.getByRole('link', { name: 'Workspace (use several tools)' }).click();
+  await expect(page).toHaveURL(/\/workspace$/);
+}
+
+test('a result in the workspace outlasts files that don’t open there', async ({ page }) => {
+  await organizeIntoWorkspace(page);
+  await page.getByRole('button', { name: 'Close file' }).click();
+  const drop = page.getByLabel('Choose a PDF or drop it here');
+  const link = page.getByRole('link', { name: 'Download simple-organized.pdf' });
+  await expect(link).toBeVisible();
+
+  await drop.setInputFiles({
+    name: 'damaged.pdf',
+    mimeType: 'application/pdf',
+    buffer: Buffer.from('%PDF-1.7 nothing else'),
+  });
+  await expect(page.getByText('This PDF is damaged or is not a PDF')).toBeVisible();
+  await page.getByRole('button', { name: 'Close file' }).click();
+  await expect(link).toBeVisible();
+
+  // Waiting for a password that is never given.
+  await drop.setInputFiles(fixture('encrypted.pdf'));
+  await expect(page.getByRole('heading', { name: /has a password$/ })).toBeVisible();
+  await page.getByRole('button', { name: 'Choose another file' }).click();
+  const pending = page.waitForEvent('download');
+  await link.click();
+  const pdf = await PDFDocument.load(readFileSync(await (await pending).path()));
+  expect(pdf.getPageCount()).toBe(2);
+});
+
+test('a result too large for the workspace can still be downloaded', async ({ page }) => {
+  // Only the size is made up: the file handed over says it is over the 1 GB limit.
+  await page.addInitScript(() => {
+    const size = Object.getOwnPropertyDescriptor(Blob.prototype, 'size')!;
+    Object.defineProperty(File.prototype, 'size', {
+      get(this: File) {
+        return this.name === 'simple-organized.pdf' ? 2 ** 31 : (size.get!.call(this) as number);
+      },
+    });
+  });
+  await organizeIntoWorkspace(page);
+  await expect(page.getByText(/^simple-organized\.pdf: This file is 2\.00 GB/)).toBeVisible();
+  const pending = page.waitForEvent('download');
+  await page.getByRole('link', { name: 'Download simple-organized.pdf' }).click();
+  const pdf = await PDFDocument.load(readFileSync(await (await pending).path()));
+  expect(pdf.getPageCount()).toBe(2);
+});
+
 // The page that made the result is gone, so a tool that can't use the file must still give it back.
 test('a result handed to a tool that can’t use it can still be downloaded', async ({ page }) => {
   await page.goto('/organize');

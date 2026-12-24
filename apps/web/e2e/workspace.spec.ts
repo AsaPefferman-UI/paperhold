@@ -642,20 +642,30 @@ for (const width of [1280, 320]) {
   }
 }
 
-test('every header tab fits the screen, down to 320px', async ({ page }) => {
-  await page.goto('/workspace');
-  const tabs = page.getByRole('banner').locator('.tab-link');
-  await expect(tabs).toHaveCount(3);
-  for (const width of [
-    320, 340, 360, 375, 390, 400, 412, 430, 441, 480, 520, 545, 600, 641, 768, 800, 808, 900,
-  ]) {
-    await page.setViewportSize({ width, height: 800 });
-    const right = await tabs.last().evaluate((el) => el.getBoundingClientRect().right);
-    expect(right, `at ${width}px`).toBeLessThanOrEqual(width);
-    const toggle = (await page.getByRole('button', { name: /^Switch to/ }).boundingBox())!;
-    expect(toggle.x + toggle.width, `theme button at ${width}px`).toBeLessThanOrEqual(width);
-  }
-});
+// The system's own font, and the widest common ones: Verdana is on Windows and macOS, DejaVu Sans
+// (as wide) on Linux.
+for (const font of ['the system font', 'Verdana, "DejaVu Sans"']) {
+  test(`every header tab fits the screen, down to 320px, in ${font}`, async ({ page }) => {
+    await page.goto('/workspace');
+    if (font !== 'the system font') {
+      await page.evaluate((f) => {
+        document.documentElement.style.setProperty('--font-ui', f);
+      }, font);
+    }
+    const tabs = page.getByRole('banner').locator('.tab-link');
+    await expect(tabs).toHaveCount(3);
+    for (const width of [
+      320, 340, 352, 353, 360, 375, 390, 400, 401, 412, 430, 441, 480, 520, 545, 600, 641, 768, 800,
+      808, 900,
+    ]) {
+      await page.setViewportSize({ width, height: 800 });
+      const right = await tabs.last().evaluate((el) => el.getBoundingClientRect().right);
+      expect(right, `at ${width}px`).toBeLessThanOrEqual(width);
+      const toggle = (await page.getByRole('button', { name: /^Switch to/ }).boundingBox())!;
+      expect(toggle.x + toggle.width, `theme button at ${width}px`).toBeLessThanOrEqual(width);
+    }
+  });
+}
 
 test('edit: pasting into a settings field stays in it', async ({ page }) => {
   await page.goto('/workspace');

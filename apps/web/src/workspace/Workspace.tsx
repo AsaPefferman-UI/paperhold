@@ -657,11 +657,28 @@ function Desk({
   useLayoutEffect(() => {
     const el = desk.current;
     if (!el) return;
-    const measure = () =>
-      el.style.setProperty('--ws-top', `${el.getBoundingClientRect().top + window.scrollY}px`);
+    let last = '';
+    const measure = () => {
+      const top = `${el.getBoundingClientRect().top + window.scrollY}px`;
+      if (top !== last) el.style.setProperty('--ws-top', (last = top));
+    };
     measure();
     window.addEventListener('resize', measure);
-    return () => window.removeEventListener('resize', measure);
+    // Something new above it, like the update banner, makes the page or its main part another
+    // size. In the next frame, as the desk's own height follows.
+    let frame = 0;
+    const above = new ResizeObserver(() => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(measure);
+    });
+    above.observe(document.body);
+    const main = el.closest('main');
+    if (main) above.observe(main);
+    return () => {
+      window.removeEventListener('resize', measure);
+      above.disconnect();
+      cancelAnimationFrame(frame);
+    };
   }, []);
 
   /** Run one op on the worker pool against the current version. */

@@ -8,9 +8,6 @@ All notable changes to this project are documented here. The format is based on
 
 ### Changed
 
-- **Home page**: the workspace's drop target replaces the "Add your PDF", "Choose a tool" and
-  "Check it yourself" links. Drop or choose one or more PDFs, or images, and they open in the
-  workspace. "all on your own device." links to the privacy page.
 - **Header**: now **Open a PDF** (the workspace), **All tools** (one menu of every tool, in groups)
   and **Is it private?** (the privacy page), in full on phones too. It replaces the Workspace, Edit,
   Arrange, Convert and Sign & secure tabs.
@@ -20,12 +17,25 @@ All notable changes to this project are documented here. The format is based on
   leaving the page asks first even when nothing was changed.
 - **Open in another tool** offers the workspace first.
 
+## [1.7.1] - 2026-12-24
+
+### Changed
+
+- **Home page**: the workspace's drop target replaces the "Add your PDF" and "Choose a tool"
+  buttons and the "Check it yourself" link. Drop or choose one or more PDFs, or images, and they
+  open in the workspace. "all on your own device." links to the privacy page.
+
 ### Fixed
 
 - **Edit PDF**: kept edits restored after or during a save could be deleted and lost.
   **Restore edits** now brings them back as unsaved changes, and they stay kept until saved.
 - **Workspace**: when files chosen or dropped together don't all open, a notice above the open
   document says so. An image dropped with a PDF was left out without a word.
+- **Update banner**: a new version that was already waiting when a page loaded was not offered in
+  Chrome and other Chromium browsers, so an old version could stay in use.
+- **Update banner**: in browsers built on WebKit, Safari's engine, a first visit could be told that
+  a new version was ready when there was none.
+- **Workspace**: a banner that appeared while a PDF was open pushed Download partly out of view.
 - **Workspace**: notices and the line about files staying on your device were missing some of their
   styles until Edit was opened.
 
@@ -35,6 +45,8 @@ All notable changes to this project are documented here. The format is based on
   stay in the file because the drawing instructions of a page you keep are over 32 MB unpacked.
   A file with more than 2 GB of them past that size is refused. When the instructions can't be
   read at all, such graphics can still stay if the two pages share one list of them.
+  Files made earlier from such pages, with 1.7.0 too, may still hold them: before sharing one,
+  make it again from the original.
 
 ## [1.7.0] - 2026-12-22
 
@@ -651,7 +663,8 @@ First public release.
 - Landing hero screenshot regenerated with the new header, now `merge-tool.webp` (67 KB; the
   grain made the PNG 323 KB).
 
-[Unreleased]: https://github.com/AsaPefferman-UI/paperhold/compare/v1.7.0...HEAD
+[Unreleased]: https://github.com/AsaPefferman-UI/paperhold/compare/v1.7.1...HEAD
+[1.7.1]: https://github.com/AsaPefferman-UI/paperhold/compare/v1.7.0...v1.7.1
 [1.7.0]: https://github.com/AsaPefferman-UI/paperhold/compare/v1.6.2...v1.7.0
 [1.6.2]: https://github.com/AsaPefferman-UI/paperhold/compare/v1.6.1...v1.6.2
 [1.6.1]: https://github.com/AsaPefferman-UI/paperhold/compare/v1.6.0...v1.6.1

@@ -1190,6 +1190,36 @@ test('open: many files left out never crowd out the document', async ({ page }) 
   await expect(page.getByRole('button', { name: 'Download PDF' })).toBeInViewport({ ratio: 1 });
 });
 
+test('open: a banner that appears above the workspace leaves Download in view', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await page.goto('/workspace');
+  await page.getByLabel('Choose a PDF or drop it here').setInputFiles(fixture('simple.pdf'));
+  await expect(page.getByText('3 pages ·')).toBeVisible();
+  const download = page.getByRole('button', { name: 'Download PDF' });
+  await expect(download).toBeInViewport({ ratio: 1 });
+  const before = (await page.locator('.ws-doc').boundingBox())!;
+  // Where the update banner goes, and as tall.
+  await page.evaluate(() => {
+    const banner = document.createElement('div');
+    banner.id = 'banner';
+    banner.style.height = '69px';
+    document.getElementById('main')!.before(banner);
+  });
+  await expect
+    .poll(async () => {
+      const now = (await page.locator('.ws-doc').boundingBox())!;
+      return [now.y - before.y, now.y + now.height - (before.y + before.height)];
+    })
+    .toEqual([69, 0]);
+  await expect(download).toBeInViewport({ ratio: 1 });
+  await page.evaluate(() => document.getElementById('banner')!.remove());
+  await expect
+    .poll(async () => (await page.locator('.ws-doc').boundingBox())!.height)
+    .toBe(before.height);
+});
+
 test('open: a password form keeps what was said, and Choose another file clears it', async ({
   page,
 }) => {

@@ -16,6 +16,12 @@ All notable changes to this project are documented here. The format is based on
 - **Workspace**: while a file is open the header shows only the logo and the theme button, and
   leaving the page asks first even when nothing was changed.
 - **Open in another tool** offers the workspace first.
+- **Workspace tools** are in three groups: Edit and sign, Pages, and Export. Some have clearer
+  names there: Add PDFs (was Merge), Make searchable (OCR), Page numbers (Numbers), Add password
+  (Protect), Split into files (Split) and Save as images (Images).
+- **Workspace**: a tool that can't be used until something is applied or undone looks closed before
+  you choose it. On phones and in short windows the list of tools closes once one is
+  open; **Change tool** brings it back.
 
 ## [1.7.1] - 2026-12-24
 

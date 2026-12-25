@@ -145,33 +145,84 @@
     border: 1px solid var(--paper-edge);
     border-radius: var(--radius);
     background: var(--paper);
+  }
 
-    & > ul {
+  .ws-sections {
+    display: grid;
+    gap: var(--space-2);
+  }
+
+  .ws-section {
+    & h2 {
+      margin: 0 0 var(--space-1);
+      font-family: inherit;
+      font-size: 0.8125rem;
+      font-weight: 600;
+      line-height: 1.3;
+      color: var(--ink-soft);
+    }
+
+    & ul {
       list-style: none;
       margin: 0;
       padding: 0;
       display: grid;
-      grid-template-columns: repeat(auto-fill, minmax(4.75rem, 1fr));
-      gap: var(--space-2);
+      grid-template-columns: repeat(auto-fill, minmax(6.75rem, 1fr));
+      gap: var(--space-1);
+    }
+
+    & li {
+      display: grid;
     }
   }
 
+  /* Only where the list closes: narrow or short screens, below. */
+  .ws-change-tool {
+    display: none;
+  }
+
+  /* Icon beside label, and low: the open tool's settings need the height. */
   .ws-tool {
     display: flex;
-    flex-direction: column;
     align-items: center;
-    justify-content: center;
-    gap: var(--space-1);
+    gap: 0.375rem;
     width: 100%;
-    min-height: 3.5rem;
-    padding: var(--space-2) var(--space-1);
+    min-height: 2.25rem;
+    padding: 0.125rem var(--space-2);
     border: 1px solid var(--paper-edge);
     border-radius: var(--radius);
     background: color-mix(in srgb, var(--manila-ground) 35%, var(--paper));
     color: var(--ink);
     font: inherit;
     font-size: 0.8125rem;
+    line-height: 1.15;
+    text-align: left;
     cursor: pointer;
+
+    & svg {
+      flex: none;
+    }
+
+    & span {
+      min-width: 0;
+      overflow-wrap: anywhere;
+    }
+
+    /* Room for a finger. */
+    @media (pointer: coarse), (max-width: 56rem) {
+      min-height: 2.75rem;
+    }
+
+    /* Closed until something else is applied or undone. */
+    &[data-closed] {
+      border-style: dashed;
+      background: none;
+      color: var(--ink-soft);
+
+      & svg {
+        opacity: 0.6;
+      }
+    }
 
     &:hover:not(:disabled) {
       border-color: var(--manila-edge);
@@ -246,10 +297,22 @@
       }
     }
 
+    /* In a short window the settings and Changes give up room first, then the list, so Download
+       stays on screen. */
+    .ws-tools {
+      min-height: 5rem;
+      overflow: auto;
+    }
+
     .ws-panel {
+      flex-shrink: 1000;
       /* A scrollbar that appears must not move the signature pad between strokes. */
       scrollbar-gutter: stable;
       scroll-padding-bottom: 5rem;
+    }
+
+    .ws-changes {
+      flex-shrink: 1000;
     }
 
     .ws-apply {
@@ -360,8 +423,9 @@
   }
 
   .ws-changes {
-    /* Gives up its room first when the column is short, so Download stays on screen. */
-    min-height: 0;
+    /* Gives up its room first when the column is short, so Download stays on screen; but never
+       its heading's. */
+    min-height: calc(2.75rem + 2 * var(--space-2) + 2px);
     overflow: auto;
     padding: var(--space-2) var(--space-3);
     border: 1px solid var(--paper-edge);
@@ -423,6 +487,30 @@
       grid-area: auto;
       overflow-wrap: anywhere;
       text-align: right;
+    }
+  }
+
+  /* Too narrow or too short for the whole list beside the open tool's settings. */
+  @media (max-width: 56rem), (max-height: 44rem) {
+    .ws-tools {
+      display: grid;
+      gap: var(--space-3);
+
+      /* With a tool open, its settings and the pages come first. */
+      &[data-collapsed] > .ws-sections {
+        display: none;
+      }
+    }
+
+    .ws-change-tool {
+      display: inline-flex;
+      justify-content: center;
+      align-items: center;
+      gap: var(--space-2);
+
+      &[aria-expanded='true'] svg {
+        rotate: 180deg;
+      }
     }
   }
 

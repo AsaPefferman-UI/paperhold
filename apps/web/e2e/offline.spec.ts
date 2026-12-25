@@ -1,4 +1,4 @@
-import type { Page } from '@playwright/test';
+import type { Browser, BrowserContext, Page } from '@playwright/test';
 import { createServer, request } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { expect, fixture, test } from './fixtures.ts';
@@ -112,7 +112,8 @@ test('an update already waiting when a page loads is offered', async ({ browser 
 async function siteWithUpdates(baseURL: string) {
   const { hostname, port } = new URL(baseURL);
   const built = await fetch(new URL('/sw.js', baseURL));
-  let sw = await built.text();
+  const original = await built.text();
+  let sw = original;
   // Its own security headers too; the body is sent as it is, not compressed.
   const swHeaders = Object.fromEntries(
     [...built.headers].filter(
@@ -154,6 +155,10 @@ async function siteWithUpdates(baseURL: string) {
           const kept = (JSON.parse(list) as string[]).filter((f) => !files.test(f));
           return `const PRECACHE = ${JSON.stringify(kept)};`;
         });
+    },
+    rollBack: () => {
+      gone = undefined;
+      sw = original;
     },
     close: () => {
       server.closeAllConnections();
@@ -312,4 +317,109 @@ test('staying on the page when an update asks to leave keeps every tool working'
   } finally {
     site.close();
   }
+});
+
+/** One context on a site that gets new versions: what a test about them needs. */
+async function withUpdates(
+  browser: Browser,
+  baseURL: string,
+  run: (o: {
+    site: Awaited<ReturnType<typeof siteWithUpdates>>;
+    context: BrowserContext;
+    page: Page;
+    /** Finds the version just published. */
+    offered: () => Promise<void>;
+    apply: () => Promise<void>;
+  }) => Promise<void>,
+) {
+  const site = await siteWithUpdates(baseURL);
+  try {
+    const context = await browser.newContext({ baseURL: site.url });
+    const page = await context.newPage();
+    const reload = page.getByRole('button', { name: 'Reload for update' });
+    await page.goto('/');
+    await waitForServiceWorker(page);
+    await run({
+      site,
+      context,
+      page,
+      offered: async () => {
+        await page.evaluate(async () =>
+          (await navigator.serviceWorker.getRegistration())?.update(),
+        );
+        await expect(reload).toBeVisible({ timeout: 15_000 });
+      },
+      apply: async () => {
+        await Promise.all([page.waitForEvent('load'), reload.click()]);
+        await expect.poll(() => workerState(page), { timeout: 15_000 }).toBe('activated');
+      },
+    });
+    await context.close();
+  } finally {
+    site.close();
+  }
+}
+
+test('a tool used before and after an update works offline once old files are cleared', async ({
+  browser,
+  baseURL,
+  browserName,
+}) => {
+  test.skip(browserName === 'firefox', 'Playwright offline emulation bypasses service workers');
+  await withUpdates(browser, baseURL!, async ({ site, context, page, offered, apply }) => {
+    const protect = async () => {
+      await page.goto('/protect');
+      await page.getByLabel('Choose a PDF or drop it here').setInputFiles(fixture('simple.pdf'));
+      await page.getByLabel('Password', { exact: true }).fill('correct horse');
+      await page.getByLabel('Type it again').fill('correct horse');
+      await page.getByRole('button', { name: 'Protect PDF' }).click();
+      await expect(page.getByText(DONE)).toBeVisible({ timeout: 20_000 });
+    };
+    await protect(); // Its engine is cached with this version, and is the same file in the next.
+    const other = await context.newPage();
+    await other.goto('/privacy');
+    site.publishWithout(/^\/assets\/Edit-/);
+    await offered();
+    await apply();
+    await protect();
+
+    await other.close();
+    await page.reload();
+    await expect.poll(() => shells(page)).toEqual(['shell-next']);
+    await context.setOffline(true);
+    await protect();
+    await context.setOffline(false);
+  });
+});
+
+test('a version rolled back to works offline, though its files were already here', async ({
+  browser,
+  baseURL,
+  browserName,
+}) => {
+  test.skip(browserName === 'firefox', 'Playwright offline emulation bypasses service workers');
+  await withUpdates(browser, baseURL!, async ({ site, context, page, offered, apply }) => {
+    const [first] = await shells(page);
+    const other = await context.newPage();
+    await other.goto('/privacy');
+    site.publishWithout(/^\/assets\/Edit-/);
+    await offered();
+    await apply();
+    expect(await shells(page)).toEqual([first, 'shell-next']);
+
+    // The first version waits to take over again when the last other tab closes.
+    site.rollBack();
+    await offered();
+    await other.close();
+    await page.reload();
+    await offered();
+    await apply();
+    await expect.poll(() => shells(page)).toEqual([first]);
+    await context.setOffline(true);
+    for (const path of ['/', '/merge', '/privacy']) {
+      await page.goto(path);
+      await expect(page.getByRole('heading', { level: 1 }), path).toBeVisible();
+    }
+    await context.setOffline(false);
+  });
 });

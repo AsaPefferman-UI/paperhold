@@ -52,9 +52,12 @@ self.addEventListener('activate', (event) => {
 async function dropOldVersions() {
   const tabs = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
   if (tabs.length > 1) return;
-  // Oldest first: one listed after this version's is a newer version, waiting to take over.
-  const shells = (await caches.keys()).filter((key) => key.startsWith('shell-'));
-  for (const key of shells.slice(0, Math.max(0, shells.indexOf(SHELL)))) await caches.delete(key);
+  for (const key of await caches.keys()) {
+    // A version about to take over needs its files, and after a rollback it is an old one. A page
+    // loaded later clears up.
+    if (self.registration.installing || self.registration.waiting) return;
+    if (key.startsWith('shell-') && key !== SHELL) await caches.delete(key);
+  }
   // Old pdf.js / OCR directories, and assets: those were kept here up to 1.7.1.
   const runtime = await caches.open(RUNTIME);
   for (const req of await runtime.keys()) {
@@ -87,10 +90,16 @@ async function cacheFirst(request) {
   const how = { ignoreSearch: true, ignoreVary: true };
   // This version first: files such as /theme.js have the same name in every version.
   const shell = await caches.open(SHELL);
-  const hit = (await shell.match(request, how)) ?? (await caches.match(request, how));
-  if (hit) return hit;
-  const response = await fetch(request);
+  const own = await shell.match(request, how);
+  if (own) return own;
   const path = new URL(request.url).pathname;
+  const kept = await caches.match(request, how);
+  if (kept) {
+    // Often the same file in this version: keep it when the older version's cache goes.
+    if (path.startsWith('/assets/')) await shell.put(request, kept.clone());
+    return kept;
+  }
+  const response = await fetch(request);
   if (response.ok && /^\/(assets|ocr-[^/]+|pdfjs-[^/]+)\//.test(path)) {
     // Assets go with their version; the engine folders are often the same in the next one.
     const cache = path.startsWith('/assets/') ? shell : await caches.open(RUNTIME);

@@ -47,6 +47,9 @@ export function registerServiceWorker(): void {
   if (!import.meta.env.PROD || !('serviceWorker' in navigator)) return;
   watchController();
   window.addEventListener('load', () => {
+    // Tells the worker which version runs here, so it can clear older ones when none is in use.
+    const loaded = new URL(import.meta.url).pathname;
+    navigator.serviceWorker.controller?.postMessage({ loaded });
     navigator.serviceWorker.register('/sw.js', { scope: '/' }).then(track, () => {
       // Offline support is an enhancement; the app works without it.
     });

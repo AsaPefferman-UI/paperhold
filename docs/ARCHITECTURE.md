@@ -122,8 +122,8 @@ on first use. A new version waits; the page shows "Reload for update", disabled 
 running (`src/lib/busy.ts`), so code is never swapped mid-operation.
 
 Other tabs are not reloaded: each keeps running the version it loaded, and its banner then only
-reloads it. The server has just the newest version's files, so the old version's caches stay until
-an update takes over with at most one tab open.
+reloads it. The server has just the newest version's files, so older versions' caches stay until a
+page that runs the newest one is the only page open (each page reports in when it loads).
 
 Hosts redirect file URLs to clean ones (Cloudflare Pages sends `/index.html` to `/`), and
 browsers refuse a redirected response for a page navigation. The service worker therefore

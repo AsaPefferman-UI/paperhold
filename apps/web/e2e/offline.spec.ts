@@ -84,7 +84,7 @@ test('an update already waiting when a page loads is offered', async ({ browser 
         const registration = { waiting: {}, addEventListener: () => undefined };
         Object.defineProperty(navigator, 'serviceWorker', {
           value: {
-            controller: {},
+            controller: { postMessage: () => undefined },
             addEventListener: () => undefined,
             register: () =>
               ms === 0
@@ -208,6 +208,9 @@ test('a new version waits, and the update button is disabled while a task runs',
   }
 });
 
+const shells = (page: Page) =>
+  page.evaluate(async () => (await caches.keys()).filter((k) => k.startsWith('shell-')));
+
 test('updating in one tab leaves another tab working, and lets it reload', async ({
   browser,
   baseURL,
@@ -254,17 +257,54 @@ test('updating in one tab leaves another tab working, and lets it reload', async
     await expect(other.getByLabel('Choose a PDF or drop it here')).toBeAttached();
     await expect(otherReload).toHaveCount(0);
 
-    // With one tab left, the next update clears out what was kept for the other.
+    // What was kept for old tabs goes once a page of the new version is the only one.
     await other.close();
-    site.publish();
+    await page.reload();
+    await expect.poll(() => shells(page)).toEqual(['shell-next']);
+    await context.close();
+  } finally {
+    site.close();
+  }
+});
+
+test('staying on the page when an update asks to leave keeps every tool working', async ({
+  browser,
+  baseURL,
+  browserName,
+}) => {
+  test.skip(browserName === 'firefox', 'Covered in Chromium and WebKit');
+  const site = await siteWithUpdates(baseURL!);
+  try {
+    const context = await browser.newContext({ baseURL: site.url });
+    const page = await context.newPage();
+    await page.goto('/workspace');
+    await waitForServiceWorker(page);
+    await page.getByLabel('Choose a PDF or drop it here').setInputFiles(fixture('simple.pdf'));
+    await page.getByRole('button', { name: 'Watermark', exact: true }).click();
+    await page.getByRole('button', { name: 'Apply' }).click();
+    await expect(page.getByText('Changes (1)')).toBeVisible();
+
+    site.publishWithout(/^\/assets\/Edit-/);
     await page.evaluate(async () => (await navigator.serviceWorker.getRegistration())?.update());
+    const reload = page.getByRole('button', { name: 'Reload for update' });
     await expect(reload).toBeVisible({ timeout: 15_000 });
+    // Answered as it comes: the click can wait for the reload the question is about.
+    const stayed = new Promise<string>((resolve) => {
+      page.once('dialog', (d) => void d.dismiss().then(() => resolve(d.type())));
+    });
+    await reload.click();
+    expect(await stayed).toBe('beforeunload');
+
+    // The new version is in charge, but this page still runs the old one.
+    await page.getByRole('button', { name: 'Edit', exact: true }).click();
+    await expect(page.getByRole('group', { name: 'Add to this page' })).toBeVisible();
+    await expect(page.getByText('Changes (1)')).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Download PDF' })).toBeVisible();
+
+    page.once('dialog', (d) => void d.accept());
     await Promise.all([page.waitForEvent('load'), reload.click()]);
-    await expect
-      .poll(() =>
-        page.evaluate(async () => (await caches.keys()).filter((k) => k.startsWith('shell-'))),
-      )
-      .toEqual(['shell-next']);
+    await expect(reload).toHaveCount(0);
+    await expect.poll(() => shells(page)).toEqual(['shell-next']);
     await context.close();
   } finally {
     site.close();

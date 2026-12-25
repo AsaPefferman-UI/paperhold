@@ -15,8 +15,8 @@ async function waitForServiceWorker(page: Page) {
 }
 
 /**
- * Waits until the version in charge has fully taken over: only then does it answer. (Its state, as
- * the page sees it, can stay at "activating" for good in WebKit.)
+ * Waits until the version in charge answers. (Its state, as the page sees it, can stay at
+ * "activating" for good in WebKit. Chromium can answer a little before taking over is finished.)
  */
 const answered = (page: Page) =>
   page.evaluate(async () => {
@@ -128,6 +128,7 @@ async function siteWithUpdates(baseURL: string) {
     ),
   );
   let gone: RegExp | undefined;
+  let cut: RegExp | undefined;
   const server = createServer((req, res) => {
     if (req.url === '/sw.js') {
       res.writeHead(200, swHeaders);
@@ -139,8 +140,23 @@ async function siteWithUpdates(baseURL: string) {
       res.end();
       return;
     }
+    const half = cut?.test(req.url!) ?? false;
+    const headers = half ? { ...req.headers, 'accept-encoding': 'identity' } : req.headers;
     // Only ever the preview server: the request chooses the path, never the host.
-    const ask = request({ hostname, port, path: req.url, headers: req.headers }, (got) => {
+    const ask = request({ hostname, port, path: req.url, headers }, (got) => {
+      if (half) {
+        // Its size is not told, as when a host compresses files, and the connection drops.
+        const chunks: Buffer[] = [];
+        got.on('data', (chunk: Buffer) => chunks.push(chunk));
+        got.on('end', () => {
+          const body = Buffer.concat(chunks);
+          const rest = { ...got.headers };
+          delete rest['content-length'];
+          res.writeHead(got.statusCode!, rest);
+          res.write(body.subarray(0, body.length / 2), () => setTimeout(() => res.destroy(), 50));
+        });
+        return;
+      }
       res.writeHead(got.statusCode!, got.headers);
       got.on('error', () => res.destroy());
       got.pipe(res);
@@ -179,6 +195,8 @@ async function siteWithUpdates(baseURL: string) {
         `;
       }
     },
+    /** From now on these files arrive only in part; without any, all are whole again. */
+    cutOff: (files?: RegExp) => void (cut = files),
     rollBack: () => {
       gone = undefined;
       sw = original;
@@ -387,6 +405,22 @@ async function withUpdates(
   }
 }
 
+/** What is stored of the engine Protect uses, next to what the server has. */
+const storedEngine = (page: Page) =>
+  page.evaluate(async () => {
+    for (const name of await caches.keys()) {
+      const cache = await caches.open(name);
+      for (const request of await cache.keys()) {
+        if (!/\/qpdf-.*\.wasm$/.test(request.url)) continue;
+        const stored = await (await cache.match(request))!.arrayBuffer();
+        // Past the service worker, which only handles whole files.
+        const all = await fetch(request.url, { headers: { Range: 'bytes=0-' }, cache: 'no-store' });
+        return stored.byteLength === (await all.arrayBuffer()).byteLength ? 'whole' : 'part';
+      }
+    }
+    return 'nothing';
+  });
+
 async function protect(page: Page) {
   await page.goto('/protect');
   await page.getByLabel('Choose a PDF or drop it here').setInputFiles(fixture('simple.pdf'));
@@ -474,4 +508,108 @@ test('with storage full, an update still leaves tools working in every tab', asy
     // From the server, and not to be stored: this tool's engine.
     await protect(page);
   });
+});
+
+test('an engine that arrives in part is not kept, and works once it can be downloaded', async ({
+  browser,
+  baseURL,
+  browserName,
+}) => {
+  test.skip(browserName === 'firefox', 'Playwright offline emulation bypasses service workers');
+  await withUpdates(browser, baseURL!, async ({ site, context, page }) => {
+    site.cutOff(/^\/assets\/qpdf-.*\.wasm$/);
+    await page.goto('/protect');
+    await page.getByLabel('Choose a PDF or drop it here').setInputFiles(fixture('simple.pdf'));
+    await page.getByLabel('Password', { exact: true }).fill('correct horse');
+    await page.getByLabel('Type it again').fill('correct horse');
+    await page.getByRole('button', { name: 'Protect PDF' }).click();
+    await expect(page.getByRole('alert')).toBeVisible({ timeout: 20_000 });
+
+    site.cutOff();
+    await protect(page);
+    await expect.poll(() => storedEngine(page)).toBe('whole');
+    await context.setOffline(true);
+    await protect(page);
+    await context.setOffline(false);
+  });
+});
+
+test('an engine an earlier version kept in part is replaced after an update', async ({
+  browser,
+  baseURL,
+  browserName,
+}) => {
+  test.skip(browserName === 'firefox', 'Covered in Chromium and WebKit');
+  await withUpdates(browser, baseURL!, async ({ site, context, page, offered, apply }) => {
+    await (await context.newPage()).goto('/privacy'); // so that nothing is cleared
+    await protect(page);
+    await expect.poll(() => storedEngine(page)).toBe('whole');
+    // As 1.7.1 kept it: in the shared cache, and here only its first half.
+    await page.evaluate(async () => {
+      for (const name of await caches.keys()) {
+        const cache = await caches.open(name);
+        for (const request of await cache.keys()) {
+          if (!/\/qpdf-.*\.wasm$/.test(request.url)) continue;
+          const response = (await cache.match(request))!;
+          const body = await response.arrayBuffer();
+          await cache.delete(request);
+          const half = new Response(body.slice(0, body.byteLength / 2), response);
+          await (await caches.open('runtime')).put(request, half);
+        }
+      }
+    });
+    expect(await storedEngine(page)).toBe('part');
+    site.publishWithout(/^\/assets\/Edit-/);
+    await offered();
+    await apply();
+    await protect(page);
+    await expect.poll(() => storedEngine(page)).toBe('whole');
+  });
+});
+
+test('a first visit whose files arrive in part does not keep them', async ({
+  browser,
+  baseURL,
+  browserName,
+}) => {
+  test.skip(browserName === 'firefox', 'Playwright offline emulation bypasses service workers');
+  const site = await siteWithUpdates(baseURL!);
+  try {
+    const context = await browser.newContext({ baseURL: site.url });
+    const page = await context.newPage();
+    for (const files of [/^\/assets\/Edit-.*\.js$/, /^\/merge(\.html)?$/]) {
+      site.cutOff(files);
+      await page.goto('/');
+      const outcome = await page.evaluate(async () => {
+        const registration = await navigator.serviceWorker.register('/sw.js');
+        const worker = registration.installing ?? registration.waiting ?? registration.active;
+        if (!worker) return 'redundant';
+        while (!['redundant', 'activated'].includes(worker.state)) {
+          await new Promise((resolve) => setTimeout(resolve, 50));
+        }
+        return worker.state;
+      });
+      expect(outcome, String(files)).toBe('redundant');
+    }
+
+    site.cutOff();
+    await page.goto('/');
+    await waitForServiceWorker(page);
+    // All of them: a failed install once left WebKit with only a few after the next one.
+    const missing = await page.evaluate(async () => {
+      const list = /const PRECACHE = (.*);/.exec(await (await fetch('/sw.js')).text())![1]!;
+      const stored = await Promise.all((JSON.parse(list) as string[]).map((f) => caches.match(f)));
+      return stored.filter((response) => !response).length;
+    });
+    expect(missing).toBe(0);
+    await context.setOffline(true);
+    await page.goto('/merge');
+    await expect(page.getByRole('heading', { level: 1 })).toBeVisible();
+    await page.goto('/edit');
+    await expect(page.getByLabel('Choose a PDF or drop it here')).toBeAttached();
+    await context.setOffline(false);
+    await context.close();
+  } finally {
+    site.close();
+  }
 });

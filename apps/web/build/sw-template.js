@@ -9,6 +9,7 @@
 const VERSION = '__VERSION__';
 const PRECACHE = __PRECACHE__;
 const VERSIONED_DIRS = __VERSIONED_DIRS__;
+const SIZES = __SIZES__;
 const SHELL = `shell-${VERSION}`;
 const RUNTIME = 'runtime';
 
@@ -23,17 +24,40 @@ const unredirect = async (res) =>
       })
     : res;
 
+/**
+ * Whether a file arrived in full. When the connection drops and the server didn't say how much was
+ * coming (hosts that compress don't), WebKit takes the part it has for the whole file. Only less
+ * than the build made counts as cut off, and pages are judged by their end: a host may change them.
+ */
+async function isWhole(url, response) {
+  const path = new URL(url, self.location.origin).pathname;
+  try {
+    const body = await response.clone().arrayBuffer();
+    if (path.endsWith('.html')) return new TextDecoder().decode(body).includes('</html>');
+    return body.byteLength >= (SIZES[path] ?? 0);
+  } catch {
+    return false;
+  }
+}
+
 self.addEventListener('install', (event) => {
   event.waitUntil(
     (async () => {
-      const cache = await caches.open(SHELL);
-      await Promise.all(
+      // Everything is here before anything is stored, and all storing ends before a failure is
+      // told: an install that failed while storing leaves WebKit's cache so that the next one
+      // succeeds with files missing.
+      const files = await Promise.all(
         PRECACHE.map(async (url) => {
           const res = await fetch(url, { cache: 'reload' });
           if (!res.ok) throw new Error(`Precache failed: ${url} ${res.status}`);
-          await cache.put(url, await unredirect(res));
+          if (!(await isWhole(url, res))) throw new Error(`Precache failed: ${url} cut off`);
+          return [url, await unredirect(res)];
         }),
       );
+      const cache = await caches.open(SHELL);
+      const stored = await Promise.allSettled(files.map(([url, res]) => cache.put(url, res)));
+      const failed = stored.find((s) => s.status === 'rejected');
+      if (failed) throw failed.reason;
     })(),
   );
 });
@@ -46,8 +70,17 @@ self.addEventListener('message', (event) => {
 });
 
 self.addEventListener('activate', (event) => {
-  event.waitUntil(self.clients.claim());
+  event.waitUntil(Promise.all([self.clients.claim(), dropCutOff().catch(() => {})]));
 });
+
+/** Engine files stay from version to version, and up to 1.7.1 they were kept unchecked. */
+async function dropCutOff() {
+  const runtime = await caches.open(RUNTIME);
+  for (const request of await runtime.keys()) {
+    const response = await runtime.match(request);
+    if (response && !(await isWhole(request.url, response))) await runtime.delete(request);
+  }
+}
 
 async function dropOldVersions() {
   const tabs = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
@@ -85,16 +118,20 @@ async function navigate(request) {
   }
 }
 
+async function store(name, request, response) {
+  let whole = response;
+  if (!(await isWhole(request.url, whole))) {
+    // Past the browser's own cache, which may hold the same part.
+    whole = await fetch(request.url, { cache: 'reload' });
+    if (!whole.ok || !(await isWhole(request.url, whole))) return;
+  }
+  await (await caches.open(name)).put(request, whole);
+}
+
 async function cacheFirst(event) {
   const { request } = event;
   // In the background, and allowed to fail (storage can be full): the file is at hand either way.
-  const keep = (name, response) =>
-    event.waitUntil(
-      caches
-        .open(name)
-        .then((cache) => cache.put(request, response))
-        .catch(() => {}),
-    );
+  const keep = (name, response) => event.waitUntil(store(name, request, response).catch(() => {}));
   // ignoreVary: servers send `Vary: Origin`, and module scripts are requested with an Origin.
   const how = { ignoreSearch: true, ignoreVary: true };
   // This version first: files such as /theme.js have the same name in every version.

@@ -188,6 +188,16 @@ export function precacheList(outDir: string): string[] {
     .sort();
 }
 
+/** How big each file is that keeps its content for good: what the service worker stores is checked. */
+function fixedSizes(outDir: string): Record<string, number> {
+  return Object.fromEntries(
+    walk(outDir)
+      .map((f) => [`/${relative(outDir, f).split(sep).join('/')}`, statSync(f).size] as const)
+      .filter(([p]) => /^\/(assets|ocr-[^/]+|pdfjs-[^/]+)\//.test(p) && !p.endsWith('.map'))
+      .sort(([a], [b]) => (a < b ? -1 : 1)),
+  );
+}
+
 export function serviceWorker(outDir: string): string {
   const files = precacheList(outDir);
   const hash = createHash('sha256');
@@ -195,6 +205,7 @@ export function serviceWorker(outDir: string): string {
   return readFileSync(join(here, 'sw-template.js'), 'utf8')
     .replace('__VERSION__', hash.digest('hex').slice(0, 16))
     .replace('__PRECACHE__', JSON.stringify(files))
+    .replace('__SIZES__', JSON.stringify(fixedSizes(outDir)))
     .replace('__VERSIONED_DIRS__', JSON.stringify([PDFJS_BASE, OCR_BASE]));
 }
 

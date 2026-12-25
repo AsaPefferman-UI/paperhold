@@ -14,6 +14,10 @@ All notable changes to this project are documented here. The format is based on
 - **Updates**: pressing **Reload for update** with unsaved changes and then choosing to stay could
   break the page: opening a tool not used yet replaced the open PDF, changes included, with an
   error.
+- **Offline copies**: in browsers built on WebKit, Safari's engine, a file cut off by a dropped
+  connection could be kept as if it were complete, and the page or tool that needs it stayed
+  broken. After a first visit cut off that way, pages could also be missing offline. Files are now
+  checked before they are kept, and incomplete tool files kept earlier are replaced.
 
 ### Changed
 

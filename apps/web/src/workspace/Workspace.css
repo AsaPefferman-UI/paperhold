@@ -176,7 +176,7 @@
     }
   }
 
-  /* Only where the list closes: narrow screens, below. */
+  /* Only where the list closes: narrow or short screens, below. */
   .ws-change-tool {
     display: none;
   }
@@ -297,7 +297,15 @@
       }
     }
 
+    /* In a short window the settings give up room first, then the list, so Download stays on
+       screen. */
+    .ws-tools {
+      min-height: 5rem;
+      overflow: auto;
+    }
+
     .ws-panel {
+      flex-shrink: 1000;
       /* A scrollbar that appears must not move the signature pad between strokes. */
       scrollbar-gutter: stable;
       scroll-padding-bottom: 5rem;
@@ -477,6 +485,30 @@
     }
   }
 
+  /* Too narrow or too short for the whole list beside the open tool's settings. */
+  @media (max-width: 56rem), (max-height: 44rem) {
+    .ws-tools {
+      display: grid;
+      gap: var(--space-3);
+
+      /* With a tool open, its settings and the pages come first. */
+      &[data-collapsed] > .ws-sections {
+        display: none;
+      }
+    }
+
+    .ws-change-tool {
+      display: inline-flex;
+      justify-content: center;
+      align-items: center;
+      gap: var(--space-2);
+
+      &[aria-expanded='true'] svg {
+        rotate: 180deg;
+      }
+    }
+  }
+
   /* Narrow screens: one column. Tools first, the pages, then Download stuck to the bottom. */
   @media (max-width: 56rem) {
     /* Too small to type in there: the panel has every field. */
@@ -508,24 +540,6 @@
 
     .ws-tools {
       order: -2;
-      display: grid;
-      gap: var(--space-3);
-
-      /* With a tool open, its settings and the pages come first. */
-      &[data-collapsed] > .ws-sections {
-        display: none;
-      }
-    }
-
-    .ws-change-tool {
-      display: inline-flex;
-      justify-content: center;
-      align-items: center;
-      gap: var(--space-2);
-
-      &[aria-expanded='true'] svg {
-        rotate: 180deg;
-      }
     }
 
     .ws-panel {

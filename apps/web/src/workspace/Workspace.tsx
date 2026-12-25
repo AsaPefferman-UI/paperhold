@@ -1084,7 +1084,7 @@ function Desk({
   // The same for every closed tool: edits and a new order can't both wait.
   const lock = version.signed ? SIGNED_LOCK : edits.count > 0 ? EDITS_LOCK : ORDER_LOCK;
 
-  // Narrow screens: the list of tools is open again, with a tool chosen.
+  // Narrow or short screens: the list of tools is open again, with a tool chosen.
   const [choosing, setChoosing] = useState(false);
   const toolsNav = useRef<HTMLElement>(null);
   const choose = (path: PanelTool, button: HTMLElement) => {
@@ -1098,7 +1098,7 @@ function Desk({
     if (why) setAnnounce(again(why));
     if (path === '/sign') signing.toPageInView();
     requestAnimationFrame(() => {
-      // Still shown: a wide screen, where nothing moved.
+      // Still shown: a screen with room for the list, where nothing moved.
       if (button.offsetParent !== null) return;
       panelSection.current?.focus({ preventScroll: true });
       if ((toolsNav.current?.getBoundingClientRect().top ?? 0) < 0)
@@ -1438,7 +1438,8 @@ function Desk({
           ref={toolsNav}
           data-collapsed={(chosen !== null && !choosing) || undefined}
         >
-          {/* Narrow screens only: with a tool open, the list would push the pages far down. */}
+          {/* Narrow or short screens only: with a tool open, the list would push the pages far down,
+              or leave its settings no room. */}
           {chosen && (
             <button
               type="button"

@@ -1716,3 +1716,54 @@ test('tools: on a phone the list closes once a tool is open', async ({ page }) =
   await expect(toolButton(page, 'Edit')).toBeHidden();
   await expect(page.getByRole('heading', { name: 'Save as images', level: 2 })).toBeInViewport();
 });
+
+for (const hasTouch of [false, true]) {
+  test.describe(hasTouch ? 'with touch' : 'with a mouse', () => {
+    test.use({ hasTouch });
+    test('tools: Download stays on a short screen, with the list open or closed', async ({
+      page,
+    }) => {
+      // About a tablet held sideways.
+      await page.setViewportSize({ width: 1024, height: 672 });
+      await openSimple(page);
+      await toolButton(page, 'Edit').click();
+      await page.getByRole('button', { name: 'Today’s date' }).click();
+      await expect(page.getByText('Not in the download yet: the new edits.')).toBeVisible();
+      const foot = async (selector: string) => {
+        const box = (await page.locator(selector).boundingBox())!;
+        return box.y + box.height;
+      };
+      const change = page.getByRole('button', { name: 'Change tool' });
+      // The second is a large phone held sideways, shorter than the desk gets.
+      for (const [width, height] of [
+        [1024, 672],
+        [932, 430],
+        // No list to close here, but a bit less room than it wants.
+        [1024, 712],
+      ] as const) {
+        await page.setViewportSize({ width, height });
+        const at = `at ${width}x${height}`;
+        for (const list of ['closed', 'open']) {
+          await expect
+            .poll(async () => (await foot('.ws-download')) - (await foot('.workspace')), {
+              message: `${at}, list ${list}`,
+            })
+            .toBeLessThanOrEqual(1);
+          if (height > 704) {
+            await expect(change).toBeHidden();
+            expect(await foot('.ws-download'), at).toBeLessThanOrEqual(height);
+            break;
+          }
+          await change.click();
+        }
+      }
+      // From the open list, another tool closes it again.
+      await page.setViewportSize({ width: 1024, height: 672 });
+      if ((await change.getAttribute('aria-expanded')) === 'false') await change.click();
+      await toolButton(page, 'Split into files').click();
+      await expect(toolButton(page, 'Edit')).toBeHidden();
+      await expect(panel(page)).toBeFocused();
+      expect(await foot('.ws-download')).toBeLessThanOrEqual(672);
+    });
+  });
+}

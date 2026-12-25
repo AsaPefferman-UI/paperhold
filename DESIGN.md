@@ -46,7 +46,8 @@ icons, Open Graph images and the landing screenshot are regenerated from them wi
   the last next to Download). Labels say what happens to the open PDF, so a tool can have another
   name than its own page (Add PDFs, not Merge), and its panel's heading and any text that points to
   it use the same label. A tool closed for now is dashed and dimmed but still opens, to say why. On
-  narrow screens the list folds into **Change tool** once a tool is open.
+  narrow or short screens the list folds into **Change tool** once a tool is open, and Download never
+  leaves the screen for it.
 - **Sheet**: white work area with hairline edge and soft shadow; one per step ("1. Add PDFs",
   "2. Merge"). On screens 64rem and wider the steps sit side by side and the run step is sticky.
 - **Drop sheet**: a real file input styled as a dashed manila pocket; focus ring on the pocket.

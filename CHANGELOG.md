@@ -6,6 +6,15 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Fixed
+
+- **Updates**: pressing **Reload for update** in one tab could break Paperhold in another open tab:
+  a tool not used yet there failed to open, and its own **Reload for update** did nothing. Other
+  tabs now keep working on the version they have, and their button reloads them.
+- **Updates**: pressing **Reload for update** with unsaved changes and then choosing to stay could
+  break the page: opening a tool not used yet replaced the open PDF, changes included, with an
+  error.
+
 ### Changed
 
 - **Header**: now **Open a PDF** (the workspace), **All tools** (one menu of every tool, in groups)

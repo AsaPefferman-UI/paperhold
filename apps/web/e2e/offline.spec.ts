@@ -14,6 +14,10 @@ async function waitForServiceWorker(page: Page) {
     .toBe(true);
 }
 
+/** Of the version in charge. (waitForFunction doesn't wait for an async check to come true.) */
+const workerState = (page: Page) =>
+  page.evaluate(async () => (await navigator.serviceWorker.ready).active?.state);
+
 test('works offline after the first visit: load once, go offline, merge', async ({
   page,
   context,
@@ -63,9 +67,7 @@ test('a first visit is never told that a new version is ready', async ({ browser
       await page.goto('/');
       await waitForServiceWorker(page);
       // Its last state change, after which nothing more is heard from it.
-      await page.waitForFunction(
-        async () => (await navigator.serviceWorker.ready).active?.state === 'activated',
-      );
+      await expect.poll(() => workerState(page), { timeout: 15_000 }).toBe('activated');
       await page.waitForTimeout(500);
       await expect(page.getByRole('button', { name: 'Reload for update' })).toHaveCount(0);
       await context.close();
@@ -295,7 +297,8 @@ test('staying on the page when an update asks to leave keeps every tool working'
     await reload.click();
     expect(await stayed).toBe('beforeunload');
 
-    // The new version is in charge, but this page still runs the old one.
+    // Once the new version is fully in charge, this page still runs the old one.
+    await expect.poll(() => workerState(page), { timeout: 15_000 }).toBe('activated');
     await page.getByRole('button', { name: 'Edit', exact: true }).click();
     await expect(page.getByRole('group', { name: 'Add to this page' })).toBeVisible();
     await expect(page.getByText('Changes (1)')).toBeVisible();

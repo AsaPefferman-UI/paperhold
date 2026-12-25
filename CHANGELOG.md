@@ -25,6 +25,17 @@ All notable changes to this project are documented here. The format is based on
   you choose it. On phones and in short windows the list of tools closes once one is open;
   **Change tool** brings it back.
 
+### Fixed
+
+- **Updates**: pressing **Reload for update** in one tab could break Paperhold in another open tab:
+  a tool not used yet there failed to open, and its own **Reload for update** did nothing. Other
+  tabs now keep working on the version they have, and their button reloads them.
+  While updating from 1.7.1, the button in those other tabs still does nothing: reload the page
+  there instead.
+- **Updates**: pressing **Reload for update** with unsaved changes and then choosing to stay could
+  break the page: opening a tool not used yet replaced the open PDF, changes included, with an
+  error.
+
 ## [1.7.1] - 2026-12-24
 
 ### Changed

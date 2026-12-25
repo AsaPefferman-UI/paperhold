@@ -24,7 +24,7 @@ test('applies tools in turn to the open PDF, undoes, and downloads the current v
   await page.getByRole('button', { name: 'Apply' }).click();
   await expect(page.getByText('Changes (1)')).toBeVisible();
 
-  await page.getByRole('button', { name: 'Numbers' }).click();
+  await page.getByRole('button', { name: 'Page numbers' }).click();
   await expect(page.getByRole('heading', { name: 'Page numbers', level: 2 })).toBeVisible();
   await page.getByRole('button', { name: 'Apply' }).click();
   await expect(page.getByText('Changes (2)')).toBeVisible();
@@ -55,11 +55,11 @@ test('applies tools in turn to the open PDF, undoes, and downloads the current v
 test('reads scanned pages in place, and adds a password to the download only', async ({ page }) => {
   await page.goto('/workspace');
   await page.getByLabel('Choose a PDF or drop it here').setInputFiles(fixture('scanned.pdf'));
-  await page.getByRole('button', { name: 'OCR' }).click();
+  await page.getByRole('button', { name: 'Make searchable' }).click();
   await page.getByRole('button', { name: 'Apply' }).click();
   await expect(page.getByText('Changes (1)')).toBeVisible({ timeout: 45_000 });
 
-  await page.getByRole('button', { name: 'Protect' }).click();
+  await page.getByRole('button', { name: 'Add password' }).click();
   await page.getByLabel('Password', { exact: true }).fill('correct horse');
   // Half a password never downloads an unprotected file by mistake.
   await expect(page.getByRole('button', { name: 'Download PDF' })).toBeDisabled();
@@ -165,7 +165,7 @@ test('sign: drag the signature to another page, apply, and later changes are loc
   expect(picturesOn(await downloaded(page))).toEqual([false, true, false]);
 
   // Signing is the last change: other tools are closed until it is undone.
-  await toolButton(page, 'Numbers').click();
+  await toolButton(page, 'Page numbers').click();
   await expect(page.locator('.ws-panel').getByText('Signing is the last change.')).toBeVisible();
   await expect(page.getByRole('button', { name: 'Apply' })).toHaveCount(0);
   await page.getByRole('button', { name: 'Undo' }).click();
@@ -209,7 +209,7 @@ test('fill form: on the page and in the list, kept until applied', async ({ page
   // Another tool's change keeps the answers, and the download says they aren't in it.
   const missing = page.getByText('Not in the download yet: form answers.');
   await expect(missing).toBeVisible();
-  await toolButton(page, 'Numbers').click();
+  await toolButton(page, 'Page numbers').click();
   await page.getByRole('button', { name: 'Apply' }).click();
   await expect(page.getByText('Changes (1)')).toBeVisible();
   await expect(missing).toBeVisible();
@@ -252,7 +252,7 @@ test('split: makes files from the current version, even when signed, and changes
 }) => {
   await page.goto('/workspace');
   await page.getByLabel('Choose a PDF or drop it here').setInputFiles(fixture('simple.pdf'));
-  await toolButton(page, 'Split').click();
+  await toolButton(page, 'Split into files').click();
   const go = page.getByRole('button', { name: 'Split and download' });
   await expect(go).toBeDisabled();
   await page.getByRole('textbox', { name: 'Pages' }).fill('7');
@@ -274,7 +274,7 @@ test('split: makes files from the current version, even when signed, and changes
   await page.getByLabel('Your name').fill('Ada Lovelace');
   await page.getByRole('button', { name: 'Apply' }).click();
   await expect(page.getByText('Changes (1)')).toBeVisible();
-  await toolButton(page, 'Split').click();
+  await toolButton(page, 'Split into files').click();
   await page.getByLabel('Split every N pages').check();
   await page.getByLabel('Pages per file').fill('1');
   const zip = await fileFrom(page, 'Split and download');
@@ -292,17 +292,17 @@ test('PDF to images: saves the current pages, and says what they leave out', asy
   await page.getByLabel('Choose a PDF or drop it here').setInputFiles(fixture('simple.pdf'));
   await toolButton(page, 'Organize').click();
   await page.getByRole('button', { name: 'Delete page 3' }).click();
-  await toolButton(page, 'Images').click();
+  await toolButton(page, 'Save as images').click();
   // An arrangement that isn't applied isn't in the images, and nor is a password.
   await expect(page.getByText('These files won’t have the new page order')).toBeVisible();
   await toolButton(page, 'Organize').click();
   await page.getByRole('button', { name: 'Apply' }).click();
   await expect(page.getByText('Changes (1)')).toBeVisible();
-  await toolButton(page, 'Protect').click();
+  await toolButton(page, 'Add password').click();
   await page.getByLabel('Password', { exact: true }).fill('correct horse');
-  await toolButton(page, 'Images').click();
+  await toolButton(page, 'Save as images').click();
   await expect(page.getByText('These files won’t have')).toHaveCount(0);
-  await expect(page.getByText('The password from Protect isn’t added')).toBeVisible();
+  await expect(page.getByText('The password you set isn’t added')).toBeVisible();
 
   await page.getByLabel('Resolution').selectOption('72');
   const zip = await fileFrom(page, 'Download images');
@@ -388,7 +388,7 @@ test('edit: adds to any page in place, with one Undo for edits and applied chang
 
   // Edits wait while files are made from the PDF, and are applied before the pages change.
   await expect(page.getByText('Not in the download yet: the new edits.')).toBeVisible();
-  await toolButton(page, 'Split').click();
+  await toolButton(page, 'Split into files').click();
   await expect(page.getByText('These files won’t have the new edits')).toBeVisible();
   await toolButton(page, 'Organize').click();
   await expect(
@@ -588,7 +588,7 @@ test('asks before leaving with answers that were never applied', async ({ page }
 test('asks before leaving with changes', async ({ page }) => {
   await page.goto('/workspace');
   await page.getByLabel('Choose a PDF or drop it here').setInputFiles(fixture('simple.pdf'));
-  await page.getByRole('button', { name: 'Numbers' }).click();
+  await page.getByRole('button', { name: 'Page numbers' }).click();
   await page.getByRole('button', { name: 'Apply' }).click();
   await expect(page.getByText('Changes (1)')).toBeVisible();
   page.once('dialog', (d) => void d.dismiss());
@@ -602,10 +602,10 @@ for (const width of [1280, 320]) {
     'Watermark',
     'Sign',
     'Fill form',
-    'Split',
-    'Images',
+    'Split into files',
+    'Save as images',
     'Edit',
-    'Merge',
+    'Add PDFs',
     'Add images',
   ]) {
     test(`no axe violations or sideways scroll with ${tool} open at ${width}px`, async ({
@@ -732,7 +732,7 @@ test('edit: the page is quiet while nothing happens', async ({ page }) => {
   await page.getByRole('button', { name: 'Today’s date' }).click();
   await expect(page.locator('.edit-item')).toBeVisible();
   // Also with the editor hidden behind a tool that works alongside waiting edits.
-  for (const tool of ['Edit', 'Split']) {
+  for (const tool of ['Edit', 'Split into files']) {
     if (tool !== 'Edit') await toolButton(page, tool).click();
     // Drawing the panel once is about 27 changes, and on a slow machine that can come late. A page
     // that keeps drawing never has a quiet second.
@@ -974,7 +974,7 @@ test('download: removed words still readable elsewhere are said before anything 
   await expect(warning).toHaveCount(0);
 
   // Split checks each file it makes, and names it.
-  await toolButton(page, 'Split').click();
+  await toolButton(page, 'Split into files').click();
   await page.getByLabel('Split every N pages').check();
   await page.getByRole('button', { name: 'Split and download' }).click();
   await expect(panel(page).getByRole('alert')).toContainText(
@@ -1065,7 +1065,7 @@ test('download: a held file is made again when the password changes', async ({ p
   const anyway = page.locator('.ws-download').getByRole('button', { name: 'Download anyway' });
   await expect(anyway).toBeVisible();
 
-  await toolButton(page, 'Protect').click();
+  await toolButton(page, 'Add password').click();
   await panel(page).getByLabel('Password', { exact: true }).fill('pw-one');
   // Half typed: the held file is not what would download, so it goes.
   await expect(anyway).toHaveCount(0);
@@ -1084,7 +1084,7 @@ test('merge: adds another PDF’s pages at the end, and Undo takes them out', as
   await page.goto('/workspace');
   await page.getByLabel('Choose a PDF or drop it here').setInputFiles(fixture('simple.pdf'));
   await expect(page.getByText('3 pages ·')).toBeVisible();
-  await toolButton(page, 'Merge').click();
+  await toolButton(page, 'Add PDFs').click();
   await panel(page)
     .getByLabel('Choose PDFs or drop them here')
     .setInputFiles(fixture('acroform.pdf'));
@@ -1104,7 +1104,7 @@ test('add images: each picture becomes a page, before the first page', async ({ 
   await page.getByLabel('Choose a PDF or drop it here').setInputFiles(fixture('simple.pdf'));
   await expect(page.getByText('3 pages ·')).toBeVisible();
   await toolButton(page, 'Add images').click();
-  await expect(page.getByRole('heading', { name: 'Images to PDF', level: 2 })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Add images', level: 2 })).toBeVisible();
   await panel(page)
     .getByLabel('Choose images or drop them here')
     .setInputFiles([fixture('graphic.png'), fixture('photo.jpg')]);
@@ -1261,7 +1261,7 @@ test('merge: an added PDF read in more than one way turns removal off for the se
     .getByRole('group', { name: 'Hide or remove' })
     .getByRole('button', { name: 'Existing text', exact: true });
   await expect(existing).not.toHaveAttribute('aria-disabled', 'true');
-  await toolButton(page, 'Merge').click();
+  await toolButton(page, 'Add PDFs').click();
   await panel(page)
     .getByLabel('Choose PDFs or drop them here')
     .setInputFiles({
@@ -1296,7 +1296,7 @@ test('merge after a removal: the scope line says so, and added copies are found'
   await removeExisting(page, 'Hello from page 1');
   await page.getByRole('button', { name: 'Apply' }).click();
   await expect(page.getByText('Changes (1)')).toBeVisible({ timeout: 30_000 });
-  await toolButton(page, 'Merge').click();
+  await toolButton(page, 'Add PDFs').click();
   await panel(page)
     .getByLabel('Choose PDFs or drop them here')
     .setInputFiles(fixture('simple.pdf'));
@@ -1313,7 +1313,7 @@ test('merge: a file that can’t be added leaves removal on, and isn’t called 
 }) => {
   await page.goto('/workspace');
   await page.getByLabel('Choose a PDF or drop it here').setInputFiles(fixture('simple.pdf'));
-  await toolButton(page, 'Merge').click();
+  await toolButton(page, 'Add PDFs').click();
   await panel(page)
     .getByLabel('Choose PDFs or drop them here')
     .setInputFiles({ name: 'junk.pdf', mimeType: 'application/pdf', buffer: Buffer.from('hello') });
@@ -1431,11 +1431,11 @@ test('organize: a new page order waiting is never dropped by another tool', asyn
   // Every tool that would change the pages is closed, and says why.
   for (const name of [
     'Edit',
-    'Merge',
+    'Add PDFs',
     'Add images',
-    'Numbers',
+    'Page numbers',
     'Watermark',
-    'OCR',
+    'Make searchable',
     'Fill form',
     'Sign',
     'Compress',
@@ -1445,11 +1445,11 @@ test('organize: a new page order waiting is never dropped by another tool', asyn
     await expect(page.getByRole('button', { name: 'Apply', exact: true })).toHaveCount(0);
   }
   // The ones that don't stay open, with the order still waiting.
-  await toolButton(page, 'Split').click();
+  await toolButton(page, 'Split into files').click();
   await expect(page.getByRole('button', { name: 'Split and download' })).toBeVisible();
   await expect(waiting).toBeVisible();
 
-  await toolButton(page, 'Numbers').click();
+  await toolButton(page, 'Page numbers').click();
   await page.getByRole('button', { name: 'Apply page order' }).click();
   await expect(page.getByText('Changes (2)')).toBeVisible();
   await expect(waiting).toHaveCount(0);
@@ -1470,7 +1470,7 @@ test('sign: a placed signature is still said to be missing from another tool', a
   await page.getByLabel('Your name').fill('Ada Lovelace');
   const missing = page.getByText('Not in the download yet: the signature.');
   await expect(missing).toBeVisible();
-  await toolButton(page, 'Protect').click();
+  await toolButton(page, 'Add password').click();
   await expect(missing).toBeVisible();
   let asked = 0;
   page.once('dialog', (d) => {
@@ -1541,7 +1541,7 @@ test('split and images: a held file goes when the settings it was made with chan
   await expect(page.getByText('Changes (1)')).toBeVisible({ timeout: 30_000 });
   const anyway = panel(page).getByRole('button', { name: 'Download anyway' });
 
-  await toolButton(page, 'Split').click();
+  await toolButton(page, 'Split into files').click();
   await panel(page).getByLabel('Pages', { exact: true }).fill('2');
   await page.getByRole('button', { name: 'Split and download' }).click();
   await expect(anyway).toBeVisible();
@@ -1551,7 +1551,7 @@ test('split and images: a held file goes when the settings it was made with chan
   const [d] = await Promise.all([page.waitForEvent('download'), anyway.click()]);
   expect(await pageCount(await savedBytes(Promise.resolve(d)))).toBe(2);
 
-  await toolButton(page, 'Images').click();
+  await toolButton(page, 'Save as images').click();
   await page.getByRole('button', { name: 'Download images' }).click();
   await expect(anyway).toBeVisible();
   await panel(page).getByLabel('Format').selectOption('jpeg');
@@ -1623,7 +1623,7 @@ test('fill form: fields and answers survive a merge and a turn, and go with thei
   await page.getByLabel('Choose a PDF or drop it here').setInputFiles(fixture('acroform.pdf'));
   await toolButton(page, 'Fill form').click();
   await page.getByLabel('full_name, on page 1').fill('Ada Lovelace');
-  await toolButton(page, 'Merge').click();
+  await toolButton(page, 'Add PDFs').click();
   await expect(panel(page).getByText('The open PDF keeps its form fields')).toBeVisible();
   await panel(page)
     .getByLabel('Choose PDFs or drop them here')
@@ -1661,4 +1661,58 @@ test('fill form: fields and answers survive a merge and a turn, and go with thei
   await page.getByRole('button', { name: 'Forget the answers' }).click();
   await expect(missing).toHaveCount(0);
   expect((await downloaded(page)).getForm().getFields()).toHaveLength(0);
+});
+
+// ---------- The list of tools ----------
+
+test('tools: grouped by what they are for, and a closed one says why', async ({ page }) => {
+  await openSimple(page);
+  const nav = page.getByRole('navigation', { name: 'Choose a tool' });
+  const groups = {
+    'Edit and sign': ['Edit', 'Fill form', 'Page numbers', 'Watermark', 'Make searchable', 'Sign'],
+    Pages: ['Organize', 'Add PDFs', 'Add images'],
+    Export: ['Compress', 'Add password', 'Split into files', 'Save as images'],
+  };
+  for (const [title, tools] of Object.entries(groups)) {
+    await expect(nav.getByRole('heading', { name: title, exact: true })).toBeVisible();
+    await expect(
+      nav.getByRole('list', { name: title, exact: true }).getByRole('button'),
+    ).toHaveText(tools);
+  }
+  // There is room for all of them, and choosing one leaves them where they are.
+  await toolButton(page, 'Edit').click();
+  await expect(nav.getByRole('button', { name: 'Change tool' })).toBeHidden();
+  await expect(toolButton(page, 'Watermark')).toHaveAccessibleDescription('');
+
+  await page.getByRole('button', { name: 'Today’s date' }).click();
+  await expect(toolButton(page, 'Watermark')).toHaveAccessibleDescription(
+    /^Apply your edits first\./,
+  );
+  await expect(toolButton(page, 'Edit')).toHaveAccessibleDescription('');
+  await expect(toolButton(page, 'Split into files')).toHaveAccessibleDescription('');
+  const axe = await new AxeBuilder({ page }).include('.ws-tools').analyze();
+  expect(axe.violations).toEqual([]);
+});
+
+test('tools: on a phone the list closes once a tool is open', async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 812 });
+  await openSimple(page);
+  const change = page.getByRole('button', { name: 'Change tool' });
+  await expect(change).toHaveCount(0);
+  await toolButton(page, 'Watermark').click();
+  await expect(toolButton(page, 'Edit')).toBeHidden();
+  await expect(panel(page)).toBeFocused();
+  await expect(page.getByRole('heading', { name: 'Watermark', level: 2 })).toBeInViewport();
+
+  await change.click();
+  await expect(change).toHaveAttribute('aria-expanded', 'true');
+  // The open tool chosen again stays open.
+  await toolButton(page, 'Watermark').click();
+  await expect(change).toHaveAttribute('aria-expanded', 'false');
+  await expect(page.getByRole('heading', { name: 'Watermark', level: 2 })).toBeVisible();
+
+  await change.click();
+  await toolButton(page, 'Save as images').click();
+  await expect(toolButton(page, 'Edit')).toBeHidden();
+  await expect(page.getByRole('heading', { name: 'Save as images', level: 2 })).toBeInViewport();
 });

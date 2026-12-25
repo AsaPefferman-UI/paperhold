@@ -40,6 +40,7 @@ export default tseslint.config(
         ...globals.serviceworker,
         __PRECACHE__: 'readonly',
         __VERSIONED_DIRS__: 'readonly',
+        __SIZES__: 'readonly',
       },
     },
   },

@@ -118,8 +118,10 @@ parses untrusted input: read its release notes for security fixes before merging
 
 `apps/web/build/sw-template.js` becomes `dist/sw.js` with a version derived from a hash of the
 build output. It precaches the app shell and every route, and caches the versioned engine folders
-on first use. A new version waits; the page shows "Reload for update", disabled while any task is
-running (`src/lib/busy.ts`), so code is never swapped mid-operation.
+on first use. Files are stored only when complete (their sizes come from the build), because WebKit
+can take a download cut off by a dropped connection for the whole file. A new version waits; the
+page shows "Reload for update", disabled while any task is running (`src/lib/busy.ts`), so code is
+never swapped mid-operation.
 
 Other tabs are not reloaded: each keeps running the version it loaded, and its banner then only
 reloads it. The server has just the newest version's files, so older versions' caches stay until a

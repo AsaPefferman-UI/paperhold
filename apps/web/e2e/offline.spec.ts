@@ -118,10 +118,16 @@ async function siteWithUpdates(baseURL: string) {
         !/^(content-(encoding|length)|etag|connection|keep-alive|transfer-encoding)$/.test(name),
     ),
   );
+  let gone: RegExp | undefined;
   const server = createServer((req, res) => {
     if (req.url === '/sw.js') {
       res.writeHead(200, swHeaders);
       res.end(sw);
+      return;
+    }
+    if (gone?.test(req.url!)) {
+      res.writeHead(404, { 'Content-Type': 'text/plain' });
+      res.end();
       return;
     }
     // Only ever the preview server: the request chooses the path, never the host.
@@ -137,6 +143,16 @@ async function siteWithUpdates(baseURL: string) {
   return {
     url: `http://localhost:${(server.address() as AddressInfo).port}`,
     publish: () => void (sw += '\n// next version\n'),
+    /** A version whose own files don't include these, as when a build gives them new names. */
+    publishWithout: (files: RegExp) => {
+      gone = files;
+      sw = sw
+        .replace(/const VERSION = '[^']*'/, "const VERSION = 'next'")
+        .replace(/const PRECACHE = (.*);/, (_, list: string) => {
+          const kept = (JSON.parse(list) as string[]).filter((f) => !files.test(f));
+          return `const PRECACHE = ${JSON.stringify(kept)};`;
+        });
+    },
     close: () => {
       server.closeAllConnections();
       server.close();
@@ -186,6 +202,69 @@ test('a new version waits, and the update button is disabled while a task runs',
     await Promise.all([page.waitForEvent('load'), reload.click()]);
     await waitForServiceWorker(page);
     await expect(reload).toHaveCount(0);
+    await context.close();
+  } finally {
+    site.close();
+  }
+});
+
+test('updating in one tab leaves another tab working, and lets it reload', async ({
+  browser,
+  baseURL,
+  browserName,
+}) => {
+  test.skip(browserName === 'firefox', 'Covered in Chromium and WebKit');
+  const site = await siteWithUpdates(baseURL!);
+  try {
+    const context = await browser.newContext({ baseURL: site.url });
+    const page = await context.newPage();
+    await page.goto('/privacy');
+    await waitForServiceWorker(page);
+    const other = await context.newPage();
+    await other.goto('/workspace');
+    await other.getByLabel('Choose a PDF or drop it here').setInputFiles(fixture('simple.pdf'));
+    await expect(other.getByRole('button', { name: 'Download PDF' })).toBeVisible();
+
+    // The new version has other names for Edit's files, and the server no longer has the old ones.
+    const editFiles = /^\/assets\/Edit-/;
+    site.publishWithout(editFiles);
+    await page.evaluate(async () => (await navigator.serviceWorker.getRegistration())?.update());
+    const reload = page.getByRole('button', { name: 'Reload for update' });
+    await expect(reload).toBeVisible({ timeout: 15_000 });
+    await Promise.all([page.waitForEvent('load'), reload.click()]);
+    await expect(page.getByRole('heading', { level: 1 })).toBeVisible();
+    await expect(reload).toHaveCount(0);
+
+    // The other tab was not reloaded, and can still open a tool it had not used yet.
+    await other.getByRole('button', { name: 'Edit', exact: true }).click();
+    await expect(other.getByRole('group', { name: 'Add to this page' })).toBeVisible();
+    await expect(other.getByRole('button', { name: 'Download PDF' })).toBeVisible();
+
+    // Files with the same name in both versions come from the new one.
+    const theme = await page.evaluate(async () => {
+      const old = (await caches.keys()).find((k) => k.startsWith('shell-') && k !== 'shell-next');
+      await (await caches.open(old!)).put('/theme.js', new Response('old version'));
+      return (await fetch('/theme.js')).text();
+    });
+    expect(theme).not.toBe('old version');
+
+    // Its own banner still works: there is nothing left to activate, so it only reloads.
+    const otherReload = other.getByRole('button', { name: 'Reload for update' });
+    await Promise.all([other.waitForEvent('load'), otherReload.click()]);
+    await expect(other.getByLabel('Choose a PDF or drop it here')).toBeAttached();
+    await expect(otherReload).toHaveCount(0);
+
+    // With one tab left, the next update clears out what was kept for the other.
+    await other.close();
+    site.publish();
+    await page.evaluate(async () => (await navigator.serviceWorker.getRegistration())?.update());
+    await expect(reload).toBeVisible({ timeout: 15_000 });
+    await Promise.all([page.waitForEvent('load'), reload.click()]);
+    await expect
+      .poll(() =>
+        page.evaluate(async () => (await caches.keys()).filter((k) => k.startsWith('shell-'))),
+      )
+      .toEqual(['shell-next']);
     await context.close();
   } finally {
     site.close();

@@ -3,6 +3,8 @@
 // - WASM, pdf.js data and OCR files are cached the first time they are used.
 // - A new version installs in the background but only takes over when the page asks
 //   (the "Reload for update" button, which is disabled while a file is being processed).
+// - Other tabs may still run the version before. What they may need stays until an update finds
+//   no other tab open: the server only has the newest version's files.
 // - Only same-origin GET requests are handled; nothing is ever sent anywhere.
 const VERSION = '__VERSION__';
 const PRECACHE = __PRECACHE__;
@@ -43,22 +45,28 @@ self.addEventListener('message', (event) => {
 self.addEventListener('activate', (event) => {
   event.waitUntil(
     (async () => {
-      for (const key of await caches.keys()) {
-        if (key.startsWith('shell-') && key !== SHELL) await caches.delete(key);
-      }
-      // Drop runtime entries from other versions (hashed assets, old pdf.js / OCR directories).
-      const runtime = await caches.open(RUNTIME);
-      for (const req of await runtime.keys()) {
-        const path = new URL(req.url).pathname;
-        const current = VERSIONED_DIRS.some((dir) => path.startsWith(dir));
-        if (path.startsWith('/assets/') || (!current && /^\/(ocr|pdfjs)-/.test(path))) {
-          await runtime.delete(req);
-        }
-      }
+      // One is the tab that asked for this version, which reloads.
+      const tabs = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+      if (tabs.length <= 1) await dropOldVersions();
       await self.clients.claim();
     })(),
   );
 });
+
+async function dropOldVersions() {
+  for (const key of await caches.keys()) {
+    if (key.startsWith('shell-') && key !== SHELL) await caches.delete(key);
+  }
+  // Drop runtime entries from other versions (hashed assets, old pdf.js / OCR directories).
+  const runtime = await caches.open(RUNTIME);
+  for (const req of await runtime.keys()) {
+    const path = new URL(req.url).pathname;
+    const current = VERSIONED_DIRS.some((dir) => path.startsWith(dir));
+    if (path.startsWith('/assets/') || (!current && /^\/(ocr|pdfjs)-/.test(path))) {
+      await runtime.delete(req);
+    }
+  }
+}
 
 const routeKey = (pathname) => {
   const path = pathname.replace(/\/+$/, '') || '/';
@@ -78,7 +86,10 @@ async function navigate(request) {
 
 async function cacheFirst(request) {
   // ignoreVary: servers send `Vary: Origin`, and module scripts are requested with an Origin.
-  const hit = (await caches.match(request, { ignoreSearch: true, ignoreVary: true })) ?? null;
+  const how = { ignoreSearch: true, ignoreVary: true };
+  // This version first: files such as /theme.js have the same name in every version.
+  const shell = await caches.open(SHELL);
+  const hit = (await shell.match(request, how)) ?? (await caches.match(request, how));
   if (hit) return hit;
   const response = await fetch(request);
   const path = new URL(request.url).pathname;

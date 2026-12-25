@@ -121,6 +121,10 @@ build output. It precaches the app shell and every route, and caches the version
 on first use. A new version waits; the page shows "Reload for update", disabled while any task is
 running (`src/lib/busy.ts`), so code is never swapped mid-operation.
 
+Other tabs are not reloaded: each keeps running the version it loaded, and its banner then only
+reloads it. The server has just the newest version's files, so the old version's caches stay until
+an update takes over with at most one tab open.
+
 Hosts redirect file URLs to clean ones (Cloudflare Pages sends `/index.html` to `/`), and
 browsers refuse a redirected response for a page navigation. The service worker therefore
 stores a plain copy of each precached page (`unredirect` in the template). The preview server

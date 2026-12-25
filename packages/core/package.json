@@ -12,11 +12,11 @@
     "typecheck": "tsc --noEmit -p tsconfig.json"
   },
   "dependencies": {
-    "fflate": "0.8.3",
+    "fflate": "0.8.4",
     "pdf-lib": "1.17.1"
   },
   "devDependencies": {
-    "@napi-rs/canvas": "1.1.1",
+    "@napi-rs/canvas": "1.2.1",
     "@neslinesli93/qpdf-wasm": "0.3.1",
     "@tesseract.js-data/eng": "1.0.0",
     "harfbuzzjs": "1.6.4",

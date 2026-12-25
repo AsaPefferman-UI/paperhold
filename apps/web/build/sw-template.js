@@ -85,7 +85,16 @@ async function navigate(request) {
   }
 }
 
-async function cacheFirst(request) {
+async function cacheFirst(event) {
+  const { request } = event;
+  // In the background, and allowed to fail (storage can be full): the file is at hand either way.
+  const keep = (name, response) =>
+    event.waitUntil(
+      caches
+        .open(name)
+        .then((cache) => cache.put(request, response))
+        .catch(() => {}),
+    );
   // ignoreVary: servers send `Vary: Origin`, and module scripts are requested with an Origin.
   const how = { ignoreSearch: true, ignoreVary: true };
   // This version first: files such as /theme.js have the same name in every version.
@@ -96,14 +105,13 @@ async function cacheFirst(request) {
   const kept = await caches.match(request, how);
   if (kept) {
     // Often the same file in this version: keep it when the older version's cache goes.
-    if (path.startsWith('/assets/')) await shell.put(request, kept.clone());
+    if (path.startsWith('/assets/')) keep(SHELL, kept.clone());
     return kept;
   }
   const response = await fetch(request);
   if (response.ok && /^\/(assets|ocr-[^/]+|pdfjs-[^/]+)\//.test(path)) {
     // Assets go with their version; the engine folders are often the same in the next one.
-    const cache = path.startsWith('/assets/') ? shell : await caches.open(RUNTIME);
-    await cache.put(request, response.clone());
+    keep(path.startsWith('/assets/') ? SHELL : RUNTIME, response.clone());
   }
   return response;
 }
@@ -113,5 +121,5 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(request.url);
   if (request.method !== 'GET' || url.origin !== self.location.origin) return;
   if (request.headers.has('range')) return;
-  event.respondWith(request.mode === 'navigate' ? navigate(request) : cacheFirst(request));
+  event.respondWith(request.mode === 'navigate' ? navigate(request) : cacheFirst(event));
 });

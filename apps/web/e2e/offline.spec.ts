@@ -14,9 +14,15 @@ async function waitForServiceWorker(page: Page) {
     .toBe(true);
 }
 
-/** Of the version in charge. (waitForFunction doesn't wait for an async check to come true.) */
-const workerState = (page: Page) =>
-  page.evaluate(async () => (await navigator.serviceWorker.ready).active?.state);
+/**
+ * Waits until the version in charge has fully taken over: only then does it answer. (Its state, as
+ * the page sees it, can stay at "activating" for good in WebKit.)
+ */
+const answered = (page: Page) =>
+  page.evaluate(async () => {
+    if (!navigator.serviceWorker.controller) throw new Error('No version in charge');
+    await (await fetch('/theme.js')).text();
+  });
 
 test('works offline after the first visit: load once, go offline, merge', async ({
   page,
@@ -67,7 +73,7 @@ test('a first visit is never told that a new version is ready', async ({ browser
       await page.goto('/');
       await waitForServiceWorker(page);
       // Its last state change, after which nothing more is heard from it.
-      await expect.poll(() => workerState(page), { timeout: 15_000 }).toBe('activated');
+      await answered(page);
       await page.waitForTimeout(500);
       await expect(page.getByRole('button', { name: 'Reload for update' })).toHaveCount(0);
       await context.close();
@@ -147,7 +153,7 @@ async function siteWithUpdates(baseURL: string) {
     url: `http://localhost:${(server.address() as AddressInfo).port}`,
     publish: () => void (sw += '\n// next version\n'),
     /** A version whose own files don't include these, as when a build gives them new names. */
-    publishWithout: (files: RegExp) => {
+    publishWithout: (files: RegExp, { storageFull = false } = {}) => {
       gone = files;
       sw = sw
         .replace(/const VERSION = '[^']*'/, "const VERSION = 'next'")
@@ -155,6 +161,23 @@ async function siteWithUpdates(baseURL: string) {
           const kept = (JSON.parse(list) as string[]).filter((f) => !files.test(f));
           return `const PRECACHE = ${JSON.stringify(kept)};`;
         });
+      // Answers for itself. Chromium can ask it before it has finished taking over.
+      sw = `
+        self.addEventListener('fetch', (event) => {
+          if (new URL(event.request.url).pathname !== '/which-version') return;
+          event.stopImmediatePropagation();
+          event.respondWith(new Response('next ' + self.registration.active?.state));
+        });
+        ${sw}`;
+      if (storageFull) {
+        // From the moment it takes over: nothing more can be stored.
+        sw += `
+          self.addEventListener('activate', () => {
+            Cache.prototype.put = () =>
+              Promise.reject(new DOMException('Storage is full', 'QuotaExceededError'));
+          });
+        `;
+      }
     },
     rollBack: () => {
       gone = undefined;
@@ -303,7 +326,11 @@ test('staying on the page when an update asks to leave keeps every tool working'
     expect(await stayed).toBe('beforeunload');
 
     // Once the new version is fully in charge, this page still runs the old one.
-    await expect.poll(() => workerState(page), { timeout: 15_000 }).toBe('activated');
+    await expect
+      .poll(() => page.evaluate(async () => (await fetch('/which-version')).text()), {
+        timeout: 15_000,
+      })
+      .toBe('next activated');
     await page.getByRole('button', { name: 'Edit', exact: true }).click();
     await expect(page.getByRole('group', { name: 'Add to this page' })).toBeVisible();
     await expect(page.getByText('Changes (1)')).toBeVisible();
@@ -351,13 +378,22 @@ async function withUpdates(
       },
       apply: async () => {
         await Promise.all([page.waitForEvent('load'), reload.click()]);
-        await expect.poll(() => workerState(page), { timeout: 15_000 }).toBe('activated');
+        await answered(page);
       },
     });
     await context.close();
   } finally {
     site.close();
   }
+}
+
+async function protect(page: Page) {
+  await page.goto('/protect');
+  await page.getByLabel('Choose a PDF or drop it here').setInputFiles(fixture('simple.pdf'));
+  await page.getByLabel('Password', { exact: true }).fill('correct horse');
+  await page.getByLabel('Type it again').fill('correct horse');
+  await page.getByRole('button', { name: 'Protect PDF' }).click();
+  await expect(page.getByText(DONE)).toBeVisible({ timeout: 20_000 });
 }
 
 test('a tool used before and after an update works offline once old files are cleared', async ({
@@ -367,27 +403,19 @@ test('a tool used before and after an update works offline once old files are cl
 }) => {
   test.skip(browserName === 'firefox', 'Playwright offline emulation bypasses service workers');
   await withUpdates(browser, baseURL!, async ({ site, context, page, offered, apply }) => {
-    const protect = async () => {
-      await page.goto('/protect');
-      await page.getByLabel('Choose a PDF or drop it here').setInputFiles(fixture('simple.pdf'));
-      await page.getByLabel('Password', { exact: true }).fill('correct horse');
-      await page.getByLabel('Type it again').fill('correct horse');
-      await page.getByRole('button', { name: 'Protect PDF' }).click();
-      await expect(page.getByText(DONE)).toBeVisible({ timeout: 20_000 });
-    };
-    await protect(); // Its engine is cached with this version, and is the same file in the next.
+    await protect(page); // Its engine is cached with this version, and is the same file in the next.
     const other = await context.newPage();
     await other.goto('/privacy');
     site.publishWithout(/^\/assets\/Edit-/);
     await offered();
     await apply();
-    await protect();
+    await protect(page);
 
     await other.close();
     await page.reload();
     await expect.poll(() => shells(page)).toEqual(['shell-next']);
     await context.setOffline(true);
-    await protect();
+    await protect(page);
     await context.setOffline(false);
   });
 });
@@ -421,5 +449,29 @@ test('a version rolled back to works offline, though its files were already here
       await expect(page.getByRole('heading', { level: 1 }), path).toBeVisible();
     }
     await context.setOffline(false);
+  });
+});
+
+test('with storage full, an update still leaves tools working in every tab', async ({
+  browser,
+  baseURL,
+  browserName,
+}) => {
+  test.skip(browserName === 'firefox', 'Covered in Chromium and WebKit');
+  await withUpdates(browser, baseURL!, async ({ site, context, page, offered, apply }) => {
+    const other = await context.newPage();
+    await other.goto('/workspace');
+    await other.getByLabel('Choose a PDF or drop it here').setInputFiles(fixture('simple.pdf'));
+    await expect(other.getByRole('button', { name: 'Download PDF' })).toBeVisible();
+    site.publishWithout(/^\/assets\/Edit-/, { storageFull: true });
+    await offered();
+    await apply();
+
+    // From the older version's cache, and not to be copied.
+    await other.getByRole('button', { name: 'Edit', exact: true }).click();
+    await expect(other.getByRole('group', { name: 'Add to this page' })).toBeVisible();
+    await expect(other.getByRole('button', { name: 'Download PDF' })).toBeVisible();
+    // From the server, and not to be stored: this tool's engine.
+    await protect(page);
   });
 });

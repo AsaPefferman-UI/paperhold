@@ -197,6 +197,20 @@ async function siteWithUpdates(baseURL: string) {
     },
     /** From now on these files arrive only in part; without any, all are whole again. */
     cutOff: (files?: RegExp) => void (cut = files),
+    /** Storage has room for only some files of a version, or, by default, for all again. */
+    roomFor: (count = Infinity) => {
+      sw =
+        count === Infinity
+          ? original
+          : `
+            let room = ${count};
+            const put = Cache.prototype.put;
+            Cache.prototype.put = function (...args) {
+              if (room-- > 0) return put.apply(this, args);
+              return Promise.reject(new DOMException('Storage is full', 'QuotaExceededError'));
+            };
+            ${original}`;
+    },
     rollBack: () => {
       gone = undefined;
       sw = original;
@@ -567,6 +581,26 @@ test('an engine an earlier version kept in part is replaced after an update', as
   });
 });
 
+/** Registers the version on the server, and says how its install ended. */
+const installed = (page: Page) =>
+  page.evaluate(async () => {
+    const registration = await navigator.serviceWorker.register('/sw.js');
+    const worker = registration.installing ?? registration.waiting ?? registration.active;
+    if (!worker) return 'redundant';
+    while (!['redundant', 'activated'].includes(worker.state)) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    return worker.state;
+  });
+
+/** How many files are not stored. A failed install once left WebKit with few after the next one. */
+const missing = (page: Page) =>
+  page.evaluate(async () => {
+    const list = /const PRECACHE = (.*);/.exec(await (await fetch('/sw.js')).text())![1]!;
+    const stored = await Promise.all((JSON.parse(list) as string[]).map((f) => caches.match(f)));
+    return stored.filter((response) => !response).length;
+  });
+
 test('a first visit whose files arrive in part does not keep them', async ({
   browser,
   baseURL,
@@ -580,34 +614,43 @@ test('a first visit whose files arrive in part does not keep them', async ({
     for (const files of [/^\/assets\/Edit-.*\.js$/, /^\/merge(\.html)?$/]) {
       site.cutOff(files);
       await page.goto('/');
-      const outcome = await page.evaluate(async () => {
-        const registration = await navigator.serviceWorker.register('/sw.js');
-        const worker = registration.installing ?? registration.waiting ?? registration.active;
-        if (!worker) return 'redundant';
-        while (!['redundant', 'activated'].includes(worker.state)) {
-          await new Promise((resolve) => setTimeout(resolve, 50));
-        }
-        return worker.state;
-      });
+      const outcome = await installed(page);
       expect(outcome, String(files)).toBe('redundant');
     }
 
     site.cutOff();
     await page.goto('/');
     await waitForServiceWorker(page);
-    // All of them: a failed install once left WebKit with only a few after the next one.
-    const missing = await page.evaluate(async () => {
-      const list = /const PRECACHE = (.*);/.exec(await (await fetch('/sw.js')).text())![1]!;
-      const stored = await Promise.all((JSON.parse(list) as string[]).map((f) => caches.match(f)));
-      return stored.filter((response) => !response).length;
-    });
-    expect(missing).toBe(0);
+    expect(await missing(page)).toBe(0);
     await context.setOffline(true);
     await page.goto('/merge');
     await expect(page.getByRole('heading', { level: 1 })).toBeVisible();
     await page.goto('/edit');
     await expect(page.getByLabel('Choose a PDF or drop it here')).toBeAttached();
     await context.setOffline(false);
+    await context.close();
+  } finally {
+    site.close();
+  }
+});
+
+test('after a first visit that ran out of storage, the next one keeps every file', async ({
+  browser,
+  baseURL,
+  browserName,
+}) => {
+  test.skip(browserName === 'firefox', 'Covered in Chromium and WebKit');
+  const site = await siteWithUpdates(baseURL!);
+  try {
+    const context = await browser.newContext({ baseURL: site.url });
+    const page = await context.newPage();
+    site.roomFor(40);
+    await page.goto('/');
+    expect(await installed(page)).toBe('redundant');
+    site.roomFor();
+    await page.goto('/');
+    await waitForServiceWorker(page);
+    expect(await missing(page)).toBe(0);
     await context.close();
   } finally {
     site.close();

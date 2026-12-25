@@ -43,9 +43,8 @@ async function isWhole(url, response) {
 self.addEventListener('install', (event) => {
   event.waitUntil(
     (async () => {
-      // Everything is here before anything is stored, and all storing ends before a failure is
-      // told: an install that failed while storing leaves WebKit's cache so that the next one
-      // succeeds with files missing.
+      // Everything is here before anything is stored: after an install that failed with files
+      // stored, WebKit can lose those files from the next one, which still succeeds.
       const files = await Promise.all(
         PRECACHE.map(async (url) => {
           const res = await fetch(url, { cache: 'reload' });
@@ -54,10 +53,16 @@ self.addEventListener('install', (event) => {
           return [url, await unredirect(res)];
         }),
       );
+      // After a rollback it is there already, and an open tab may need it.
+      const isNew = !(await caches.has(SHELL));
       const cache = await caches.open(SHELL);
       const stored = await Promise.allSettled(files.map(([url, res]) => cache.put(url, res)));
       const failed = stored.find((s) => s.status === 'rejected');
-      if (failed) throw failed.reason;
+      if (failed) {
+        // For the same reason: storage was full, say.
+        if (isNew) await caches.delete(SHELL);
+        throw failed.reason;
+      }
     })(),
   );
 });

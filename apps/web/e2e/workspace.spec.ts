@@ -1809,3 +1809,44 @@ test('tools: Sign chosen again from Change tool keeps the signature on its page'
   await expect(toolButton(page, 'Edit')).toBeHidden();
   await expect(where).toHaveValue('2');
 });
+
+test('tools: the Changes heading stays whole, however little room there is', async ({ page }) => {
+  await openSimple(page);
+  await toolButton(page, 'Page numbers').click();
+  await page.getByRole('button', { name: 'Apply', exact: true }).click();
+  await expect(page.getByText('Changes (1)')).toBeVisible();
+  await expect(page.getByText('Updating pages…')).toHaveCount(0);
+  await toolButton(page, 'Edit').click();
+  await page.getByRole('button', { name: 'Today’s date' }).click();
+  await expect(page.getByText('Not in the download yet: the new edits.')).toBeVisible();
+  const change = page.getByRole('button', { name: 'Change tool' });
+  const fits = async (at: string) => {
+    await expect
+      .poll(
+        () =>
+          page.evaluate(() => {
+            const box = (s: string) => document.querySelector(s)!.getBoundingClientRect();
+            const [bar, heading] = [box('.ws-changes'), box('.ws-changes summary')];
+            return {
+              heading: heading.top >= bar.top && heading.bottom <= bar.bottom,
+              download: box('.ws-download').bottom <= box('.workspace').bottom + 1,
+            };
+          }),
+        { message: at },
+      )
+      .toEqual({ heading: true, download: true });
+  };
+  for (const [width, height] of [
+    [1280, 720],
+    [1024, 712],
+    [1024, 672],
+    [932, 430],
+  ] as const) {
+    await page.setViewportSize({ width, height });
+    await fits(`at ${width}x${height}`);
+    if (height > 704) continue;
+    await change.click();
+    await fits(`at ${width}x${height}, list open`);
+    await change.click();
+  }
+});

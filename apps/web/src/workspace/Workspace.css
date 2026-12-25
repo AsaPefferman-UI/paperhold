@@ -423,8 +423,9 @@
   }
 
   .ws-changes {
-    /* Gives up its room first when the column is short, so Download stays on screen. */
-    min-height: 0;
+    /* Gives up its room first when the column is short, so Download stays on screen; but never
+       its heading's. */
+    min-height: calc(2.75rem + 2 * var(--space-2) + 2px);
     overflow: auto;
     padding: var(--space-2) var(--space-3);
     border: 1px solid var(--paper-edge);

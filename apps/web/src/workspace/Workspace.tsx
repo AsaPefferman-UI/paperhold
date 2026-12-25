@@ -1096,7 +1096,8 @@ function Desk({
     // The panel says why a tool is closed; say it out loud too.
     const why = next && lockOn(next);
     if (why) setAnnounce(again(why));
-    if (path === '/sign') signing.toPageInView();
+    // Not when Sign was open already: its signature may have been put on another page.
+    if (path === '/sign' && chosen !== '/sign') signing.toPageInView();
     requestAnimationFrame(() => {
       // Still shown: a screen with room for the list, where nothing moved.
       if (button.offsetParent !== null) return;

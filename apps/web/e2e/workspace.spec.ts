@@ -1767,3 +1767,45 @@ for (const hasTouch of [false, true]) {
     });
   });
 }
+
+test('tools: opening Changes leaves the tool list whole and the settings most of the room', async ({
+  page,
+}) => {
+  await openSimple(page);
+  const height = async (selector: string) => (await page.locator(selector).boundingBox())!.height;
+  const list = await height('.ws-tools');
+  for (const [i, tool] of ['Page numbers', 'Compress', 'Watermark'].entries()) {
+    await toolButton(page, tool).click();
+    await page.getByRole('button', { name: 'Apply', exact: true }).click();
+    await expect(page.getByText(`Changes (${i + 1})`)).toBeVisible();
+    await expect(page.getByText('Updating pages…')).toHaveCount(0);
+  }
+  await page.getByText('Changes (3)').click();
+  await expect(page.getByRole('button', { name: 'Opened simple.pdf' })).toBeVisible();
+  for (const [width, tall] of [
+    [1440, 900],
+    [1366, 768],
+    [1280, 720],
+  ] as const) {
+    await page.setViewportSize({ width, height: tall });
+    const at = `at ${width}x${tall}`;
+    await expect.poll(() => height('.ws-tools'), { message: at }).toBeGreaterThan(list - 1);
+    expect(await height('.ws-panel'), at).toBeGreaterThan((await height('.ws-changes')) * 1.5);
+  }
+});
+
+test('tools: Sign chosen again from Change tool keeps the signature on its page', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 375, height: 812 });
+  await openSimple(page);
+  await toolButton(page, 'Sign').click();
+  await page.getByRole('radio', { name: 'Type' }).check();
+  await page.getByLabel('Your name').fill('Ada Lovelace');
+  const where = panel(page).locator('label').filter({ hasText: /^Page/ }).getByRole('combobox');
+  await where.selectOption('2');
+  await page.getByRole('button', { name: 'Change tool' }).click();
+  await toolButton(page, 'Sign').click();
+  await expect(toolButton(page, 'Edit')).toBeHidden();
+  await expect(where).toHaveValue('2');
+});

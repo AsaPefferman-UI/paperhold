@@ -297,8 +297,8 @@
       }
     }
 
-    /* In a short window the settings give up room first, then the list, so Download stays on
-       screen. */
+    /* In a short window the settings and Changes give up room first, then the list, so Download
+       stays on screen. */
     .ws-tools {
       min-height: 5rem;
       overflow: auto;
@@ -309,6 +309,10 @@
       /* A scrollbar that appears must not move the signature pad between strokes. */
       scrollbar-gutter: stable;
       scroll-padding-bottom: 5rem;
+    }
+
+    .ws-changes {
+      flex-shrink: 1000;
     }
 
     .ws-apply {

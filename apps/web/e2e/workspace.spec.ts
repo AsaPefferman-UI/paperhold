@@ -423,8 +423,11 @@ test('edit: buttons add to the page in view, and other tools can apply waiting e
   await page.goto('/workspace');
   await page.getByLabel('Choose a PDF or drop it here').setInputFiles(fixture('simple.pdf'));
   await toolButton(page, 'Edit').click();
-  await page.getByRole('img', { name: 'Page 3' }).scrollIntoViewIfNeeded();
-  await page.getByRole('img', { name: 'Page 3' }).evaluate((el) => {
+  // Edit's own page: until Edit has loaded, the workspace's pages stand in for it under the same
+  // names, and one of those can be swapped out while it is being scrolled to.
+  const pageThree = page.locator('.edit-stage').getByRole('img', { name: 'Page 3' });
+  await pageThree.scrollIntoViewIfNeeded();
+  await pageThree.evaluate((el) => {
     el.scrollIntoView({ block: 'center' });
   });
   await page.getByRole('button', { name: 'Today’s date' }).click();

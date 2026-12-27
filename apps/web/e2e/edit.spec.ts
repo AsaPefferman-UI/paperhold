@@ -462,11 +462,15 @@ test('edit: kept edits restored after a save are not lost with it', async ({ pag
   await page.reload();
   await page.getByLabel(PICK).setInputFiles(fixture('simple.pdf'));
   const restore = page.getByRole('button', { name: 'Restore edits' });
+  const offer = page.getByRole('group', { name: /edit to this file kept on this device/ });
   await expect(restore).toBeVisible();
   await place(page, 'Text');
   await page.locator('#edit-text').fill('Something else');
+  await expect(offer).toContainText('replaces the changes made since');
+  await expect(offer).not.toContainText('Download');
   await page.getByRole('button', { name: 'Save edited PDF' }).click();
   await expect(page.getByText(DONE)).toBeVisible(SAVED);
+  await expect(offer).toContainText('takes away the Download link below');
 
   await restore.click();
   await expect(page.locator('.edit-text')).toHaveText(TYPED);

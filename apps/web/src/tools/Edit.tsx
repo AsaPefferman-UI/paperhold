@@ -2678,6 +2678,8 @@ export default function Edit({ tool, embed }: { tool: ToolMeta; embed?: Embed })
                 : `There are ${offer.items.length} edits to this file kept on this device`}{' '}
               from {new Date(offer.at).toLocaleString()}.
               {items.length > 0 && ' Restoring them replaces the changes made since.'}
+              {state.status === 'done' &&
+                ' Restoring them also takes away the Download link below, so download the saved file first.'}
             </p>
             <div className="cluster">
               <button type="button" className="button" onClick={() => restoreDraft(offer)}>

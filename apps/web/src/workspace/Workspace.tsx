@@ -27,7 +27,7 @@ import { PageGrid, type PageItem } from '../components/PageGrid.tsx';
 import { ToolIcon } from '../components/ToolIcon.tsx';
 import { HandedFile } from '../components/HandedFile.tsx';
 import { startBusy } from '../lib/busy.ts';
-import { isImage, isPdf, pickFiles } from '../lib/files.ts';
+import { isImage, isPdf, pickFiles, shortName } from '../lib/files.ts';
 import { useMarkFileOpen } from '../lib/fileOpen.ts';
 import { takeForWorkspace } from '../lib/handoff.ts';
 import { useThumbnails } from '../lib/useThumbnails.ts';
@@ -188,9 +188,14 @@ export const refusalFor = (file: string, unchecked: boolean) =>
 const EXPORT_TWO_WAYS =
   'The file to download can be read in more than one way, so it isn’t offered: text you removed could still be read in another PDF app. Undo the last change, or save the original again in another PDF app and start from that copy.';
 
+/** A line about files that didn't open, and how many it is about. */
+interface LeftOut {
+  said: string;
+  files: number;
+}
 /** Images chosen together with a PDF, in one line however many: only the PDFs open. */
 const imagesLeftOut = (images: File[]) =>
-  `${images.length === 1 ? `${images[0]!.name} was` : `${images.length} images were`} left out: images and PDFs don’t open together. Once a PDF is open, the Add images tool adds pictures to it.`;
+  `${images.length === 1 ? `${shortName(images[0]!.name)} was` : `${images.length} images were`} left out: images and PDFs don’t open together. Once a PDF is open, the Add images tool adds pictures to it.`;
 /** The most lines about left-out files above an open document, so they never crowd it out. */
 const LEFT_OUT_LINES = 3;
 
@@ -207,7 +212,7 @@ export default function Workspace() {
 
   const [name, setName] = useState('');
   const [history, setHistory] = useState<History | null>(null);
-  const [refused, setRefused] = useState<string[]>([]);
+  const [refused, setRefused] = useState<LeftOut[]>([]);
   // Decided once, on the file as it was opened, for the whole session (R2): otherwise a change
   // that saves the file again could launder one that readers disagree on.
   const [removable, setRemovable] = useState<Removability>({ ok: null, reason: '' });
@@ -241,8 +246,10 @@ export default function Workspace() {
     const { picked, refused } = pickFiles(
       list.filter((f) => !images.includes(f)),
       asPdfs ? isPdf : isImage,
+      shortName,
     );
-    const said = [...(images.length > 0 ? [imagesLeftOut(images)] : []), ...refused];
+    const said: LeftOut[] = refused.map((r) => ({ said: r, files: 1 }));
+    if (images.length > 0) said.unshift({ said: imagesLeftOut(images), files: images.length });
     // With nothing to open, a file on its way in keeps what was said about the ones beside it.
     const adds = picked.length === 0 && (opening || locked !== null);
     setRefused((prev) => (adds ? [...prev, ...said] : said));
@@ -532,7 +539,7 @@ export default function Workspace() {
             {refused.length > 0 && (
               <ul className="refused" role="alert">
                 {refused.map((r, i) => (
-                  <li key={i}>{r}</li>
+                  <li key={i}>{r.said}</li>
                 ))}
               </ul>
             )}
@@ -551,7 +558,7 @@ interface DeskProps {
   /** A PDF added to the open one fails the readers' check (R2). */
   onRefused: (reason: string) => void;
   /** Files chosen with the open one that didn't open, each with the reason. */
-  leftOut: string[];
+  leftOut: LeftOut[];
   onLeftOutSeen: () => void;
   /** The file as opened is nowhere on the device. */
   onlyCopy: boolean;
@@ -1326,11 +1333,14 @@ function Desk({
             <ul>
               {leftOut
                 .slice(0, leftOut.length > LEFT_OUT_LINES + 1 ? LEFT_OUT_LINES : undefined)
-                .map((said, i) => (
-                  <li key={i}>{said}</li>
+                .map((line, i) => (
+                  <li key={i}>{line.said}</li>
                 ))}
               {leftOut.length > LEFT_OUT_LINES + 1 && (
-                <li>{leftOut.length - LEFT_OUT_LINES} more files were left out.</li>
+                <li>
+                  {leftOut.slice(LEFT_OUT_LINES).reduce((sum, line) => sum + line.files, 0)} more
+                  files were left out.
+                </li>
               )}
             </ul>
           </div>

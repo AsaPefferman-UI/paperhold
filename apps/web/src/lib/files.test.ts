@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { failedFile, isPdf, moveItem, pickFiles } from './files.ts';
+import { failedFile, isPdf, moveItem, pickFiles, shortName } from './files.ts';
 
 const fakeFile = (name: string, size: number, type = 'application/pdf') =>
   ({ name, size, type }) as File;
@@ -28,6 +28,22 @@ describe('pickFiles', () => {
   it('recognises PDFs by type or extension', () => {
     expect(isPdf(fakeFile('A.PDF', 1, ''))).toBe(true);
     expect(isPdf(fakeFile('a.png', 1, 'image/png'))).toBe(false);
+  });
+});
+
+describe('shortName', () => {
+  it('keeps names up to the limit, and the start and ending of longer ones', () => {
+    const most = `${'a'.repeat(28)}.pdf`;
+    expect(shortName(most)).toBe(most);
+    expect(shortName(`${'a'.repeat(200)}-page 12.pdf`)).toBe(`${'a'.repeat(19)}…-page 12.pdf`);
+    // An emoji is never cut in half.
+    expect(shortName('😀'.repeat(60))).toBe(`${'😀'.repeat(19)}…${'😀'.repeat(12)}`);
+  });
+
+  it('is used in messages only where asked for', () => {
+    const long = [fakeFile(`${'a'.repeat(100)}.txt`, 1, 'text/plain')];
+    expect(pickFiles(long, isPdf).refused[0]).toContain('a'.repeat(100));
+    expect(pickFiles(long, isPdf, shortName).refused[0]).toMatch(/^a{19}…a{8}\.txt: /);
   });
 });
 

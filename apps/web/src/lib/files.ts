@@ -9,10 +9,23 @@ export interface PickedFile {
 
 let counter = 0;
 
-/** Validate sizes up front; returns accepted files plus one message per refused file. */
+/** The longest file name shown whole where room is short. */
+const SHORT_NAME = 32;
+/** A file's name for a message that must stay short: a long one loses its middle. */
+export function shortName(name: string): string {
+  const chars = [...name];
+  if (chars.length <= SHORT_NAME) return name;
+  return `${chars.slice(0, SHORT_NAME - 13).join('')}…${chars.slice(-12).join('')}`;
+}
+
+/**
+ * Validate sizes up front; returns accepted files plus one message per refused file, which
+ * names it as `nameOf` does.
+ */
 export function pickFiles(
   list: Iterable<File>,
   accept: (f: File) => boolean,
+  nameOf: (name: string) => string = (name) => name,
 ): {
   picked: PickedFile[];
   refused: string[];
@@ -21,14 +34,14 @@ export function pickFiles(
   const refused: string[] = [];
   for (const file of list) {
     if (!accept(file)) {
-      refused.push(`${file.name}: this tool does not accept this type of file.`);
+      refused.push(`${nameOf(file.name)}: this tool does not accept this type of file.`);
       continue;
     }
     try {
       picked.push({ id: `f${++counter}`, file, size: checkFileSize(file.size) });
     } catch (err) {
       refused.push(
-        `${file.name}: ${err instanceof PdfToolsError ? err.message : 'could not be read.'}`,
+        `${nameOf(file.name)}: ${err instanceof PdfToolsError ? err.message : 'could not be read.'}`,
       );
     }
   }

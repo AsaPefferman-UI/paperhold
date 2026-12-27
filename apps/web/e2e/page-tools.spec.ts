@@ -125,3 +125,38 @@ test('watermark, including a non-Latin text error', async ({ page }) => {
   const pdf = await PDFDocument.load(await download(page, /Download simple-watermarked\.pdf/));
   expect(pdf.getPageCount()).toBe(3);
 });
+
+for (const how of ['Cancel', 'Remove simple.pdf']) {
+  test(`compress: a run stopped with ${how} shows no error when it fails later`, async ({
+    page,
+  }) => {
+    // Reading the file waits until told to fail.
+    await page.addInitScript(() => {
+      const read = Blob.prototype.arrayBuffer;
+      Blob.prototype.arrayBuffer = function (this: Blob) {
+        if (!(this instanceof File) || this.name !== 'simple.pdf') return read.call(this);
+        return new Promise((_, reject) => {
+          (window as unknown as { fail: () => void }).fail = () =>
+            reject(new DOMException('The file could not be read.', 'NotReadableError'));
+        });
+      };
+    });
+    const fail = () => page.evaluate(() => (window as unknown as { fail: () => void }).fail());
+    await page.goto('/compress');
+    const choice = page.getByLabel('Choose a PDF or drop it here');
+    const go = page.getByRole('button', { name: 'Compress PDF' });
+    await choice.setInputFiles(fixture('simple.pdf'));
+    await go.click();
+    await page.getByRole('button', { name: how }).click();
+    await fail();
+    await page.waitForTimeout(300);
+    await expect(page.getByRole('alert')).toHaveCount(0);
+
+    // One that fails while it is waited for still says so.
+    if (how !== 'Cancel') await choice.setInputFiles(fixture('simple.pdf'));
+    await go.click();
+    await expect(page.getByRole('button', { name: 'Cancel' })).toBeVisible();
+    await fail();
+    await expect(page.getByRole('alert')).toBeVisible();
+  });
+}

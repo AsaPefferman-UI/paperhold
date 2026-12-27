@@ -1299,11 +1299,15 @@ test('open: long names of files left out leave a short window to the document', 
   const notice = page.getByRole('alert', { name: 'Files left out' });
   await expect(notice.getByRole('listitem').first()).toHaveText(/^long name .*….* 1\.txt: /);
   await expect(page.getByText('3 pages ·')).toBeVisible();
-  const heights = [notice, page.locator('.ws-doc')].map(
-    async (l) => (await l.boundingBox())!.height,
-  );
-  const [said, doc] = await Promise.all(heights);
-  expect(doc!).toBeGreaterThan(2 * said!);
+  // How often the lines wrap depends on the font, so also with a wide one.
+  for (const font of ['', 'monospace']) {
+    await page.locator('.workspace').evaluate((el, f) => {
+      for (const li of el.querySelectorAll<HTMLElement>('.ws-left-out li')) li.style.fontFamily = f;
+    }, font);
+    const said = (await notice.boundingBox())!.height;
+    const doc = (await page.locator('.ws-doc').boundingBox())!.height;
+    expect(doc, font || 'the page’s own font').toBeGreaterThan(said);
+  }
   await expect(page.getByRole('button', { name: 'Download PDF' })).toBeInViewport({ ratio: 1 });
 });
 

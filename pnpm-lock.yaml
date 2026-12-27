@@ -183,7 +183,7 @@ settings:
 
 overrides:
   cross-spawn: 8.0.0
-  minimatch: ^11.0.10
+  minimatch: 11.0.10
 
 patchedDependencies:
   pdf-lib@1.17.1: 83d9371e6e4af873ab81de369b05ce8910556cdfe0a0c13f48722c1b0d0ef8e7

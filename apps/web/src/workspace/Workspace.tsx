@@ -886,7 +886,8 @@ function Desk({
       finish(result, out.data);
     } catch (err) {
       const e = toOpError(err);
-      if (e.code !== 'cancelled') setError(e);
+      // Once cancelled, whatever went wrong after that is about work nobody is waiting for.
+      if (!ctl.signal.aborted && e.code !== 'cancelled') setError(e);
     } finally {
       endBusy();
       if (controller.current === ctl) controller.current = null;

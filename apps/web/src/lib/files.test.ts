@@ -36,7 +36,7 @@ describe('shortName', () => {
     const most = `${'a'.repeat(28)}.pdf`;
     expect(shortName(most)).toBe(most);
     expect(shortName(`${'a'.repeat(200)}-page 12.pdf`)).toBe(`${'a'.repeat(19)}…-page 12.pdf`);
-    // An emoji is never cut in half.
+    // Cut between code points: never half an emoji's surrogate pair.
     expect(shortName('😀'.repeat(60))).toBe(`${'😀'.repeat(19)}…${'😀'.repeat(12)}`);
   });
 

@@ -1099,6 +1099,42 @@ test('merge: adds another PDF’s pages at the end, and Undo takes them out', as
   await expect(page.getByText('3 pages ·')).toBeVisible();
 });
 
+test('merge: a job stopped with Cancel shows no error when it fails later', async ({ page }) => {
+  // Reading the added file waits until told to fail.
+  await page.addInitScript(() => {
+    const read = Blob.prototype.arrayBuffer;
+    Blob.prototype.arrayBuffer = function (this: Blob) {
+      if (!(this instanceof File) || this.name !== 'acroform.pdf') return read.call(this);
+      return new Promise((_, reject) => {
+        (window as unknown as { fail: () => void }).fail = () =>
+          reject(new DOMException('The file could not be read.', 'NotReadableError'));
+      });
+    };
+  });
+  const fail = () => page.evaluate(() => (window as unknown as { fail: () => void }).fail());
+  await page.goto('/workspace');
+  await page.getByLabel('Choose a PDF or drop it here').setInputFiles(fixture('simple.pdf'));
+  await expect(page.getByText('3 pages ·')).toBeVisible();
+  await toolButton(page, 'Add PDFs').click();
+  await panel(page)
+    .getByLabel('Choose PDFs or drop them here')
+    .setInputFiles(fixture('acroform.pdf'));
+  const apply = page.getByRole('button', { name: 'Apply' });
+  const cancel = page.getByRole('button', { name: 'Cancel' });
+  await apply.click();
+  await cancel.click();
+  await fail();
+  await expect(cancel).toHaveCount(0);
+  await expect(page.getByRole('alert')).toHaveCount(0);
+  await expect(page.getByText('3 pages ·')).toBeVisible();
+
+  // One that fails while it is waited for still says so.
+  await apply.click();
+  await expect(cancel).toBeVisible();
+  await fail();
+  await expect(page.getByRole('alert')).toContainText('Something went wrong');
+});
+
 test('add images: each picture becomes a page, before the first page', async ({ page }) => {
   await page.goto('/workspace');
   await page.getByLabel('Choose a PDF or drop it here').setInputFiles(fixture('simple.pdf'));
@@ -1227,7 +1263,7 @@ test('open: files left out while another opens are all counted', async ({ page }
   });
   const many = (n: number, name: string, mimeType: string) =>
     Array.from({ length: n }, (_, i) => ({
-      name: name.replace('*', String(i)),
+      name: name.replaceAll('*', String(i)),
       mimeType,
       buffer: Buffer.from('hi'),
     }));

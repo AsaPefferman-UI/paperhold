@@ -24,7 +24,7 @@ provenance, and deploys that exact artifact to Cloudflare Pages through the prot
 curl -sI https://<your-domain>/ | grep -i content-security-policy   # strict CSP present
 curl -sI https://<your-domain>/merge | grep -i x-frame-options       # headers on routes too
 curl -s -o /dev/null -w '%{http_code}\n' https://<your-domain>/nope  # 404
-curl -s https://<your-domain>/sw.js | head -8                        # new VERSION string
+curl -s https://<your-domain>/sw.js | grep '^const VERSION '         # new VERSION string
 ```
 
 Then open the site, run Merge, and follow `/privacy` step 1 (Network tab: no uploads). Click

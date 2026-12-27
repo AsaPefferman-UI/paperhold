@@ -52,6 +52,8 @@ export function useOperation<K extends OpName>(op?: K) {
       } catch (err) {
         // A newer run took over while this one was stopping: the state is about that one.
         if (controller.current !== ctl) return;
+        // Stopped: whatever went wrong after that is about work nobody is waiting for.
+        if (ctl.signal.aborted) return setState({ status: 'idle' });
         const error = toOpError(err);
         setState(error.code === 'cancelled' ? { status: 'idle' } : { status: 'error', error });
       } finally {

@@ -6,6 +6,15 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Fixed
+
+- A task you stopped, with **Cancel** or by choosing another file, no longer shows an error if it
+  fails after that.
+- **Edit PDF**: the offer to restore kept edits now says that restoring takes away the saved file's
+  Download link.
+- **Workspace**: the notice about files left out counts them right when more are added while a PDF
+  is still opening, and shortens long file names so they leave room for the document.
+
 ## [1.8.1] - 2026-12-25
 
 ### Fixed

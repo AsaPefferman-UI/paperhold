@@ -1102,6 +1102,42 @@ test('merge: adds another PDF’s pages at the end, and Undo takes them out', as
   await expect(page.getByText('3 pages ·')).toBeVisible();
 });
 
+test('merge: a job stopped with Cancel shows no error when it fails later', async ({ page }) => {
+  // Reading the added file waits until told to fail.
+  await page.addInitScript(() => {
+    const read = Blob.prototype.arrayBuffer;
+    Blob.prototype.arrayBuffer = function (this: Blob) {
+      if (!(this instanceof File) || this.name !== 'acroform.pdf') return read.call(this);
+      return new Promise((_, reject) => {
+        (window as unknown as { fail: () => void }).fail = () =>
+          reject(new DOMException('The file could not be read.', 'NotReadableError'));
+      });
+    };
+  });
+  const fail = () => page.evaluate(() => (window as unknown as { fail: () => void }).fail());
+  await page.goto('/workspace');
+  await page.getByLabel('Choose a PDF or drop it here').setInputFiles(fixture('simple.pdf'));
+  await expect(page.getByText('3 pages ·')).toBeVisible();
+  await toolButton(page, 'Add PDFs').click();
+  await panel(page)
+    .getByLabel('Choose PDFs or drop them here')
+    .setInputFiles(fixture('acroform.pdf'));
+  const apply = page.getByRole('button', { name: 'Apply' });
+  const cancel = page.getByRole('button', { name: 'Cancel' });
+  await apply.click();
+  await cancel.click();
+  await fail();
+  await expect(cancel).toHaveCount(0);
+  await expect(page.getByRole('alert')).toHaveCount(0);
+  await expect(page.getByText('3 pages ·')).toBeVisible();
+
+  // One that fails while it is waited for still says so.
+  await apply.click();
+  await expect(cancel).toBeVisible();
+  await fail();
+  await expect(page.getByRole('alert')).toContainText('Something went wrong');
+});
+
 test('add images: each picture becomes a page, before the first page', async ({ page }) => {
   await page.goto('/workspace');
   await page.getByLabel('Choose a PDF or drop it here').setInputFiles(fixture('simple.pdf'));
@@ -1200,6 +1236,78 @@ test('open: many files left out never crowd out the document', async ({ page }) 
   ]);
   await expect(page.getByText('3 pages ·')).toBeVisible();
   expect((await page.locator('.ws-doc').boundingBox())!.height).toBeGreaterThan(300);
+  await expect(page.getByRole('button', { name: 'Download PDF' })).toBeInViewport({ ratio: 1 });
+});
+
+test('open: files left out while another opens are all counted', async ({ page }) => {
+  // The PDF opens only when told to, and one file says it is over the size limit.
+  await page.addInitScript(() => {
+    const size = Object.getOwnPropertyDescriptor(Blob.prototype, 'size')!;
+    Object.defineProperty(Blob.prototype, 'size', {
+      get(this: Blob) {
+        if (this instanceof File && this.name === 'huge.pdf') return 5 * 1024 ** 3;
+        return size.get!.call(this) as number;
+      },
+    });
+    const read = Blob.prototype.arrayBuffer;
+    Blob.prototype.arrayBuffer = async function (this: Blob) {
+      if (this instanceof File && this.name === 'simple.pdf') {
+        await new Promise<void>((go) => {
+          (window as unknown as { letGo: () => void }).letGo = go;
+        });
+      }
+      return read.call(this);
+    };
+  });
+  const pdf = (name: string) => ({
+    name,
+    mimeType: 'application/pdf',
+    buffer: fixtureBytes('simple.pdf'),
+  });
+  const many = (n: number, name: string, mimeType: string) =>
+    Array.from({ length: n }, (_, i) => ({
+      name: name.replaceAll('*', String(i)),
+      mimeType,
+      buffer: Buffer.from('hi'),
+    }));
+  await page.goto('/workspace');
+  const choice = page.getByLabel('Choose a PDF or drop it here');
+  await choice.setInputFiles([pdf('simple.pdf'), ...many(3, 'notes-*.txt', 'text/plain')]);
+  await expect(page.getByText('Opening…')).toBeVisible();
+  await choice.setInputFiles([pdf('huge.pdf'), ...many(12, 'photo-*.jpg', 'image/jpeg')]);
+  await expect(page.locator('.refused li')).toHaveCount(5);
+  await page.evaluate(() => (window as unknown as { letGo: () => void }).letGo());
+  // 12 pictures and the PDF too large to open.
+  await expect(
+    page.getByRole('alert', { name: 'Files left out' }).getByRole('listitem').last(),
+  ).toHaveText('13 more files were left out.');
+});
+
+test('open: long names of files left out leave a short window to the document', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 600 });
+  await page.goto('/workspace');
+  await page.getByLabel('Choose a PDF or drop it here').setInputFiles([
+    { name: 'simple.pdf', mimeType: 'application/pdf', buffer: fixtureBytes('simple.pdf') },
+    ...[1, 2, 3, 4].map((n) => ({
+      name: `${'long name '.repeat(23)}${n}.txt`,
+      mimeType: 'text/plain',
+      buffer: Buffer.from('hi'),
+    })),
+  ]);
+  const notice = page.getByRole('alert', { name: 'Files left out' });
+  await expect(notice.getByRole('listitem').first()).toHaveText(/^long name .*….* 1\.txt: /);
+  await expect(page.getByText('3 pages ·')).toBeVisible();
+  // How often the lines wrap depends on the font, so also with a wide one.
+  for (const font of ['', 'monospace']) {
+    await page.locator('.workspace').evaluate((el, f) => {
+      for (const li of el.querySelectorAll<HTMLElement>('.ws-left-out li')) li.style.fontFamily = f;
+    }, font);
+    const said = (await notice.boundingBox())!.height;
+    const doc = (await page.locator('.ws-doc').boundingBox())!.height;
+    expect(doc, font || 'the page’s own font').toBeGreaterThan(said);
+  }
   await expect(page.getByRole('button', { name: 'Download PDF' })).toBeInViewport({ ratio: 1 });
 });
 

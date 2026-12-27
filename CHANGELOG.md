@@ -6,6 +6,17 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+## [1.8.1] - 2026-12-25
+
+### Fixed
+
+- **Offline copies**: in browsers built on WebKit, Safari's engine, a file cut off by a dropped
+  connection could be kept as if it were complete, and the page or tool that needs it stayed
+  broken. After a first visit cut off that way, pages could also be missing offline. Files are now
+  checked before they are kept, and incomplete tool files kept earlier are replaced.
+
+## [1.8.0] - 2026-12-25
+
 ### Changed
 
 - **Header**: now **Open a PDF** (the workspace), **All tools** (one menu of every tool, in groups)
@@ -16,6 +27,23 @@ All notable changes to this project are documented here. The format is based on
 - **Workspace**: while a file is open the header shows only the logo and the theme button, and
   leaving the page asks first even when nothing was changed.
 - **Open in another tool** offers the workspace first.
+- **Workspace tools** are in three groups: Edit and sign, Pages, and Export. Some have clearer
+  names there: Add PDFs (was Merge), Make searchable (OCR), Page numbers (Numbers), Add password
+  (Protect), Split into files (Split) and Save as images (Images).
+- **Workspace**: a tool that can't be used until something is applied or undone looks closed before
+  you choose it. On phones and in short windows the list of tools closes once one is open;
+  **Change tool** brings it back.
+
+### Fixed
+
+- **Updates**: pressing **Reload for update** in one tab could break Paperhold in another open tab:
+  a tool not used yet there failed to open, and its own **Reload for update** did nothing. Other
+  tabs now keep working on the version they have, and their button reloads them.
+  While updating from 1.7.1, the button in those other tabs still does nothing: reload the page
+  there instead.
+- **Updates**: pressing **Reload for update** with unsaved changes and then choosing to stay could
+  break the page: opening a tool not used yet replaced the open PDF, changes included, with an
+  error.
 
 ## [1.7.1] - 2026-12-24
 
@@ -663,7 +691,9 @@ First public release.
 - Landing hero screenshot regenerated with the new header, now `merge-tool.webp` (67 KB; the
   grain made the PNG 323 KB).
 
-[Unreleased]: https://github.com/AsaPefferman-UI/paperhold/compare/v1.7.1...HEAD
+[Unreleased]: https://github.com/AsaPefferman-UI/paperhold/compare/v1.8.1...HEAD
+[1.8.1]: https://github.com/AsaPefferman-UI/paperhold/compare/v1.8.0...v1.8.1
+[1.8.0]: https://github.com/AsaPefferman-UI/paperhold/compare/v1.7.1...v1.8.0
 [1.7.1]: https://github.com/AsaPefferman-UI/paperhold/compare/v1.7.0...v1.7.1
 [1.7.0]: https://github.com/AsaPefferman-UI/paperhold/compare/v1.6.2...v1.7.0
 [1.6.2]: https://github.com/AsaPefferman-UI/paperhold/compare/v1.6.1...v1.6.2

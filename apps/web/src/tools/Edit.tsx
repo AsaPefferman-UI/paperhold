@@ -2633,8 +2633,8 @@ export default function Edit({ tool, embed }: { tool: ToolMeta; embed?: Embed })
               )}
               {items.length === 0 && (
                 <p className="hint">
-                  Edit and redact first, then arrange, stamp, fill and sign. Protect is added when
-                  you download.
+                  Edit and redact first, then arrange, stamp, fill and sign. A password is added
+                  when you download.
                 </p>
               )}
               {items.length > 0 && saveHints}

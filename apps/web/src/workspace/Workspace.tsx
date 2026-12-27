@@ -73,23 +73,44 @@ const Editor = lazy(() => import('../tools/Edit.tsx'));
 
 const meta = (path: string): ToolMeta => TOOLS.find((t) => t.path === path)!;
 
-/** Tools with a panel here. All but the last two change the open document; those make files from it. */
-const PANEL_TOOLS = [
-  '/edit',
-  '/organize',
-  '/merge',
-  '/images-to-pdf',
-  '/page-numbers',
-  '/watermark',
-  '/ocr',
-  '/fill-form',
-  '/sign',
-  '/compress',
-  '/protect',
-  '/split',
-  '/pdf-to-images',
+/**
+ * The tools with a panel here, grouped by what they are for, and named by what they do to the open
+ * PDF (on their own pages some do another job: Merge starts from several files). Sign is last in
+ * its group, as it is the last change.
+ */
+const TOOL_SECTIONS = [
+  {
+    title: 'Edit and sign',
+    tools: [
+      { path: '/edit', label: 'Edit' },
+      { path: '/fill-form', label: 'Fill form' },
+      { path: '/page-numbers', label: 'Page numbers' },
+      { path: '/watermark', label: 'Watermark' },
+      { path: '/ocr', label: 'Make searchable' },
+      { path: '/sign', label: 'Sign' },
+    ],
+  },
+  {
+    title: 'Pages',
+    tools: [
+      { path: '/organize', label: 'Organize' },
+      { path: '/merge', label: 'Add PDFs' },
+      { path: '/images-to-pdf', label: 'Add images' },
+    ],
+  },
+  {
+    title: 'Export',
+    tools: [
+      { path: '/compress', label: 'Compress' },
+      { path: '/protect', label: 'Add password' },
+      { path: '/split', label: 'Split into files' },
+      { path: '/pdf-to-images', label: 'Save as images' },
+    ],
+  },
 ] as const;
-type PanelTool = (typeof PANEL_TOOLS)[number];
+type PanelTool = (typeof TOOL_SECTIONS)[number]['tools'][number]['path'];
+const labelOf = (path: PanelTool): string =>
+  TOOL_SECTIONS.flatMap((s) => [...s.tools]).find((t) => t.path === path)!.label;
 
 /** Tools that still work once the document is signed: signing is the last change to it. */
 const AFTER_SIGNING: readonly string[] = ['/sign', '/protect', '/split', '/pdf-to-images'];
@@ -153,9 +174,9 @@ const REMOVAL_OFF =
 const removalOffFor = (file: string) =>
   `${file} can be read in more than one way, so Paperhold can’t remove text from this document any more. Adding text, pages and stamps still works. Save ${file} again in another PDF app and use that copy to remove text.`;
 /** Under the download, while the first version is Unlock's output. */
-const PASSWORD_OFF = 'This copy has no password. To download it with one, use Protect.';
+const PASSWORD_OFF = 'This copy has no password. To download it with one, use Add password.';
 const RESTRICTIONS_OFF =
-  'This copy has no restrictions on printing, copying or changes. To download it with a password, use Protect.';
+  'This copy has no restrictions on printing, copying or changes. To download it with a password, use Add password.';
 const REMOVAL_UNCHECKED =
   'This file couldn’t be checked, so Paperhold can’t remove text from it. Adding text, pages and stamps still works.';
 const uncheckedFor = (file: string) =>
@@ -269,7 +290,7 @@ export default function Workspace() {
           // Possibly protected: one at a time, so it can be unlocked as the way in.
           throw new PdfToolsError(
             'invalid_input',
-            `${protectedOne.name} may have a password. Open it on its own first, then add the others with Merge.`,
+            `${protectedOne.name} may have a password. Open it on its own first, then add the others with Add PDFs.`,
           );
         }
         const out = await pool().run(
@@ -445,7 +466,7 @@ export default function Workspace() {
                 <h2 id="ws-unlock-title">{locked.name} has a password</h2>
                 <p className="hint">
                   Enter it to open the PDF here. The copy you work on has no password; to keep one,
-                  use Protect before you download. Paperhold can’t crack passwords.
+                  use Add password before you download. Paperhold can’t crack passwords.
                 </p>
                 <label className="field">
                   <span>Password</span>
@@ -1051,6 +1072,41 @@ function Desk({
       describeArrangement(items, thumbs.pageCount ?? 0),
     );
 
+  /** Why a tool can't be used now, or null. The first reason is the one its panel gives. */
+  const lockOn = (path: PanelTool): string | null =>
+    version.signed && !AFTER_SIGNING.includes(path)
+      ? SIGNED_LOCK
+      : edits.count > 0 && !WITH_EDITS.includes(path)
+        ? EDITS_LOCK
+        : rearranged && !WITH_ORDER.includes(path)
+          ? ORDER_LOCK
+          : null;
+  // The same for every closed tool: edits and a new order can't both wait.
+  const lock = version.signed ? SIGNED_LOCK : edits.count > 0 ? EDITS_LOCK : ORDER_LOCK;
+
+  // Narrow or short screens: the list of tools is open again, with a tool chosen.
+  const [choosing, setChoosing] = useState(false);
+  const toolsNav = useRef<HTMLElement>(null);
+  const choose = (path: PanelTool, button: HTMLElement) => {
+    setError(null);
+    // Chosen again it closes, except from the list opened by Change tool: there it is kept.
+    const next = chosen === path && !choosing ? null : path;
+    setChosen(next);
+    setChoosing(false);
+    // The panel says why a tool is closed; say it out loud too.
+    const why = next && lockOn(next);
+    if (why) setAnnounce(again(why));
+    // Not when Sign was open already: its signature may have been put on another page.
+    if (path === '/sign' && chosen !== '/sign') signing.toPageInView();
+    requestAnimationFrame(() => {
+      // Still shown: a screen with room for the list, where nothing moved.
+      if (button.offsetParent !== null) return;
+      panelSection.current?.focus({ preventScroll: true });
+      if ((toolsNav.current?.getBoundingClientRect().top ?? 0) < 0)
+        toolsNav.current?.scrollIntoView({ block: 'start' });
+    });
+  };
+
   let panel: ReactNode = null;
   if (tool === '/organize') {
     panel = (
@@ -1172,7 +1228,7 @@ function Desk({
           <p className="hint">These files won’t have {unapplied.join(' or ')} until you Apply.</p>
         )}
         {protect.started && (
-          <p className="hint">The password from Protect isn’t added to these files.</p>
+          <p className="hint">The password you set isn’t added to these files.</p>
         )}
         {isSplit && version.covers && (
           <p className="hint">
@@ -1377,50 +1433,63 @@ function Desk({
       </section>
 
       <aside className="ws-side" aria-label="Tools">
-        <nav className="ws-tools" aria-label="Choose a tool">
-          <ul>
-            {PANEL_TOOLS.map((path) => (
-              <li key={path}>
-                <button
-                  type="button"
-                  className="ws-tool"
-                  aria-pressed={chosen === path}
-                  disabled={busy}
-                  onClick={() => {
-                    setError(null);
-                    const next = chosen === path ? null : path;
-                    setChosen(next);
-                    // The panel says why a tool is closed; say it out loud too.
-                    if (next && version.signed && !AFTER_SIGNING.includes(next))
-                      setAnnounce(again(SIGNED_LOCK));
-                    else if (next && edits.count > 0 && !WITH_EDITS.includes(next))
-                      setAnnounce(again(EDITS_LOCK));
-                    else if (next && rearranged && !WITH_ORDER.includes(next))
-                      setAnnounce(again(ORDER_LOCK));
-                    if (path === '/sign') signing.toPageInView();
-                  }}
-                >
-                  <ToolIcon path={path} />
-                  <span>
-                    {path === '/pdf-to-images'
-                      ? 'Images'
-                      : path === '/images-to-pdf'
-                        ? 'Add images'
-                        : meta(path).tab}
-                  </span>
-                </button>
-              </li>
+        <nav
+          className="ws-tools"
+          aria-label="Choose a tool"
+          ref={toolsNav}
+          data-collapsed={(chosen !== null && !choosing) || undefined}
+        >
+          {/* Narrow or short screens only: with a tool open, the list would push the pages far down,
+              or leave its settings no room. */}
+          {chosen && (
+            <button
+              type="button"
+              className="button button-quiet ws-change-tool"
+              aria-expanded={choosing}
+              disabled={busy}
+              onClick={() => setChoosing(!choosing)}
+            >
+              Change tool <Icon name="chevronDown" size={16} />
+            </button>
+          )}
+          <div className="ws-sections">
+            {TOOL_SECTIONS.map(({ title, tools }, i) => (
+              <div key={title} className="ws-section">
+                <h2 id={`ws-section-${i}`}>{title}</h2>
+                <ul aria-labelledby={`ws-section-${i}`}>
+                  {tools.map(({ path, label }) => (
+                    <li key={path}>
+                      <button
+                        type="button"
+                        className="ws-tool"
+                        aria-pressed={chosen === path}
+                        // Closed for now, but it still opens, to say why and what to do.
+                        data-closed={lockOn(path) !== null || undefined}
+                        aria-describedby={lockOn(path) ? 'ws-lock' : undefined}
+                        disabled={busy}
+                        onClick={(e) => choose(path, e.currentTarget)}
+                      >
+                        <ToolIcon path={path} />
+                        <span>{label}</span>
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              </div>
             ))}
-          </ul>
+          </div>
+          <p id="ws-lock" hidden>
+            {lock}
+          </p>
         </nav>
 
         <section
           className="ws-panel"
           ref={panelSection}
           tabIndex={-1}
-          aria-label={chosen ? meta(chosen).name : 'Tool'}
+          aria-label={chosen ? labelOf(chosen) : 'Tool'}
         >
-          {chosen && <h2>{meta(chosen).name}</h2>}
+          {chosen && <h2>{labelOf(chosen)}</h2>}
           {closedBySignature && <p>{SIGNED_LOCK}</p>}
           {closedByEdits && (
             <>
@@ -1599,7 +1668,9 @@ function Desk({
             <CopiesWarning held={holding} onSave={() => deliver(holding.result)} />
           )}
           {passwordBlocks && (
-            <p className="hint">In Protect, type the same password twice or clear both fields.</p>
+            <p className="hint">
+              In Add password, type the same password twice or clear both fields.
+            </p>
           )}
           {history.versions[0]!.unlocked && !protect.ready && (
             <p className="hint">{history.versions[0]!.unlocked}</p>

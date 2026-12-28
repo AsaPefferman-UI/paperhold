@@ -39,8 +39,7 @@ export function allowed(expr: string): boolean {
 }
 
 if (import.meta.main) {
-  const pnpm = process.env.PNPM ?? 'pnpm';
-  const out = execSync(`${pnpm} licenses list --json`, { encoding: 'utf8' });
+  const out = execSync('pnpm licenses list --json', { encoding: 'utf8' });
   const byLicense = JSON.parse(out) as Record<string, { name: string; versions: string[] }[]>;
   const bad = Object.entries(byLicense).filter(([license]) => !allowed(license));
   for (const [license, pkgs] of bad) {

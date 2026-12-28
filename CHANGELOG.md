@@ -15,6 +15,11 @@ All notable changes to this project are documented here. The format is based on
 - **Workspace**: the notice about files left out counts them right when more are added while a PDF
   is still opening, and shortens long file names so they leave room for the document.
 
+### Security
+
+- **HEIC and AVIF photos**: the decoder (libheif) is updated from 1.23.5 to 1.23.7. Among other
+  security problems this fixes ways a crafted photo could keep it busy without end.
+
 ## [1.8.1] - 2026-12-25
 
 ### Fixed

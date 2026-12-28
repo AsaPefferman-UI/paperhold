@@ -130,8 +130,8 @@ function pngProfile(b: Uint8Array): Uint8Array | undefined {
 
 /**
  * Inflate zlib data, giving up as soon as the output passes `cap`. Input is fed in small pieces
- * so a "zip bomb" costs at most a few MB of work: fflate's one-shot inflate keeps decoding past
- * a full output buffer (it truncates, but only after inflating everything).
+ * so a "zip bomb" costs at most a few MB of work: fflate's one-shot inflate truncates at a full
+ * output buffer, but first decodes the rest of the current block, which can be the whole stream.
  */
 function inflateCapped(data: Uint8Array, cap: number): Uint8Array | undefined {
   if (data.length > cap) return undefined; // a profile never compresses to more than itself

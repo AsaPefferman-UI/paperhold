@@ -66,7 +66,7 @@ import { READ_TWO_WAYS } from '../proof.ts';
 
 import { pictureProblem, readersDisagree, versionsDisagree } from '../content/versions.ts';
 import { PdfToolsError } from '../errors.ts';
-import { jpegOrientation, sniffImage, validatePng } from '../images.ts';
+import { cleanPng, jpegOrientation, sniffImage } from '../images.ts';
 import { baseName, PDF_MIME } from '../output.ts';
 import { forFile, loadPdf, savePdf, stampMetadata } from '../pdf.ts';
 import { EDIT_LIMITS, LINE_HEIGHT, MARK_STROKES, shapeStroke, TEXT_ASCENT } from '../limits.ts';
@@ -334,13 +334,13 @@ function imageStore(doc: PDFDocument, sources: ArrayBuffer[]) {
     if (hit) return hit;
     const source = sources[index];
     if (!(source instanceof ArrayBuffer)) throw bad('An image is missing.');
-    const bytes = new Uint8Array(source);
+    let bytes = new Uint8Array(source);
     const format = sniffImage(bytes);
     if (format !== 'png' && format !== 'jpeg') throw bad('Images must be PNG or JPG.');
     const damaged = () => bad('An image is damaged.');
     if (format === 'png') {
       try {
-        validatePng(bytes);
+        bytes = cleanPng(bytes);
       } catch {
         throw damaged();
       }

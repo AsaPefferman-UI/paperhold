@@ -205,6 +205,9 @@ export function cleanPng(b: Uint8Array): Uint8Array<ArrayBuffer> {
     const data = b.subarray(o + 8, o + 8 + len);
     if (PNG_PICTURE.includes(type)) kept.push(b.subarray(o, o + 12 + len));
     if (type === 'IHDR') {
+      // Of any other length, the fields below would be read from what follows it, and pdf-lib
+      // would read them from what follows it in the copy.
+      if (len !== 13) throw bad('wrong header');
       width = view.getUint32(o + 8);
       height = view.getUint32(o + 12);
       bitDepth = b[o + 16]!;

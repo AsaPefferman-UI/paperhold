@@ -273,6 +273,18 @@ describe('damaged PNGs that kept pdf-lib busy', () => {
     expect(() => cleanPng(png(idat))).toThrow(/damaged/);
   });
 
+  it('refuses a header that would run on into a chunk that is left out', () => {
+    // Read past its end, the empty IHDR says 1 x 1, 8 bits, grey.
+    const b = new Uint8Array([
+      ...[137, 80, 78, 71, 13, 10, 26, 10],
+      ...[0, 0, 0, 0, ...new TextEncoder().encode('IHDR'), 0, 0, 0, 1],
+      ...[0, 0, 0, 1, 8, 0, 0, 0, 0, 0, 0, 0, 0],
+      ...chunk('IDAT', good),
+      ...chunk('IEND', []),
+    ]);
+    expect(() => cleanPng(b)).toThrow(/wrong header/);
+  });
+
   it('leaves out text and animation chunks', () => {
     const extra = [...chunk('acTL', [0, 0, 0, 2, 0, 0, 0, 0]), ...chunk('fdAT', [0, 0, 0, 1, 7])];
     expect(cleanPng(png(good, [...chunk('iTXt', []), ...extra]))).toEqual(png(good));

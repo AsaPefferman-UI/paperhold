@@ -17,8 +17,8 @@ All notable changes to this project are documented here. The format is based on
 
 ### Security
 
-- **HEIC and AVIF photos**: the decoder (libheif) is updated from 1.23.5 to 1.23.7. Among other
-  security problems this fixes ways a crafted photo could keep it busy without end.
+- **HEIC photos**: the decoder (libheif) is updated from 1.23.5 to 1.23.7. Among other security
+  problems this fixes ways a crafted photo could keep it busy for a very long time.
 
 ## [1.8.1] - 2026-12-25
 

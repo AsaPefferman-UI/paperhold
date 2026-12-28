@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { runOp } from './run-op.ts';
-import { declaredPixels } from '../src/images.ts';
+import { declaredPixels, validatePng } from '../src/images.ts';
 import { preflight } from '../src/pdf.ts';
 import { noopCtx } from './helpers.ts';
 import { nodeServices } from './services.ts';
@@ -226,5 +226,47 @@ describe('fuzz-found removal and picture failures stay typed', () => {
       runOp('edit', { file: file(name), images: [png.buffer], edits } as never, ctx),
       // Its cross-reference table can't be read either, which refuses any removal first.
     ).rejects.toMatchObject({ code: 'invalid_input' });
+  });
+});
+
+describe('PNG data that goes on after the picture is complete', () => {
+  // fflate 0.8.4 stops at the end of a block once its output buffer is full, so a buffer of exactly
+  // the picture's size hid what comes after it. pdf-lib's decoder then never finished.
+  const stored = (data: number[], last = false) => [
+    last ? 1 : 0,
+    data.length,
+    0,
+    255 - data.length,
+    255,
+    ...data,
+  ];
+  /** A 1 x 1 grey PNG (2 bytes of raw data) whose zlib stream holds these deflate blocks. */
+  const png = (...blocks: number[][]) => {
+    const chunk = (name: string, data: number[]) => [
+      ...[0, 0, 0, data.length],
+      ...new TextEncoder().encode(name),
+      ...data,
+      ...[0, 0, 0, 0],
+    ];
+    return new Uint8Array([
+      ...[137, 80, 78, 71, 13, 10, 26, 10],
+      ...chunk('IHDR', [0, 0, 0, 1, 0, 0, 0, 1, 8, 0, 0, 0, 0]),
+      ...chunk('IDAT', [0x78, 1, ...blocks.flat(), 0, 0, 0, 0]),
+      ...chunk('IEND', []),
+    ]);
+  };
+
+  it('accepts a complete stream, also with an empty last block', () => {
+    expect(() => validatePng(png(stored([0, 9], true)))).not.toThrow();
+    expect(() => validatePng(png(stored([0, 9]), stored([], true)))).not.toThrow();
+  });
+
+  it.each([
+    ['no last block', [stored([0, 9])]],
+    ['a next block that is cut off', [stored([0, 9]), [1, 200, 0, 55, 255, 1, 2, 3]]],
+    ['a next block of an unknown kind', [stored([0, 9]), [7]]],
+    ['more data than the picture', [stored([0, 9]), stored([1, 2, 3], true)]],
+  ])('refuses %s', (_, blocks) => {
+    expect(() => validatePng(png(...blocks))).toThrow(/damaged/);
   });
 });

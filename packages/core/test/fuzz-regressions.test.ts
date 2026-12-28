@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { runOp } from './run-op.ts';
-import { declaredPixels, validatePng } from '../src/images.ts';
+import { cleanPng, declaredPixels } from '../src/images.ts';
 import { preflight } from '../src/pdf.ts';
 import { noopCtx } from './helpers.ts';
 import { nodeServices } from './services.ts';
@@ -229,9 +229,23 @@ describe('fuzz-found removal and picture failures stay typed', () => {
   });
 });
 
-describe('PNG data that goes on after the picture is complete', () => {
-  // fflate 0.8.4 stops at the end of a block once its output buffer is full, so a buffer of exactly
-  // the picture's size hid what comes after it. pdf-lib's decoder then never finished.
+describe('damaged PNGs that kept pdf-lib busy', () => {
+  const chunk = (name: string, data: number[]) => [
+    ...[0, 0, 0, data.length],
+    ...new TextEncoder().encode(name),
+    ...data,
+    ...[0, 0, 0, 0],
+  ];
+  /** A 1 x 1 grey PNG (2 bytes of raw data) with this image data, and `extra` before its end. */
+  const png = (idat: number[], extra: number[] = []) =>
+    new Uint8Array([
+      ...[137, 80, 78, 71, 13, 10, 26, 10],
+      ...chunk('IHDR', [0, 0, 0, 1, 0, 0, 0, 1, 8, 0, 0, 0, 0]),
+      ...chunk('IDAT', idat),
+      ...extra,
+      ...chunk('IEND', []),
+    ]);
+  const zlib = (...blocks: number[][]) => [0x78, 1, ...blocks.flat(), 0, 0, 0, 0];
   const stored = (data: number[], last = false) => [
     last ? 1 : 0,
     data.length,
@@ -240,33 +254,32 @@ describe('PNG data that goes on after the picture is complete', () => {
     255,
     ...data,
   ];
-  /** A 1 x 1 grey PNG (2 bytes of raw data) whose zlib stream holds these deflate blocks. */
-  const png = (...blocks: number[][]) => {
-    const chunk = (name: string, data: number[]) => [
-      ...[0, 0, 0, data.length],
-      ...new TextEncoder().encode(name),
-      ...data,
-      ...[0, 0, 0, 0],
-    ];
-    return new Uint8Array([
-      ...[137, 80, 78, 71, 13, 10, 26, 10],
-      ...chunk('IHDR', [0, 0, 0, 1, 0, 0, 0, 1, 8, 0, 0, 0, 0]),
-      ...chunk('IDAT', [0x78, 1, ...blocks.flat(), 0, 0, 0, 0]),
-      ...chunk('IEND', []),
-    ]);
-  };
+  const good = zlib(stored([0, 9], true));
 
-  it('accepts a complete stream, also with an empty last block', () => {
-    expect(() => validatePng(png(stored([0, 9], true)))).not.toThrow();
-    expect(() => validatePng(png(stored([0, 9]), stored([], true)))).not.toThrow();
+  it('accepts a complete picture, also with an empty last block', () => {
+    expect(cleanPng(png(good))).toEqual(png(good));
+    expect(() => cleanPng(png(zlib(stored([0, 9]), stored([], true))))).not.toThrow();
   });
 
+  // fflate 0.8.4 stops at the end of a block once its output buffer is full, so a buffer of exactly
+  // the picture's size hid what comes after it. With no data at all it hands the buffer back as is.
   it.each([
-    ['no last block', [stored([0, 9])]],
-    ['a next block that is cut off', [stored([0, 9]), [1, 200, 0, 55, 255, 1, 2, 3]]],
-    ['a next block of an unknown kind', [stored([0, 9]), [7]]],
-    ['more data than the picture', [stored([0, 9]), stored([1, 2, 3], true)]],
-  ])('refuses %s', (_, blocks) => {
-    expect(() => validatePng(png(...blocks))).toThrow(/damaged/);
+    ['no last block', zlib(stored([0, 9]))],
+    ['a next block that is cut off', zlib(stored([0, 9]), [1, 200, 0, 55, 255, 1, 2, 3])],
+    ['a next block of an unknown kind', zlib(stored([0, 9]), [7])],
+    ['more data than the picture', zlib(stored([0, 9]), stored([1, 2, 3], true))],
+    ['next to no image data', [0x78, 0x9c, 0xfd]],
+  ])('refuses %s', (_, idat) => {
+    expect(() => cleanPng(png(idat))).toThrow(/damaged/);
+  });
+
+  it('leaves out text and animation chunks', () => {
+    const extra = [...chunk('acTL', [0, 0, 0, 2, 0, 0, 0, 0]), ...chunk('fdAT', [0, 0, 0, 1, 7])];
+    expect(cleanPng(png(good, [...chunk('iTXt', []), ...extra]))).toEqual(png(good));
+  });
+
+  it('keeps the palette and its transparency', () => {
+    const colours = [...chunk('PLTE', [1, 2, 3]), ...chunk('tRNS', [128])];
+    expect(cleanPng(png(good, colours))).toEqual(png(good, colours));
   });
 });

@@ -2,7 +2,7 @@
 // certified e-signature, and the UI says so.
 import { degrees } from 'pdf-lib';
 import { PdfToolsError } from '../errors.ts';
-import { sniffImage, validatePng } from '../images.ts';
+import { cleanPng, sniffImage } from '../images.ts';
 import { baseName, PDF_MIME } from '../output.ts';
 import { forFile, loadPdf, savePdf } from '../pdf.ts';
 import type { OpContext, OpOutput } from '../protocol.ts';
@@ -30,14 +30,14 @@ export async function sign(args: SignArgs, ctx: OpContext): Promise<OpOutput> {
   if (!Array.isArray(args.placements) || args.placements.length === 0) {
     throw new PdfToolsError('invalid_input', 'Place the signature on at least one page.');
   }
-  const image = new Uint8Array(args.image);
+  let image = new Uint8Array(args.image);
   const format = sniffImage(image);
   if (format !== 'png' && format !== 'jpeg') {
     throw new PdfToolsError('invalid_input', 'The signature must be a PNG or JPG image.');
   }
   if (format === 'png') {
     try {
-      validatePng(image);
+      image = cleanPng(image);
     } catch {
       throw new PdfToolsError('invalid_input', 'The signature image is damaged.');
     }

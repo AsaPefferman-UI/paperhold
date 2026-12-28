@@ -67,8 +67,8 @@ content is absent, and that a flattened form has no field dictionaries or stored
     reads only a cross-reference stream's trailer, and the entry loop stops when the decoded data
     runs out. The decoded size of a compressed stream is still not limited.
   - **Hang:** a PNG whose image data is truncated made pdf-lib's PNG decoder spin.
-    `validatePng()` now checks the chunk structure and that the data inflates to exactly the
-    declared size before embedding.
+    `cleanPng()` (first called `validatePng()`) now checks the chunk structure and that the data
+    inflates to exactly the declared size before embedding.
   - `protect` now repairs slightly damaged files with pdf-lib before retrying qpdf.
   In the browser these hangs were already bounded by the worker pool's 5-minute timeout, which
   terminates the worker; they now fail in milliseconds with a clear message.

@@ -177,11 +177,15 @@ export function unpredictPng(
 
 const PNG_CHANNELS: Record<number, number> = { 0: 1, 2: 3, 3: 1, 4: 2, 6: 4 };
 
+/** The chunks that make up a PNG's picture. */
+const PNG_PICTURE = ['IHDR', 'PLTE', 'tRNS', 'IDAT', 'IEND'];
+
 /**
  * Check a PNG's structure and that its image data inflates to exactly the size its header
- * declares, before handing it to pdf-lib (whose decoder can spin on truncated data).
+ * declares, and return it with only the chunks its picture needs. Give pdf-lib that copy: its
+ * decoder can spin on truncated image data, and on damaged text or animation chunks.
  */
-export function validatePng(b: Uint8Array): void {
+export function cleanPng(b: Uint8Array): Uint8Array<ArrayBuffer> {
   const bad = (why: string) => new PdfToolsError('damaged', `This PNG image is damaged (${why}).`);
   const view = new DataView(b.buffer, b.byteOffset, b.byteLength);
   if (sniffImage(b) !== 'png') throw bad('not a PNG');
@@ -192,12 +196,14 @@ export function validatePng(b: Uint8Array): void {
   let colorType = 0;
   let interlace = 0;
   const idat: Uint8Array[] = [];
+  const kept = [b.subarray(0, 8)];
   let ended = false;
   while (o + 12 <= b.length) {
     const len = view.getUint32(o);
     const type = ascii(b, o + 4, 4);
     if (o + 12 + len > b.length) throw bad('truncated chunk');
     const data = b.subarray(o + 8, o + 8 + len);
+    if (PNG_PICTURE.includes(type)) kept.push(b.subarray(o, o + 12 + len));
     if (type === 'IHDR') {
       width = view.getUint32(o + 8);
       height = view.getUint32(o + 12);
@@ -243,19 +249,24 @@ export function validatePng(b: Uint8Array): void {
       if (pw > 0 && ph > 0) expected += rowBytes(pw) * ph;
     }
   } else expected = rowBytes(width) * height;
-  const all = new Uint8Array(idat.reduce((n, d) => n + d.length, 0));
-  let p = 0;
-  for (const d of idat) {
-    all.set(d, p);
-    p += d.length;
-  }
   let raw: Uint8Array;
   try {
     // One byte of room to spare: with a full buffer fflate stops at the end of a block and says
     // nothing about what comes next, which may be cut off or more than the picture needs.
-    raw = unzlibSync(all, { out: new Uint8Array(expected + 1) });
+    raw = unzlibSync(join(idat), { out: new Uint8Array(expected + 1) });
   } catch {
     throw bad('corrupt image data');
   }
   if (raw.length !== expected) throw bad('image data does not match its size');
+  return join(kept);
+}
+
+function join(parts: Uint8Array[]): Uint8Array<ArrayBuffer> {
+  const out = new Uint8Array(parts.reduce((n, d) => n + d.length, 0));
+  let p = 0;
+  for (const d of parts) {
+    out.set(d, p);
+    p += d.length;
+  }
+  return out;
 }

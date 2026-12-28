@@ -2,12 +2,12 @@ import { degrees, PDFDocument, type PDFImage, type PDFRef } from 'pdf-lib';
 import { PdfToolsError } from '../errors.ts';
 import { attachIccProfile, embeddedIccProfile } from '../icc.ts';
 import {
+  cleanPng,
   declaredPixels,
   jpegOrientation,
   MAX_IMAGE_PIXELS,
   orientationDegrees,
   sniffImage,
-  validatePng,
 } from '../images.ts';
 import { PDF_MIME } from '../output.ts';
 import type { OpContext, OpOutput } from '../protocol.ts';
@@ -73,7 +73,7 @@ export async function imagesToPdf(args: ImagesToPdfArgs, ctx: OpContext): Promis
     }
     if (format === 'png') {
       try {
-        validatePng(bytes);
+        bytes = cleanPng(bytes);
       } catch (err) {
         if (err instanceof PdfToolsError)
           throw new PdfToolsError(err.code, `${file.name}: ${err.message}`);

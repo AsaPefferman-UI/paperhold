@@ -14,6 +14,10 @@ All notable changes to this project are documented here. The format is based on
   Download link.
 - **Workspace**: the notice about files left out counts them right when more are added while a PDF
   is still opening, and shortens long file names so they leave room for the document.
+- **Images to PDF**, **Edit PDF** and **Sign**: some damaged PNGs kept the task busy instead of
+  giving an error. They are now refused, or used without the damaged part if the picture itself is
+  complete. A PNG that holds more image data than its picture needs is now refused as damaged, and
+  of an animated PNG the still picture is used.
 
 ### Security
 

@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+## [1.8.2] - 2026-12-28
+
 ### Fixed
 
 - A task you stopped, with **Cancel** or by choosing another file, no longer shows an error if it
@@ -709,7 +711,8 @@ First public release.
 - Landing hero screenshot regenerated with the new header, now `merge-tool.webp` (67 KB; the
   grain made the PNG 323 KB).
 
-[Unreleased]: https://github.com/AsaPefferman-UI/paperhold/compare/v1.8.1...HEAD
+[Unreleased]: https://github.com/AsaPefferman-UI/paperhold/compare/v1.8.2...HEAD
+[1.8.2]: https://github.com/AsaPefferman-UI/paperhold/compare/v1.8.1...v1.8.2
 [1.8.1]: https://github.com/AsaPefferman-UI/paperhold/compare/v1.8.0...v1.8.1
 [1.8.0]: https://github.com/AsaPefferman-UI/paperhold/compare/v1.7.1...v1.8.0
 [1.7.1]: https://github.com/AsaPefferman-UI/paperhold/compare/v1.7.0...v1.7.1

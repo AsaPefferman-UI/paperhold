@@ -251,7 +251,9 @@ export function validatePng(b: Uint8Array): void {
   }
   let raw: Uint8Array;
   try {
-    raw = unzlibSync(all, { out: new Uint8Array(expected) });
+    // One byte of room to spare: with a full buffer fflate stops at the end of a block and says
+    // nothing about what comes next, which may be cut off or more than the picture needs.
+    raw = unzlibSync(all, { out: new Uint8Array(expected + 1) });
   } catch {
     throw bad('corrupt image data');
   }

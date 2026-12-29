@@ -6,7 +6,7 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
-## [1.8.2] - 2026-12-28
+## [1.8.2] - 2026-12-29
 
 ### Fixed
 

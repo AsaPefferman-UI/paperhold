@@ -91,6 +91,7 @@ export interface OpContext {
  */
 export type CanvasCall =
   | { method: 'decodeToPng'; bytes: Uint8Array; mime: string }
+  | { method: 'decodeToJpeg'; bytes: Uint8Array; mime: string; quality: number }
   | { method: 'encodeJpeg'; src: SourceImage; width: number; height: number; quality: number };
 
 /** Main thread -> worker. `args` buffers are transferred, never cloned. */

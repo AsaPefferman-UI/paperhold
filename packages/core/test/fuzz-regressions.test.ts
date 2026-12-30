@@ -117,6 +117,18 @@ describe('declaredPixels reads sizes from headers without decoding', () => {
     expect(declaredPixels(bmp, 'bmp')).toBe(2000 * 3000);
   });
 
+  it('takes the largest size any picture or tile in an AVIF claims', () => {
+    const avif = new Uint8Array(
+      readFileSync(new URL('../fixtures/photos/p3-turned.avif', import.meta.url)),
+    );
+    expect(declaredPixels(avif, 'avif')).toBe(160 * 120);
+    const at = Buffer.from(avif).indexOf('ispe') + 8;
+    new DataView(avif.buffer).setUint32(at, 60_000);
+    new DataView(avif.buffer).setUint32(at + 4, 60_000);
+    expect(declaredPixels(avif, 'avif')).toBe(60_000 * 60_000);
+    for (let n = 0; n < avif.length; n += 5) declaredPixels(avif.subarray(0, n), 'avif');
+  });
+
   it('returns undefined for headers too short to read', () => {
     expect(declaredPixels(new Uint8Array(5), 'gif')).toBeUndefined();
     expect(declaredPixels(new Uint8Array(5), 'webp')).toBeUndefined();

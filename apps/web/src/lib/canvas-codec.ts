@@ -1,6 +1,11 @@
 // Pixel codec over a 2D canvas. The same code runs on OffscreenCanvas in the worker or on a
 // DOM canvas on the page (fallback for browsers without OffscreenCanvas in workers).
-import { PdfToolsError, type CanvasCall, type SourceImage } from '@pdf-tools/core';
+import {
+  MAX_IMAGE_PIXELS,
+  PdfToolsError,
+  type CanvasCall,
+  type SourceImage,
+} from '@pdf-tools/core';
 
 type AnyCanvas = OffscreenCanvas | HTMLCanvasElement;
 type Ctx2D = OffscreenCanvasRenderingContext2D | CanvasRenderingContext2D;
@@ -51,12 +56,27 @@ async function canvasFrom(env: CanvasEnv, src: SourceImage): Promise<AnyCanvas> 
 const bytesOf = async (blob: Blob) => new Uint8Array(await blob.arrayBuffer());
 
 export async function runCanvasCall(env: CanvasEnv, call: CanvasCall): Promise<Uint8Array> {
-  if (call.method === 'decodeToPng') {
+  if (call.method === 'decodeToPng' || call.method === 'decodeToJpeg') {
     const bitmap = await bitmapFrom(call.bytes, call.mime);
-    const c = env.create(bitmap.width, bitmap.height);
-    ctx2d(c).drawImage(bitmap, 0, 0);
+    const { width, height } = bitmap;
+    if (width * height > MAX_IMAGE_PIXELS) {
+      bitmap.close();
+      throw new PdfToolsError('too_large', 'This image is too large to convert.');
+    }
+    const c = env.create(width, height);
+    const ctx = ctx2d(c);
+    if (call.method === 'decodeToJpeg') {
+      // JPEG has no alpha, as below.
+      ctx.fillStyle = 'white';
+      ctx.fillRect(0, 0, width, height);
+    }
+    ctx.drawImage(bitmap, 0, 0);
     bitmap.close();
-    return bytesOf(await env.toBlob(c, 'image/png'));
+    return bytesOf(
+      call.method === 'decodeToPng'
+        ? await env.toBlob(c, 'image/png')
+        : await env.toBlob(c, 'image/jpeg', call.quality),
+    );
   }
   const full = await canvasFrom(env, call.src);
   const c = env.create(call.width, call.height);

@@ -63,6 +63,8 @@ export async function imagesToPdf(args: ImagesToPdfArgs, ctx: OpContext): Promis
         bytes = decoded.bytes;
         format = decoded.format;
       } catch (err) {
+        // Naming the file would blame it, and the page would say to take it out.
+        if (err instanceof PdfToolsError && err.code === 'internal') throw err;
         if (err instanceof PdfToolsError)
           throw new PdfToolsError(err.code, `${file.name}: ${err.message}`);
         throw new PdfToolsError(

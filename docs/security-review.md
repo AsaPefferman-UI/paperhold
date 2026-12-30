@@ -48,7 +48,7 @@ content is absent, and that a flattened form has no field dictionaries or stored
 - **No execution of project code** (the skill forbids it without an OS-enforced sandbox, which
   this machine lacks): unit/e2e/fuzz runs, the Docker image, and real-browser behaviour were not
   part of the audit. They are covered separately by the test suites and the fuzzer.
-- **WASM internals** of qpdf, libheif (libde265, dav1d), tesseract/Leptonica and pdf.js.
+- **WASM internals** of qpdf, libheif (libde265), tesseract/Leptonica and pdf.js.
 - **Deployment configuration outside the repo**: Cloudflare Pages honouring `_headers`, GitHub
   rulesets and environments, API token scope, whether analytics is enabled.
 - **Git history** before `39c7878`, and **dependency CVE lookups** (CI runs `pnpm audit`,

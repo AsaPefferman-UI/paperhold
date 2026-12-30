@@ -18,7 +18,7 @@ export type LibheifFactory = (opts: { wasmBinary: ArrayBuffer }) => {
 /** Largest image we will decode: 100 megapixels (a 400 MB RGBA buffer). */
 const MAX_PIXELS = 100_000_000;
 
-/** Decode the primary image of a HEIC/HEIF/AVIF file to RGBA. */
+/** Decode the primary image of a HEIC/HEIF file to RGBA. (This build can't read AVIF's AV1.) */
 export async function decodeHeic(
   bytes: Uint8Array,
   libheif: ReturnType<LibheifFactory>,

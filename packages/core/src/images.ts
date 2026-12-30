@@ -1,5 +1,6 @@
 // Byte-level image helpers: format sniffing, JPEG EXIF orientation, PNG predictor undo.
 import { unzlibSync } from 'fflate';
+import { largestPicture } from './bmff.ts';
 import { PdfToolsError } from './errors.ts';
 
 export type ImageFormat = 'jpeg' | 'png' | 'heic' | 'webp' | 'gif' | 'bmp' | 'avif' | 'unknown';
@@ -14,7 +15,7 @@ const u16le = (b: Uint8Array, at: number) => b[at]! | (b[at + 1]! << 8);
 const u24le = (b: Uint8Array, at: number) => u16le(b, at) | (b[at + 2]! << 16);
 
 /**
- * Largest pixel area a GIF, WebP or BMP will decode to, read from its headers without decoding;
+ * Largest pixel area a GIF, WebP, BMP or AVIF will decode to, read from its headers without decoding;
  * undefined when the headers can't be read (the decoder then reports the damage). A GIF counts
  * every frame's extent, since a frame can claim to be far larger than the logical screen.
  */
@@ -61,8 +62,12 @@ export function declaredPixels(b: Uint8Array, format: ImageFormat): number | und
     if (view.getUint32(14, true) === 12) return u16le(b, 18) * u16le(b, 20); // OS/2 core header
     return Math.abs(view.getInt32(18, true)) * Math.abs(view.getInt32(22, true));
   }
+  if (format === 'avif') return largestPicture(b);
   return undefined;
 }
+
+const AVIF_BRANDS = ['avif', 'avis'];
+const HEIC_BRANDS = ['heic', 'heix', 'hevc', 'hevx', 'heim', 'heis'];
 
 /** Identify an image by its magic bytes, never by file name or MIME type. */
 export function sniffImage(b: Uint8Array): ImageFormat {
@@ -73,9 +78,16 @@ export function sniffImage(b: Uint8Array): ImageFormat {
   if (ascii(b, 0, 2) === 'BM') return 'bmp';
   if (ascii(b, 4, 4) === 'ftyp') {
     const brand = ascii(b, 8, 4);
-    if (['avif', 'avis'].includes(brand)) return 'avif';
-    if (['heic', 'heix', 'hevc', 'hevx', 'heim', 'heis', 'mif1', 'msf1'].includes(brand))
-      return 'heic';
+    if (AVIF_BRANDS.includes(brand)) return 'avif';
+    if (HEIC_BRANDS.includes(brand)) return 'heic';
+    if (brand === 'mif1' || brand === 'msf1') {
+      // The general format: the codec, if named at all, is among the compatible brands.
+      const end = Math.min((b[2]! << 8) | b[3]!, b.length, 256);
+      const others: string[] = [];
+      for (let o = 16; o + 4 <= end; o += 4) others.push(ascii(b, o, 4));
+      const has = (list: string[]) => others.some((other) => list.includes(other));
+      return has(AVIF_BRANDS) && !has(HEIC_BRANDS) ? 'avif' : 'heic';
+    }
   }
   return 'unknown';
 }

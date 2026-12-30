@@ -1,8 +1,9 @@
-// Embedded ICC colour profiles: find them in JPEG, PNG and HEIF/AVIF files, and attach them to
+// Embedded ICC colour profiles: find them in JPEG, PNG and HEIC files, and attach them to
 // the PDF image so viewers colour-manage it. Without this, a Display P3 photo (every recent
 // iPhone) is read as sRGB and its saturated colours come out dull.
 import { Unzlib } from 'fflate';
 import { PDFName, PDFRawStream, type PDFDocument, type PDFImage, type PDFRef } from 'pdf-lib';
+import { boxes, child } from './bmff.ts';
 import type { ImageFormat } from './images.ts';
 
 export interface IccProfile {
@@ -153,36 +154,8 @@ function inflateCapped(data: Uint8Array, cap: number): Uint8Array | undefined {
   return ended && total <= cap ? concat(parts) : undefined;
 }
 
-interface Box {
-  type: string;
-  /** Payload, after the size and type. */
-  body: Uint8Array;
-}
-
-function* boxes(b: Uint8Array): Generator<Box> {
-  const v = view(b);
-  let o = 0;
-  while (o + 8 <= b.length) {
-    let size = v.getUint32(o);
-    let header = 8;
-    if (size === 1) {
-      if (o + 16 > b.length || v.getUint32(o + 8) !== 0) return; // over 4 GB: not ours to read
-      size = v.getUint32(o + 12);
-      header = 16;
-    } else if (size === 0) size = b.length - o;
-    if (size < header || o + size > b.length) return;
-    yield { type: ascii(b, o + 4, 4), body: b.subarray(o + header, o + size) };
-    o += size;
-  }
-}
-
-const child = (b: Uint8Array, type: string) => {
-  for (const box of boxes(b)) if (box.type === type) return box.body;
-  return undefined;
-};
-
 /**
- * The ICC profile of a HEIF/AVIF file's primary image, from its `colr` property. A grid image
+ * The ICC profile of a HEIC file's primary image, from its `colr` property. A grid image
  * with no `colr` of its own takes its first tile's, as libheif does.
  */
 function heifProfile(b: Uint8Array): Uint8Array | undefined {
@@ -253,15 +226,15 @@ function firstTile(meta: Uint8Array, id: number): number | undefined {
 
 /**
  * The colour profile embedded in an image file, if it has one worth attaching: valid, RGB or
- * grey, and not sRGB. Formats decoded by the browser (WebP, GIF, BMP) come back as sRGB
- * already, so only JPEG, PNG and HEIF/AVIF, whose pixels reach the PDF unconverted, are read.
+ * grey, and not sRGB. Formats decoded by the browser (AVIF, WebP, GIF, BMP) come back as sRGB
+ * already, so only JPEG, PNG and HEIC, whose pixels reach the PDF unconverted, are read.
  */
 export function embeddedIccProfile(b: Uint8Array, format: ImageFormat): IccProfile | undefined {
   let raw: Uint8Array | undefined;
   try {
     if (format === 'jpeg') raw = jpegProfile(b);
     else if (format === 'png') raw = pngProfile(b);
-    else if (format === 'heic' || format === 'avif') raw = heifProfile(b);
+    else if (format === 'heic') raw = heifProfile(b);
   } catch {
     return undefined; // a damaged header is the decoder's to report, not ours
   }

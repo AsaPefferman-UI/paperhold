@@ -2,7 +2,7 @@ import { unzipSync } from 'fflate';
 import { PDFDocument } from 'pdf-lib';
 import { readFileSync, statSync } from 'node:fs';
 import type { Page } from '@playwright/test';
-import { expect, fixture, test } from './fixtures.ts';
+import { expect, fixture, photo, test } from './fixtures.ts';
 
 const DONE = 'Done on this device. Nothing was uploaded.';
 
@@ -37,6 +37,99 @@ test('images to PDF: JPG, PNG and browser-decoded BMP and GIF, EXIF-rotated phot
   const last = pdf.getPage(4);
   expect(first.getWidth()).toBeGreaterThan(first.getHeight()); // landscape photo
   expect(last.getWidth()).toBeLessThan(last.getHeight()); // EXIF orientation 6 -> portrait
+});
+
+/** Colours at the middle of the four quarters of a one-page PDF, as this browser draws it. */
+async function quarters(page: Page, pdf: Buffer): Promise<number[][]> {
+  await page.goto('/pdf-to-images');
+  await page
+    .getByLabel('Choose a PDF or drop it here')
+    .setInputFiles({ name: 'photo.pdf', mimeType: 'application/pdf', buffer: pdf });
+  await page.getByLabel('Resolution').selectOption('72');
+  await page.getByRole('button', { name: 'Convert to images' }).click();
+  await expect(page.getByText(DONE)).toBeVisible();
+  const png = await download(page, /^Download/);
+  return page.evaluate(
+    async (bytes) => {
+      const bitmap = await createImageBitmap(new Blob([new Uint8Array(bytes)]));
+      const canvas = document.createElement('canvas'); // the WebKit under test has no OffscreenCanvas
+      canvas.width = bitmap.width;
+      canvas.height = bitmap.height;
+      const ctx = canvas.getContext('2d')!;
+      ctx.drawImage(bitmap, 0, 0);
+      return [
+        [1, 1],
+        [3, 1],
+        [1, 3],
+        [3, 3],
+      ].map(([x, y]) => [
+        ...ctx
+          .getImageData((bitmap.width * x!) / 4, (bitmap.height * y!) / 4, 1, 1)
+          .data.slice(0, 3),
+      ]);
+    },
+    [...png],
+  );
+}
+
+function expectColours(found: number[][], wanted: number[][], within: number) {
+  const off = found.flatMap((c, i) => c.map((v, k) => Math.abs(v - wanted[i]![k]!)));
+  expect(Math.max(...off), JSON.stringify(found)).toBeLessThanOrEqual(within);
+}
+
+async function convertPhoto(page: Page, file: string) {
+  await page.goto('/images-to-pdf');
+  await page.getByLabel('Choose images or drop them here').setInputFiles(file);
+  await page.getByRole('button', { name: 'Convert 1 image to PDF' }).click();
+}
+
+test('images to PDF: a HEIC photo, decoded by our own decoder', async ({ page }) => {
+  await convertPhoto(page, photo('four-colours.heic'));
+  await expect(page.getByText(DONE)).toBeVisible();
+  const pdf = await download(page, /Download images\.pdf/);
+  expect((await PDFDocument.load(pdf)).getPage(0).getSize()).toEqual({ width: 480, height: 360 });
+  // The file doesn't say how its colours were stored, so decoders differ a little.
+  const colours = [
+    [220, 0, 0],
+    [0, 200, 0],
+    [0, 0, 230],
+    [240, 240, 240],
+  ];
+  expectColours(await quarters(page, pdf), colours, 40);
+});
+
+test('images to PDF: an AVIF photo, upright and in its own colours', async ({
+  page,
+  browserName,
+}) => {
+  await convertPhoto(page, photo('p3-turned.avif'));
+  const reads = await page.evaluate(
+    (bytes) =>
+      createImageBitmap(new Blob([new Uint8Array(bytes)], { type: 'image/avif' })).then(
+        () => true,
+        () => false,
+      ),
+    [...readFileSync(photo('p3-turned.avif'))],
+  );
+  // Safari reads AVIF, but Playwright's WebKit may be built without it.
+  if (browserName !== 'webkit') expect(reads).toBe(true);
+  if (!reads) {
+    await expect(page.getByRole('alert')).toContainText(
+      'p3-turned.avif: This AVIF image is damaged, or this browser cannot read AVIF images.',
+    );
+    return;
+  }
+  await expect(page.getByText(DONE)).toBeVisible();
+  const pdf = await download(page, /Download images\.pdf/);
+  expect((await PDFDocument.load(pdf)).getPage(0).getSize()).toEqual({ width: 90, height: 120 });
+  const colours = [
+    [6, 58, 209],
+    [220, 0, 0],
+    [236, 236, 236],
+    [0, 185, 23],
+  ];
+  // Close enough to tell the profile was applied once: without it, red's green is 40; twice, off again.
+  expectColours(await quarters(page, pdf), colours, 12);
 });
 
 test('images to PDF: a fake image gets a friendly error', async ({ page }) => {

@@ -33,6 +33,15 @@ describe('image helpers', () => {
     expect(sniffImage(heic)).toBe('heic');
     const avif = new Uint8Array([0, 0, 0, 24, ...new TextEncoder().encode('ftypavif')]);
     expect(sniffImage(avif)).toBe('avif');
+    // Some writers name only the general format first, and the codec among the compatible ones.
+    const brands = (...list: string[]) => {
+      const text = new TextEncoder().encode(`ftyp${list[0]}\0\0\0\0${list.slice(1).join('')}`);
+      return new Uint8Array([0, 0, 0, text.length + 4, ...text]);
+    };
+    expect(sniffImage(brands('mif1', 'mif1', 'avif', 'miaf'))).toBe('avif');
+    expect(sniffImage(brands('mif1', 'mif1', 'heic'))).toBe('heic');
+    expect(sniffImage(brands('mif1', 'heic', 'avif'))).toBe('heic');
+    expect(sniffImage(brands('mif1'))).toBe('heic');
     expect(sniffImage(readFixture('simple.pdf'))).toBe('unknown');
   });
 

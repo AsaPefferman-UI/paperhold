@@ -14,7 +14,7 @@ under `node_modules/<name>/` and are included in release artifacts.
 | [qpdf](https://github.com/qpdf/qpdf) via [@neslinesli93/qpdf-wasm](https://github.com/neslinesli93/qpdf-wasm) | Apache-2.0 (qpdf), ISC (wrapper) | Compress (object streams, Flate recompression); validation in tests; encryption tools (from M4) |
 | [tesseract.js-core](https://github.com/naptha/tesseract.js-core) (Tesseract, Leptonica) | Apache-2.0 (Tesseract), BSD-2-Clause (Leptonica) | OCR engine (WASM, self-hosted) |
 | [@tesseract.js-data](https://github.com/naptha/tessdata) eng, deu, fra, spa | MIT (packaging), Apache-2.0 (tessdata models) | OCR language data (self-hosted) |
-| [libheif-js](https://github.com/catdad-experiments/libheif-js) (libheif, libde265, dav1d) | LGPL-3.0 (libheif, libde265), BSD-2-Clause (dav1d) | Decoding HEIC/HEIF/AVIF images; shipped unmodified as a separate WASM file (ADR 0004) |
+| [libheif-js](https://github.com/catdad-experiments/libheif-js) (libheif, libde265) | LGPL-3.0 | Decoding HEIC/HEIF images; shipped unmodified as a separate WASM file (ADR 0004) |
 
 Development-only tools (Vite, Vitest, Playwright, ESLint, TypeScript and their dependencies) are
 not shipped to users. CI checks every installed dependency against the license allowlist in

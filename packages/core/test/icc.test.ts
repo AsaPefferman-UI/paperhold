@@ -161,8 +161,8 @@ const infe = (id: number, type: string) => fullBox('infe', 2, u16(id), u16(0), e
  * A HEIF container (no image data). `grid` puts the colr on the tile of a grid primary, as some
  * encoders do; `colr` is the colour box to store.
  */
-function makeHeif(colr: Uint8Array, grid = false): Uint8Array {
-  const ftyp = box('ftyp', enc('heic'), u32(0), enc('mif1heic'));
+function makeHeif(colr: Uint8Array, grid = false, brand = 'heic'): Uint8Array {
+  const ftyp = box('ftyp', enc(brand), u32(0), enc(`mif1${brand}`));
   const hdlr = fullBox('hdlr', 0, u32(0), enc('pict'), u32(0), u32(0), u32(0), [0]);
   const ispe = fullBox('ispe', 0, u32(16), u32(16));
   const ipco = box('ipco', ispe, colr);
@@ -353,6 +353,20 @@ describe('imagesToPdf colour management', () => {
     expect(a!.icc).toEqual(P3_PROFILE);
     expect(a!.ref).toBe(b!.ref);
     expect(near(await centrePixel(pdf), EXPECTED_SRGB, 4)).toBe(true);
+  });
+
+  it('leaves an AVIF profile out only when the browser has applied it', async () => {
+    const avif = makeHeif(colrProf(P3_PROFILE), false, 'avif');
+    for (const converted of [true, false]) {
+      const services: Services = {
+        ...nodeServices,
+        decodeImage: async () => ({ bytes: await swatchJpeg(), format: 'jpeg', converted }),
+      };
+      const pdf = await imagesToPdf([{ name: 'a.avif', bytes: avif }], { ...ctx, services });
+      expect(await imageColourSpaces(pdf)).toMatchObject([
+        converted ? 'DeviceRGB' : { icc: P3_PROFILE, n: 3 },
+      ]);
+    }
   });
 
   it('embeds a PNG profile, and leaves sRGB and mismatched profiles alone', async () => {

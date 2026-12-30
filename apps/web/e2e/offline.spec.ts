@@ -1,7 +1,7 @@
 import type { Browser, BrowserContext, Page } from '@playwright/test';
 import { createServer, request } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { expect, fixture, test } from './fixtures.ts';
+import { expect, fixture, photo, test } from './fixtures.ts';
 
 const DONE = 'Done on this device. Nothing was uploaded.';
 
@@ -264,6 +264,40 @@ test('a new version waits, and the update button is disabled while a task runs',
     await Promise.all([page.waitForEvent('load'), reload.click()]);
     await waitForServiceWorker(page);
     await expect(reload).toHaveCount(0);
+    await context.close();
+  } finally {
+    site.close();
+  }
+});
+
+test('a photo decoder that is gone after an update is not blamed on the photo', async ({
+  browser,
+  baseURL,
+  browserName,
+}) => {
+  test.skip(browserName === 'firefox', 'Covered in Chromium and WebKit');
+  const site = await siteWithUpdates(baseURL!);
+  try {
+    const context = await browser.newContext({ baseURL: site.url });
+    const page = await context.newPage();
+    await page.goto('/images-to-pdf');
+    await waitForServiceWorker(page);
+    // The new version has other names for the decoder's files, which this page never needed yet.
+    site.publishWithout(/^\/assets\/libheif-/);
+    await page
+      .getByLabel('Choose images or drop them here')
+      .setInputFiles(photo('four-colours.heic'));
+    const convert = page.getByRole('button', { name: 'Convert 1 image to PDF' });
+    await convert.click();
+    const alert = page.getByRole('alert');
+    await expect(alert).toContainText('The part of this app that reads HEIC photos');
+    await expect(alert).toContainText('Reload this page');
+    await expect(alert).not.toContainText(/damaged|Remove it|four-colours/);
+
+    // It is asked for again, not remembered as missing.
+    site.rollBack();
+    await convert.click();
+    await expect(page.getByText('Done on this device. Nothing was uploaded.')).toBeVisible();
     await context.close();
   } finally {
     site.close();

@@ -8,8 +8,14 @@ All notable changes to this project are documented here. The format is based on
 
 ### Fixed
 
-- **Make searchable** and **PDF to images**: **Cancel** works at once. It waited for the page being
-  drawn, and sometimes that never finished.
+- **Images to PDF** and **Workspace**: AVIF photos are converted, in browsers that can show AVIF.
+  They were offered before but always ended in an error. In a browser that can't show them, the
+  error now says so.
+- **Images to PDF** and **Workspace**: when the part that reads HEIC photos can't be loaded, for
+  example just after an update, the error says that and what to do. It used to call the photo
+  damaged.
+- **Make searchable** (also in **Workspace**) and **PDF to images**: **Cancel** works at once. It
+  waited for the page being drawn, and sometimes that never finished.
 
 ## [1.8.2] - 2026-12-29
 

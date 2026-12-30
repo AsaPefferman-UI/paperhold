@@ -1,26 +1,47 @@
 /// <reference lib="webworker" />
 // Browser implementations of core's platform services, used inside the ops worker.
 // Every WASM binary is a same-origin asset emitted by Vite (no CDN, covered by the CSP).
-import { sniffImage, type CanvasCall, type HarfBuzzSubset, type Services } from '@pdf-tools/core';
+import {
+  PartMissingError,
+  sniffImage,
+  type CanvasCall,
+  type HarfBuzzSubset,
+  type Services,
+} from '@pdf-tools/core';
 import qpdfFactory from '@neslinesli93/qpdf-wasm';
 import qpdfWasmUrl from '@neslinesli93/qpdf-wasm/dist/qpdf.wasm?url';
 import heifWasmUrl from 'libheif-js/libheif-wasm/libheif.wasm?url';
 import hbSubsetWasmUrl from 'harfbuzzjs/dist/harfbuzz-subset.wasm?url';
 import { offscreenEnv, runCanvasCall } from '../lib/canvas-codec.ts';
+import { avifDecoder } from './avif.ts';
 import { decodeHeic, type LibheifFactory } from './heic.ts';
 
 let libheif: Promise<ReturnType<LibheifFactory>> | undefined;
+let libheifFailed = false;
 
-async function loadLibheif() {
+/** Quality of the JPEG a decoded photo is stored as. */
+const PHOTO_QUALITY = 0.92;
+
+function loadLibheif() {
   libheif ??= (async () => {
     const [{ default: factory }, wasm] = await Promise.all([
       import('libheif-js/libheif-wasm/libheif.js') as unknown as Promise<{
         default: LibheifFactory;
       }>,
-      fetch(heifWasmUrl).then((r) => r.arrayBuffer()),
+      fetch(heifWasmUrl, { cache: libheifFailed ? 'reload' : 'default' }).then((r) =>
+        r.ok ? r.arrayBuffer() : Promise.reject(new Error(`HTTP ${r.status}`)),
+      ),
     ]);
     return factory({ wasmBinary: wasm });
-  })();
+  })().catch(() => {
+    libheif = undefined; // may be asked for again, and then not from the browser's own cache
+    libheifFailed = true;
+    // Offline before it was ever used, or gone: after a release the site has only the new
+    // version's files, while a page (or its stored copy) can still be the old version.
+    throw new PartMissingError(
+      'The part of this app that reads HEIC photos could not be loaded. Reload this page, and choose “Reload for update” if it is offered. If that doesn’t help, check your connection.',
+    );
+  });
   return libheif;
 }
 
@@ -43,10 +64,12 @@ function loadHarfbuzz(): Promise<HarfBuzzSubset> {
 export function browserServices(askPage: (call: CanvasCall) => Promise<Uint8Array>): Services {
   const canvas = (call: CanvasCall) =>
     typeof OffscreenCanvas === 'undefined' ? askPage(call) : runCanvasCall(offscreenEnv, call);
+  const decodeAvif = avifDecoder(canvas, PHOTO_QUALITY);
   return {
     async decodeImage(bytes, mime) {
       const format = sniffImage(bytes);
-      if (format === 'heic' || format === 'avif') {
+      if (format === 'avif') return decodeAvif(bytes);
+      if (format === 'heic') {
         const { width, height, data } = await decodeHeic(bytes, await loadLibheif());
         const src = {
           kind: 'raw' as const,
@@ -56,7 +79,7 @@ export function browserServices(askPage: (call: CanvasCall) => Promise<Uint8Arra
           pixels: new Uint8Array(data.buffer),
         };
         return {
-          bytes: await canvas({ method: 'encodeJpeg', src, width, height, quality: 0.92 }),
+          bytes: await canvas({ method: 'encodeJpeg', src, width, height, quality: PHOTO_QUALITY }),
           format: 'jpeg',
         };
       }

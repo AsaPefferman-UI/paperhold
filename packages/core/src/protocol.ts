@@ -13,6 +13,7 @@ import type { InspectTextArgs } from './ops/inspect-text.ts';
 import type { TextLayerArgs } from './ops/text-layer.ts';
 import type { PrepareFontArgs } from './ops/prepare-font.ts';
 import type { CheckReadersArgs } from './ops/check-readers.ts';
+import type { PictureTurn } from './bmff.ts';
 import type { HarfBuzzSubset } from './content/harfbuzz.ts';
 import type { QpdfFactory } from './qpdf.ts';
 
@@ -66,7 +67,12 @@ export interface Services {
   decodeImage?(
     bytes: Uint8Array,
     mime: string,
-  ): Promise<{ bytes: Uint8Array; format: 'png' | 'jpeg' }>;
+  ): Promise<{
+    bytes: Uint8Array;
+    format: 'png' | 'jpeg';
+    /** The colours were converted to sRGB, so the file's own profile no longer describes them. */
+    converted?: boolean;
+  }>;
   /** Re-encode an image as JPEG at the given size and quality (0..1). */
   encodeJpeg?(
     src: SourceImage,
@@ -91,6 +97,16 @@ export interface OpContext {
  */
 export type CanvasCall =
   | { method: 'decodeToPng'; bytes: Uint8Array; mime: string }
+  | {
+      method: 'decodeToJpeg';
+      bytes: Uint8Array;
+      mime: string;
+      quality: number;
+      /** Applied after decoding. */
+      turn?: PictureTurn;
+    }
+  /** For a tiny picture: its width and height, then the red, green and blue at its middle. */
+  | { method: 'sample'; bytes: Uint8Array; mime: string }
   | { method: 'encodeJpeg'; src: SourceImage; width: number; height: number; quality: number };
 
 /** Main thread -> worker. `args` buffers are transferred, never cloned. */

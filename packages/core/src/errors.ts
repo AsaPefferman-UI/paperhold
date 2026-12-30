@@ -38,6 +38,13 @@ export class PdfToolsError extends Error {
   }
 }
 
+/** Part of the app itself could not be loaded, so the file being worked on is not to blame. */
+export class PartMissingError extends PdfToolsError {
+  constructor(message: string) {
+    super('internal', message);
+  }
+}
+
 export function defaultMessage(code: ErrorCode): string {
   return DEFAULT_MESSAGES[code];
 }

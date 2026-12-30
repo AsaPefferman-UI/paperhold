@@ -11,6 +11,8 @@ import { parseVote, VOTE_PATH } from '../src/lib/vote.ts';
 
 export const FIXTURES = join(import.meta.dirname, '../../../packages/core/fixtures/corpus');
 export const fixture = (name: string) => join(FIXTURES, name);
+/** Pictures a browser or decoder really has to decode: see the README there. */
+export const photo = (name: string) => join(FIXTURES, '../photos', name);
 export const fixtureBytes = (name: string) => readFileSync(fixture(name));
 
 export interface Violation {

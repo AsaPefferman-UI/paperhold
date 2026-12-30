@@ -98,6 +98,30 @@ test('images to PDF: a HEIC photo, decoded by our own decoder', async ({ page })
   expectColours(await quarters(page, pdf), colours, 40);
 });
 
+test('Firefox runs with its colour management on, as people have it', async ({
+  page,
+  browserName,
+}) => {
+  test.skip(browserName !== 'firefox', 'A setting of the Firefox project');
+  await page.goto('/images-to-pdf');
+  const green = await page.evaluate(
+    async (bytes) => {
+      const bitmap = await createImageBitmap(
+        new Blob([new Uint8Array(bytes)], { type: 'image/avif' }),
+      );
+      const canvas = document.createElement('canvas');
+      canvas.width = bitmap.width;
+      canvas.height = bitmap.height;
+      const ctx = canvas.getContext('2d')!;
+      ctx.drawImage(bitmap, 0, 0);
+      return [...ctx.getImageData((bitmap.width * 3) / 4, (bitmap.height * 3) / 4, 1, 1).data];
+    },
+    [...readFileSync(photo('p3-turned.avif'))],
+  );
+  // The square's blue is 23 once its colour profile is applied, and 60 if that is left out.
+  expect(green[2], JSON.stringify(green)).toBeLessThan(42);
+});
+
 const AVIFS: Record<string, number[][]> = {
   'p3-turned.avif': [
     [6, 58, 209],

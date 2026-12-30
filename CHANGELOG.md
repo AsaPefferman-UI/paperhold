@@ -6,6 +6,11 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Fixed
+
+- **Make searchable** and **PDF to images**: **Cancel** works at once. It waited for the page being
+  drawn, and sometimes that never finished.
+
 ## [1.8.2] - 2026-12-29
 
 ### Fixed

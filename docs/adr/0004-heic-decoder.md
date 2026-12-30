@@ -56,8 +56,9 @@ no AV1 decoder, so every AVIF file ended in an error. AVIF now goes to the brows
 (`createImageBitmap`), as WebP, GIF and BMP do. Current Chrome, Edge, Firefox and Safari have one.
 
 - Browsers don't agree on what `createImageBitmap` does with an AVIF. Chromium turns it upright
-  (`irot`, `imir`) and converts it from its ICC profile to sRGB. Firefox leaves the profile out,
-  and Playwright's WebKit on Linux the turn. So the worker first decodes a tiny sample
+  (`irot`, `imir`) and converts it from its ICC profile to sRGB. Playwright's
+  WebKit on Linux leaves out the turn, and Firefox the profile when its colour management is off,
+  as Playwright ships it. Firefox can also convert to the screen's colours instead of sRGB. So the worker first decodes a tiny sample
   (`worker/avif.ts`) to see what this browser does, then does the rest: it turns the picture in
   the canvas, and core attaches the profile as for HEIC. Never both, which would be wrong twice.
 - The picture is stored as a JPEG on white, as HEIC photos are. As a PNG, a 12-megapixel photo of

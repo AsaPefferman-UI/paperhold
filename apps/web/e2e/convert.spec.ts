@@ -98,39 +98,46 @@ test('images to PDF: a HEIC photo, decoded by our own decoder', async ({ page })
   expectColours(await quarters(page, pdf), colours, 40);
 });
 
-test('images to PDF: an AVIF photo, upright and in its own colours', async ({
-  page,
-  browserName,
-}) => {
-  await convertPhoto(page, photo('p3-turned.avif'));
-  const reads = await page.evaluate(
-    (bytes) =>
-      createImageBitmap(new Blob([new Uint8Array(bytes)], { type: 'image/avif' })).then(
-        () => true,
-        () => false,
-      ),
-    [...readFileSync(photo('p3-turned.avif'))],
-  );
-  // Safari reads AVIF, but Playwright's WebKit may be built without it.
-  if (browserName !== 'webkit') expect(reads).toBe(true);
-  if (!reads) {
-    await expect(page.getByRole('alert')).toContainText(
-      'p3-turned.avif: This browser cannot read AVIF images.',
-    );
-    return;
-  }
-  await expect(page.getByText(DONE)).toBeVisible();
-  const pdf = await download(page, /Download images\.pdf/);
-  expect((await PDFDocument.load(pdf)).getPage(0).getSize()).toEqual({ width: 90, height: 120 });
-  const colours = [
+const AVIFS: Record<string, number[][]> = {
+  'p3-turned.avif': [
     [6, 58, 209],
     [220, 0, 0],
     [236, 236, 236],
     [0, 185, 23],
-  ];
-  // Close enough to tell the profile was applied exactly once.
-  expectColours(await quarters(page, pdf), colours, 12);
-});
+  ],
+  'turned-mirrored.avif': [
+    [235, 235, 235],
+    [40, 180, 60],
+    [30, 60, 200],
+    [200, 40, 30],
+  ],
+};
+for (const [name, colours] of Object.entries(AVIFS)) {
+  test(`images to PDF: ${name}, upright and in its own colours`, async ({ page, browserName }) => {
+    await convertPhoto(page, photo(name));
+    const reads = await page.evaluate(
+      (bytes) =>
+        createImageBitmap(new Blob([new Uint8Array(bytes)], { type: 'image/avif' })).then(
+          () => true,
+          () => false,
+        ),
+      [...readFileSync(photo(name))],
+    );
+    // Safari reads AVIF, but Playwright's WebKit may be built without it.
+    if (browserName !== 'webkit') expect(reads).toBe(true);
+    if (!reads) {
+      await expect(page.getByRole('alert')).toContainText(
+        `${name}: This browser cannot read AVIF images.`,
+      );
+      return;
+    }
+    await expect(page.getByText(DONE)).toBeVisible();
+    const pdf = await download(page, /Download images\.pdf/);
+    expect((await PDFDocument.load(pdf)).getPage(0).getSize()).toEqual({ width: 90, height: 120 });
+    // Close enough to tell the profile was applied exactly once.
+    expectColours(await quarters(page, pdf), colours, 12);
+  });
+}
 
 test('images to PDF: a fake image gets a friendly error', async ({ page }) => {
   await page.goto('/images-to-pdf');

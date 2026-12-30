@@ -1906,6 +1906,80 @@ test('edit: a redaction over a drawing needs the page turned into a picture', as
   expect((await PDFDocument.load(out)).getPageCount()).toBe(1);
 });
 
+// A save draws pages: for a picture (made twice, once for the copy that is checked), to compare
+// the file with the original (both are drawn), and to look under the boxes. pdf.js draws from animation frames, and those can stop coming.
+for (const { how, content, drawings, picture } of [
+  { how: 'text under a box', content: SECRET_LINE, drawings: 3, picture: false },
+  {
+    how: 'a page turned into a picture',
+    content: `${SECRET_LINE} 0 g 70 695 40 20 re f`,
+    drawings: 2,
+    picture: true,
+  },
+]) {
+  test(`edit: Cancel works during every drawing a save makes (${how})`, async ({ page }) => {
+    await page.addInitScript(() => {
+      const w = window as unknown as { drawn: number; holdAt: number };
+      w.drawn = 0;
+      w.holdAt = Infinity;
+      const frame = window.requestAnimationFrame.bind(window);
+      window.requestAnimationFrame = (cb) => (w.drawn >= w.holdAt ? 0 : frame(cb));
+      // The canvases a save draws on are the opaque ones. Counted only while it runs: the result
+      // shown after it is drawn too.
+      const saving = () => document.querySelector('.run progress') !== null;
+      const seen = new WeakSet<HTMLCanvasElement>();
+      const get = HTMLCanvasElement.prototype.getContext as (...a: unknown[]) => unknown;
+      HTMLCanvasElement.prototype.getContext = function (this: HTMLCanvasElement, ...a: unknown[]) {
+        if (
+          (a[1] as { alpha?: boolean } | undefined)?.alpha === false &&
+          !seen.has(this) &&
+          saving()
+        ) {
+          seen.add(this);
+          w.drawn++;
+        }
+        return get.apply(this, a);
+      } as typeof HTMLCanvasElement.prototype.getContext;
+    });
+    const from = (holdAt: number) =>
+      page.evaluate((n) => {
+        const w = window as unknown as { drawn: number; holdAt: number };
+        w.drawn = 0;
+        w.holdAt = n;
+      }, holdAt);
+    const drawn = () => page.evaluate(() => (window as unknown as { drawn: number }).drawn);
+
+    await page.goto('/edit');
+    await page.getByLabel(PICK).setInputFiles({
+      name: 'r.pdf',
+      mimeType: 'application/pdf',
+      buffer: await rawPdf([content]),
+    });
+    await expect(page.getByRole('img', { name: 'Page 1 of 1' })).toBeVisible();
+    await drawRedaction(page, { x: 0.1, y: 0.085 }, { x: 0.32, y: 0.13 });
+    if (picture) {
+      await page.getByRole('checkbox', { name: 'Turn page 1 into a picture when saving' }).check();
+    }
+    const save = page.getByRole('button', { name: 'Save edited PDF' });
+    for (let n = 1; n <= drawings; n++) {
+      await from(n);
+      await save.click();
+      await expect.poll(drawn, SAVED).toBe(n);
+      await page.getByRole('button', { name: 'Cancel' }).click();
+      await expect(save, `stopped during drawing ${n}`).toBeEnabled();
+      await expect(page.getByRole('alert')).toHaveCount(0);
+      await expect(page.getByText(DONE)).toHaveCount(0);
+    }
+    // Saving still works after that, and makes no drawing that wasn't stopped above.
+    await from(Infinity);
+    await save.click();
+    await expect(page.getByText(DONE)).toBeVisible(SAVED);
+    expect(await drawn()).toBe(drawings);
+    const text = await pageText(await download(page, /Download r-edited\.pdf/), 1);
+    expect(text).not.toContain('SECRET');
+  });
+}
+
 /**
  * LibreOffice's shape (Impress, and Writer pages with transparent objects): one resources
  * dictionary on the page tree node, the page and its transparency-group form.

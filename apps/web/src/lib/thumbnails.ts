@@ -7,6 +7,7 @@ import {
   GlobalWorkerOptions,
   PasswordException,
   type PDFDocumentProxy,
+  type PDFPageProxy,
 } from 'pdfjs-dist';
 import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 
@@ -61,6 +62,28 @@ export async function openDocument(
 export const MAX_CANVAS_PIXELS = 16_000_000;
 export const MAX_CANVAS_SIDE = 16_000;
 
+/**
+ * Draw a page, until `signal` stops it. pdf.js draws from animation frames and those don't always
+ * come, so a stop has to end the drawing itself: whoever waits for it would wait for ever.
+ */
+export async function drawPage(
+  page: PDFPageProxy,
+  params: Parameters<PDFPageProxy['render']>[0],
+  signal?: AbortSignal,
+): Promise<void> {
+  if (signal?.aborted) throw new PdfToolsError('cancelled');
+  const task = page.render(params);
+  const stop = () => task.cancel();
+  signal?.addEventListener('abort', stop, { once: true });
+  try {
+    await task.promise;
+  } catch (err) {
+    throw signal?.aborted ? new PdfToolsError('cancelled') : err;
+  } finally {
+    signal?.removeEventListener('abort', stop);
+  }
+}
+
 /** Render one page to an object URL of a PNG `width` CSS pixels wide (device-pixel aware). */
 export async function renderThumbnail(
   doc: PDFDocumentProxy,
@@ -108,6 +131,7 @@ export async function drawnUnder(
   doc: PDFDocumentProxy,
   index: number,
   boxes: PageBox[],
+  signal?: AbortSignal,
 ): Promise<number> {
   const page = await doc.getPage(index + 1);
   const base = page.getViewport({ scale: 1 });
@@ -130,12 +154,11 @@ export async function drawnUnder(
   try {
     g.fillStyle = '#ffffff';
     g.fillRect(0, 0, canvas.width, canvas.height);
-    await page.render({
-      canvas,
-      viewport,
-      background: '#ffffff',
-      annotationMode: AnnotationMode.ENABLE,
-    }).promise;
+    await drawPage(
+      page,
+      { canvas, viewport, background: '#ffffff', annotationMode: AnnotationMode.ENABLE },
+      signal,
+    );
     let marked = 0;
     const inset = 1;
     for (const b of boxes) {
@@ -172,6 +195,7 @@ export async function renderPicture(
   bytes: ArrayBuffer,
   index: number,
   boxes: PageBox[],
+  signal?: AbortSignal,
 ): Promise<Blob> {
   const { doc, destroy } = await openDocument(bytes);
   try {
@@ -192,12 +216,11 @@ export async function renderPicture(
     if (!g) throw new PdfToolsError('internal');
     g.fillStyle = '#ffffff';
     g.fillRect(0, 0, canvas.width, canvas.height);
-    await page.render({
-      canvas,
-      viewport,
-      background: '#ffffff',
-      annotationMode: AnnotationMode.ENABLE,
-    }).promise;
+    await drawPage(
+      page,
+      { canvas, viewport, background: '#ffffff', annotationMode: AnnotationMode.ENABLE },
+      signal,
+    );
     g.fillStyle = '#000000';
     for (const b of boxes) {
       const x = Math.floor(b.x * canvas.width);

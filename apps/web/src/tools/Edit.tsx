@@ -1539,7 +1539,7 @@ export default function Edit({ tool, embed }: { tool: ToolMeta; embed?: Embed })
           ? [{ x: it.x, y: it.y, width: it.width, height: it.height }]
           : [],
       );
-      const png = await renderPicture!(source, p, boxes);
+      const png = await renderPicture!(source, p, boxes, signal);
       buffers.push(await png.arrayBuffer());
       edits.push({
         kind: 'redactPage',
@@ -1693,7 +1693,7 @@ export default function Edit({ tool, embed }: { tool: ToolMeta; embed?: Embed })
       try {
         for (const [p, boxes] of textBoxes) {
           if (
-            (await drawnUnder(o.doc, p, boxes)) > 0 ||
+            (await drawnUnder(o.doc, p, boxes, signal)) > 0 ||
             (await textUnder(o.doc, p + 1, boxes)).length > 0
           ) {
             throw new PdfToolsError(

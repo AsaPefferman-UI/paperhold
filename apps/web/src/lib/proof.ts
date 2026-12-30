@@ -26,7 +26,7 @@ import {
 } from '@pdf-tools/core';
 import { AnnotationMode, type PDFDocumentProxy } from 'pdfjs-dist';
 import { readAhead } from './existingText.ts';
-import { MAX_CANVAS_PIXELS, MAX_CANVAS_SIDE, openDocument } from './thumbnails.ts';
+import { MAX_CANVAS_PIXELS, MAX_CANVAS_SIDE, drawPage, openDocument } from './thumbnails.ts';
 
 export interface ProofPlan {
   /** Per page (0-based) with removals: the boxes of the runs core removed, from inspectText. */
@@ -151,7 +151,14 @@ export async function proveRemoval(
     for (const [i, checks] of masks) {
       for (const check of checks) {
         stop();
-        const changed = await renderedDifference(a.doc, b.doc, i, check.masks, check.annotations);
+        const changed = await renderedDifference(
+          a.doc,
+          b.doc,
+          i,
+          check.masks,
+          check.annotations,
+          options.signal,
+        );
         if (changed > PROOF.pixels) refuse(`page ${i + 1}: ${changed} pixels differ`);
       }
       options.onProgress?.(++done / (pages.length + edited.size));
@@ -170,7 +177,8 @@ async function renderedDifference(
   b: PDFDocumentProxy,
   index: number,
   boxes: FractionBox[],
-  annotations = true,
+  annotations: boolean,
+  signal: AbortSignal | undefined,
 ): Promise<number> {
   const first = await a.getPage(index + 1);
   const base = first.getViewport({ scale: 1 });
@@ -190,12 +198,16 @@ async function renderedDifference(
     try {
       g.fillStyle = '#ffffff';
       g.fillRect(0, 0, canvas.width, canvas.height);
-      await page.render({
-        canvas,
-        viewport,
-        background: '#ffffff',
-        annotationMode: annotations ? AnnotationMode.ENABLE : AnnotationMode.DISABLE,
-      }).promise;
+      await drawPage(
+        page,
+        {
+          canvas,
+          viewport,
+          background: '#ffffff',
+          annotationMode: annotations ? AnnotationMode.ENABLE : AnnotationMode.DISABLE,
+        },
+        signal,
+      );
       return {
         data: g.getImageData(0, 0, canvas.width, canvas.height).data,
         w: canvas.width,

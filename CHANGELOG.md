@@ -16,6 +16,8 @@ All notable changes to this project are documented here. The format is based on
   damaged.
 - **Make searchable** (also in **Workspace**) and **PDF to images**: **Cancel** works at once. It
   waited for the page being drawn, and sometimes that never finished.
+- **Edit PDF** (also in **Workspace**): **Cancel** can't get stuck in the same way while a file with
+  something redacted or removed is being saved.
 
 ## [1.8.2] - 2026-12-29
 

@@ -1801,7 +1801,7 @@ export default function Edit({ tool, embed }: { tool: ToolMeta; embed?: Embed })
     savedFile?.url ?? items,
     async (signal) => {
       if (savedFile) return savedFile.blob.arrayBuffer();
-      const { args, transfer } = await prepare();
+      const { args, transfer } = await prepare(signal);
       const pages = await pageList(args.edits, signal);
       const out = await pool().run('edit', pages ? { ...args, pages } : args, { transfer, signal });
       return out.files[0]!.bytes.slice().buffer;

@@ -1906,14 +1906,15 @@ test('edit: a redaction over a drawing needs the page turned into a picture', as
   expect((await PDFDocument.load(out)).getPageCount()).toBe(1);
 });
 
-// A save draws pages: for a picture, to compare the file with the original, and to look under the
-// boxes. pdf.js draws from animation frames, and those can stop coming.
-for (const { how, content, drawings } of [
-  { how: 'text under a box', content: SECRET_LINE, drawings: 3 },
+// A save draws pages: for a picture (made twice, once for the copy that is checked), to compare
+// the file with the original (both are drawn), and to look under the boxes. pdf.js draws from animation frames, and those can stop coming.
+for (const { how, content, drawings, picture } of [
+  { how: 'text under a box', content: SECRET_LINE, drawings: 3, picture: false },
   {
     how: 'a page turned into a picture',
     content: `${SECRET_LINE} 0 g 70 695 40 20 re f`,
-    drawings: 1,
+    drawings: 2,
+    picture: true,
   },
 ]) {
   test(`edit: Cancel works during every drawing a save makes (${how})`, async ({ page }) => {
@@ -1923,11 +1924,17 @@ for (const { how, content, drawings } of [
       w.holdAt = Infinity;
       const frame = window.requestAnimationFrame.bind(window);
       window.requestAnimationFrame = (cb) => (w.drawn >= w.holdAt ? 0 : frame(cb));
-      // The canvases a save draws on are the opaque ones.
+      // The canvases a save draws on are the opaque ones. Counted only while it runs: the result
+      // shown after it is drawn too.
+      const saving = () => document.querySelector('.run progress') !== null;
       const seen = new WeakSet<HTMLCanvasElement>();
       const get = HTMLCanvasElement.prototype.getContext as (...a: unknown[]) => unknown;
       HTMLCanvasElement.prototype.getContext = function (this: HTMLCanvasElement, ...a: unknown[]) {
-        if ((a[1] as { alpha?: boolean } | undefined)?.alpha === false && !seen.has(this)) {
+        if (
+          (a[1] as { alpha?: boolean } | undefined)?.alpha === false &&
+          !seen.has(this) &&
+          saving()
+        ) {
           seen.add(this);
           w.drawn++;
         }
@@ -1950,8 +1957,9 @@ for (const { how, content, drawings } of [
     });
     await expect(page.getByRole('img', { name: 'Page 1 of 1' })).toBeVisible();
     await drawRedaction(page, { x: 0.1, y: 0.085 }, { x: 0.32, y: 0.13 });
-    const picture = page.getByRole('checkbox', { name: 'Turn page 1 into a picture when saving' });
-    if (drawings === 1) await picture.check();
+    if (picture) {
+      await page.getByRole('checkbox', { name: 'Turn page 1 into a picture when saving' }).check();
+    }
     const save = page.getByRole('button', { name: 'Save edited PDF' });
     for (let n = 1; n <= drawings; n++) {
       await from(n);

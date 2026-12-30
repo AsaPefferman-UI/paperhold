@@ -4,6 +4,7 @@ import {
   MAX_IMAGE_PIXELS,
   PdfToolsError,
   type CanvasCall,
+  type PictureTurn,
   type SourceImage,
 } from '@pdf-tools/core';
 
@@ -55,10 +56,14 @@ async function canvasFrom(env: CanvasEnv, src: SourceImage): Promise<AnyCanvas> 
 
 const bytesOf = async (blob: Blob) => new Uint8Array(await blob.arrayBuffer());
 
+const NO_TURN: PictureTurn = { quarters: 0 };
+
 export async function runCanvasCall(env: CanvasEnv, call: CanvasCall): Promise<Uint8Array> {
-  if (call.method === 'decodeToPng' || call.method === 'decodeToJpeg') {
+  if (call.method !== 'encodeJpeg') {
     const bitmap = await bitmapFrom(call.bytes, call.mime);
-    const { width, height } = bitmap;
+    const { quarters, mirror } = (call.method === 'decodeToJpeg' && call.turn) || NO_TURN;
+    const [width, height] =
+      quarters % 2 ? [bitmap.height, bitmap.width] : [bitmap.width, bitmap.height];
     if (width * height > MAX_IMAGE_PIXELS) {
       bitmap.close();
       throw new PdfToolsError('too_large', 'This image is too large to convert.');
@@ -70,8 +75,16 @@ export async function runCanvasCall(env: CanvasEnv, call: CanvasCall): Promise<U
       ctx.fillStyle = 'white';
       ctx.fillRect(0, 0, width, height);
     }
-    ctx.drawImage(bitmap, 0, 0);
+    // About the middle. The last step given is the first applied: turned, then mirrored.
+    ctx.translate(width / 2, height / 2);
+    ctx.scale(mirror === 'left-right' ? -1 : 1, mirror === 'top-bottom' ? -1 : 1);
+    ctx.rotate((-quarters * Math.PI) / 2);
+    ctx.drawImage(bitmap, -bitmap.width / 2, -bitmap.height / 2);
     bitmap.close();
+    if (call.method === 'sample') {
+      const middle = ctx.getImageData(width >> 1, height >> 1, 1, 1).data;
+      return new Uint8Array([width, height, ...middle.subarray(0, 3)]);
+    }
     return bytesOf(
       call.method === 'decodeToPng'
         ? await env.toBlob(c, 'image/png')

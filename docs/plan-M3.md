@@ -2,7 +2,7 @@
 
 ## Scope
 
-Images to PDF (JPG, PNG, HEIC/HEIF/AVIF via a WASM decoder, and WebP/GIF/BMP via the browser),
+Images to PDF (JPG, PNG, HEIC/HEIF via a WASM decoder, and AVIF/WebP/GIF/BMP via the browser),
 PDF to images (PNG or JPG per page, zip for several), and Compress (three presets), following
 ADR 0003 (pdf-lib + canvas re-encode + qpdf; no MuPDF).
 
@@ -35,8 +35,7 @@ ADR 0003 (pdf-lib + canvas re-encode + qpdf; no MuPDF).
 
 ## Known limits
 
-- No HEVC-coded HEIC sample in the corpus: no licence-clean sample is available and the WASM
-  build has no HEVC encoder to make one. The decoder is wired and unit-tested for loading and
-  error handling; real iPhone photos need a manual check (open question in STATUS).
+- The only HEVC-coded HEIC sample is a small picture made in Windows (`fixtures/photos`). Real
+  iPhone photos need a manual check (open question in STATUS).
 - Compress leaves CMYK, Indexed, 16-bit, JBIG2 and JPX images untouched (ADR 0003).
 - The 50 MB scanned-PDF timing target (< 20 s) is not yet measured automatically.

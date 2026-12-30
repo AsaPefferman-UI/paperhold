@@ -1,5 +1,5 @@
 import { degrees, PDFDocument, type PDFImage, type PDFRef } from 'pdf-lib';
-import { PdfToolsError } from '../errors.ts';
+import { PartMissingError, PdfToolsError } from '../errors.ts';
 import { attachIccProfile, embeddedIccProfile } from '../icc.ts';
 import {
   cleanPng,
@@ -41,7 +41,7 @@ export async function imagesToPdf(args: ImagesToPdfArgs, ctx: OpContext): Promis
     let format = sniffImage(bytes);
     let turn: 0 | 90 | 180 | 270 = 0;
     // Read before decoding: the HEIC decoder returns raw pixels and drops the profile.
-    const profile = embeddedIccProfile(bytes, format);
+    let profile = embeddedIccProfile(bytes, format);
     if (format === 'jpeg') turn = orientationDegrees(jpegOrientation(bytes));
     if (format !== 'jpeg' && format !== 'png') {
       if (format === 'unknown') {
@@ -62,9 +62,10 @@ export async function imagesToPdf(args: ImagesToPdfArgs, ctx: OpContext): Promis
         const decoded = await ctx.services.decodeImage(bytes, file.mime);
         bytes = decoded.bytes;
         format = decoded.format;
+        if (decoded.converted) profile = undefined;
       } catch (err) {
         // Naming the file would blame it, and the page would say to take it out.
-        if (err instanceof PdfToolsError && err.code === 'internal') throw err;
+        if (err instanceof PartMissingError) throw err;
         if (err instanceof PdfToolsError)
           throw new PdfToolsError(err.code, `${file.name}: ${err.message}`);
         throw new PdfToolsError(

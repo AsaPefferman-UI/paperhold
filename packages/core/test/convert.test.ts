@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { pictureTurn } from '../src/bmff.ts';
 import { createCanvas } from '@napi-rs/canvas';
 import { unzipSync, zlibSync } from 'fflate';
 import {
@@ -24,6 +26,22 @@ const img = (name: string, mime = '') => ({ name, bytes: fixtureBuffer(name), mi
 const file = (name: string) => ({ name, bytes: fixtureBuffer(name) });
 
 describe('image helpers', () => {
+  it('reads how an AVIF is to be turned', () => {
+    const avif = new Uint8Array(
+      readFileSync(new URL('../fixtures/photos/p3-turned.avif', import.meta.url)),
+    );
+    expect(pictureTurn(avif)).toEqual({ quarters: 3 });
+    const irot = Buffer.from(avif).indexOf('irot');
+    avif[irot + 4] = 1;
+    expect(pictureTurn(avif)).toEqual({ quarters: 1 });
+    avif.set(new TextEncoder().encode('imir'), irot);
+    expect(pictureTurn(avif)).toEqual({ quarters: 0, mirror: 'left-right' });
+    avif[irot + 4] = 0;
+    expect(pictureTurn(avif)).toEqual({ quarters: 0, mirror: 'top-bottom' });
+    for (let n = 0; n < avif.length; n += 5) pictureTurn(avif.subarray(0, n));
+    expect(pictureTurn(readFixture('photo.jpg'))).toEqual({ quarters: 0 });
+  });
+
   it('sniffs formats by magic bytes', () => {
     expect(sniffImage(readFixture('photo.jpg'))).toBe('jpeg');
     expect(sniffImage(readFixture('graphic.png'))).toBe('png');

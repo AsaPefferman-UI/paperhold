@@ -355,15 +355,18 @@ describe('imagesToPdf colour management', () => {
     expect(near(await centrePixel(pdf), EXPECTED_SRGB, 4)).toBe(true);
   });
 
-  it('leaves an AVIF profile out: the browser has already applied it', async () => {
+  it('leaves an AVIF profile out only when the browser has applied it', async () => {
     const avif = makeHeif(colrProf(P3_PROFILE), false, 'avif');
-    expect(embeddedIccProfile(avif, 'avif')).toBeUndefined();
-    const services: Services = {
-      ...nodeServices,
-      decodeImage: async () => ({ bytes: await swatchJpeg(), format: 'jpeg' }),
-    };
-    const pdf = await imagesToPdf([{ name: 'a.avif', bytes: avif }], { ...ctx, services });
-    expect(await imageColourSpaces(pdf)).toEqual(['DeviceRGB']);
+    for (const converted of [true, false]) {
+      const services: Services = {
+        ...nodeServices,
+        decodeImage: async () => ({ bytes: await swatchJpeg(), format: 'jpeg', converted }),
+      };
+      const pdf = await imagesToPdf([{ name: 'a.avif', bytes: avif }], { ...ctx, services });
+      expect(await imageColourSpaces(pdf)).toMatchObject([
+        converted ? 'DeviceRGB' : { icc: P3_PROFILE, n: 3 },
+      ]);
+    }
   });
 
   it('embeds a PNG profile, and leaves sRGB and mismatched profiles alone', async () => {

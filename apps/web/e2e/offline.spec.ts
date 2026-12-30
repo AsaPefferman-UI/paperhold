@@ -291,7 +291,7 @@ test('a photo decoder that is gone after an update is not blamed on the photo', 
     await convert.click();
     const alert = page.getByRole('alert');
     await expect(alert).toContainText('The part of this app that reads HEIC photos');
-    await expect(alert).toContainText('Reload for update');
+    await expect(alert).toContainText('Reload this page');
     await expect(alert).not.toContainText(/damaged|Remove it|four-colours/);
 
     // It is asked for again, not remembered as missing.

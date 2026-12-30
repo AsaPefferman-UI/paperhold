@@ -137,7 +137,8 @@ Still missed, and what it would take:
   deployment settings that live in GitHub/Cloudflare (`docs/security-review.md`). Its prose
   reports were not written (permission refusal in the sub-agent); the structured records are in
   `~/security-audit-skill/pdf-tools/run-1/`.
-- HEIC (HEVC) has no automated test with a real photo (no licence-clean sample).
+- HEIC (HEVC) is tested with a small picture made in Windows (`fixtures/photos`), not with a real
+  camera photo (no licence-clean sample).
 - Firefox axe workaround (Dec 2026): Firefox before 163 crashes the page process when an ARIA
   element reflection property (`ariaLabelledByElements` and six others) is read on one element from
   two JS worlds ([Mozilla bug 2090055](https://bugzilla.mozilla.org/show_bug.cgi?id=2090055)).

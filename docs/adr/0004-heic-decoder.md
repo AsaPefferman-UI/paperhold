@@ -55,11 +55,16 @@ This record used to say that libheif-js also decodes AVIF, with dav1d. It doesn'
 no AV1 decoder, so every AVIF file ended in an error. AVIF now goes to the browser's own decoder
 (`createImageBitmap`), as WebP, GIF and BMP do. Current Chrome, Edge, Firefox and Safari have one.
 
-- The browser turns the picture upright and converts it to sRGB, so its colour profile is not
-  attached: applying it twice would give wrong colours.
+- Browsers don't agree on what `createImageBitmap` does with an AVIF. Chromium turns it upright
+  (`irot`, `imir`) and converts it from its ICC profile to sRGB. Firefox leaves the profile out,
+  and Playwright's WebKit on Linux the turn. So the worker first decodes a tiny sample
+  (`worker/avif.ts`) to see what this browser does, then does the rest: it turns the picture in
+  the canvas, and core attaches the profile as for HEIC. Never both, which would be wrong twice.
 - The picture is stored as a JPEG on white, as HEIC photos are. As a PNG, a 12-megapixel photo of
   1.3 MB grew to 15 MB.
-- The size the file claims is checked before decoding, and the real size after.
+- The size the file claims is checked before decoding. A file can lie: Chromium decodes the real
+  picture and reports the claimed size. There the browser's own limits apply, and the worker's
+  timeout.
 - A browser without AV1 gives an error that says so. Chosen over shipping a second decoder, which
   would add another parser and download for browsers that are already rare.
 - The HEVC path has an automated test after all: `fixtures/photos/four-colours.heic` was made with

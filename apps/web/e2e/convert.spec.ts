@@ -115,7 +115,7 @@ test('images to PDF: an AVIF photo, upright and in its own colours', async ({
   if (browserName !== 'webkit') expect(reads).toBe(true);
   if (!reads) {
     await expect(page.getByRole('alert')).toContainText(
-      'p3-turned.avif: This AVIF image is damaged, or this browser cannot read AVIF images.',
+      'p3-turned.avif: This browser cannot read AVIF images.',
     );
     return;
   }
@@ -128,7 +128,7 @@ test('images to PDF: an AVIF photo, upright and in its own colours', async ({
     [236, 236, 236],
     [0, 185, 23],
   ];
-  // Close enough to tell the profile was applied once: without it, red's green is 40; twice, off again.
+  // Close enough to tell the profile was applied exactly once.
   expectColours(await quarters(page, pdf), colours, 12);
 });
 

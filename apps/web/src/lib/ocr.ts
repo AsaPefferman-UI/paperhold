@@ -9,6 +9,7 @@ import {
 } from '@pdf-tools/core';
 import type { OcrRequest, OcrResponse } from '../worker/ocr.worker.ts';
 import { pool } from '../worker/pool.ts';
+import type { pageRenderer } from './thumbnails.ts';
 
 /** 200 DPI is enough for body text and keeps phones within memory. */
 const OCR_DPI = 200;
@@ -59,10 +60,11 @@ export async function makeSearchable(
   const wait = (key: number | 'ready') =>
     Promise.race([failed, new Promise<OcrResponse>((resolve) => waiters.set(key, resolve))]);
 
-  const { pageRenderer } = await import('./thumbnails.ts');
-  const bytes = await file.arrayBuffer();
-  const renderer = await pageRenderer(bytes);
+  let renderer: Awaited<ReturnType<typeof pageRenderer>> | undefined;
   try {
+    const { pageRenderer } = await import('./thumbnails.ts');
+    const bytes = await file.arrayBuffer();
+    renderer = await pageRenderer(bytes, signal);
     if (renderer.pageCount > DEFAULT_LIMITS.maxPages) throw new PdfToolsError('too_many_pages');
     send({ type: 'init', languages });
     await wait('ready');
@@ -104,7 +106,7 @@ export async function makeSearchable(
   } finally {
     signal.removeEventListener('abort', abort);
     worker.terminate();
-    await renderer.destroy();
+    await renderer?.destroy();
   }
 }
 

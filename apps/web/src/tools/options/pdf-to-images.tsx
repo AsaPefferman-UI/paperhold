@@ -49,7 +49,7 @@ export function useImageOptions(tool: ToolMeta) {
     onProgress: (f: number) => void,
   ): Promise<OpOutput> => {
     const { pageRenderer } = await import('../../lib/thumbnails.ts');
-    const renderer = await pageRenderer(bytes);
+    const renderer = await pageRenderer(bytes, signal);
     try {
       return await pdfToImages({ name, type, dpi, pages }, renderer, {
         progress: onProgress,

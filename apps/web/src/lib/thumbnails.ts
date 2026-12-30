@@ -257,12 +257,32 @@ export async function annotationBoxes(
   });
 }
 
-/** A full-resolution page renderer for PDF to images (runs pdf.js on this page). */
+/**
+ * A full-resolution page renderer for OCR and PDF to images (runs pdf.js on this page). Once
+ * `signal` stops it, nothing here is waited for any more: drawing can stand still, since pdf.js
+ * draws from animation frames and those don't always come. `destroy` still cancels it.
+ */
 export async function pageRenderer(
   bytes: ArrayBuffer,
+  signal: AbortSignal,
 ): Promise<PageRenderer & { destroy: () => Promise<void> }> {
-  const { doc, destroy } = await openDocument(bytes);
-  return {
+  const stopped = new Promise<never>((_, reject) => {
+    const stop = () => reject(new PdfToolsError('cancelled'));
+    if (signal.aborted) stop();
+    else signal.addEventListener('abort', stop, { once: true });
+  });
+  stopped.catch(() => {}); // not every stop is waited for
+  const orStop = <T>(work: Promise<T>) => Promise.race([work, stopped]);
+
+  const opening = openDocument(bytes);
+  const { doc, destroy } = await orStop(opening).catch((err: unknown) => {
+    opening.then(
+      (late) => late.destroy(),
+      () => {},
+    );
+    throw err;
+  });
+  const renderer: PageRenderer = {
     pageCount: doc.numPages,
     async pageSize(index) {
       const v = (await doc.getPage(index + 1)).getViewport({ scale: 1 });
@@ -288,6 +308,11 @@ export async function pageRenderer(
         throw new PdfToolsError('too_large', 'A page was too large to turn into an image.');
       return new Uint8Array(await blob.arrayBuffer());
     },
-    destroy,
+  };
+  return {
+    pageCount: renderer.pageCount,
+    pageSize: (...args) => orStop(renderer.pageSize(...args)),
+    render: (...args) => orStop(renderer.render(...args)),
+    destroy: () => orStop(destroy()),
   };
 }

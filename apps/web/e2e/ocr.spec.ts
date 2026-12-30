@@ -70,3 +70,30 @@ test('OCR can be cancelled', async ({ page }) => {
   await expect(page.getByRole('button', { name: 'Make searchable' })).toBeEnabled();
   await expect(page.getByText(DONE)).toHaveCount(0);
 });
+
+// pdf.js draws from animation frames, and those can stop coming, as in a tab that isn't shown.
+for (const [name, path, start] of [
+  ['OCR', '/ocr', 'Make searchable'],
+  ['PDF to images', '/pdf-to-images', 'Convert to images'],
+] as const) {
+  test(`${name}: Cancel works while a page is being drawn`, async ({ page }) => {
+    await page.goto(path);
+    await page.getByLabel('Choose a PDF or drop it here').setInputFiles(fixture('scanned.pdf'));
+    await page.evaluate(() => {
+      const w = window as unknown as { drawing?: boolean };
+      window.requestAnimationFrame = () => {
+        w.drawing = true;
+        return 1;
+      };
+    });
+    await page.getByRole('button', { name: start }).click();
+    await expect
+      .poll(() => page.evaluate(() => (window as unknown as { drawing?: boolean }).drawing), {
+        timeout: 60_000,
+      })
+      .toBe(true);
+    await page.getByRole('button', { name: 'Cancel' }).click();
+    await expect(page.getByRole('button', { name: start })).toBeEnabled();
+    await expect(page.getByRole('alert')).toHaveCount(0);
+  });
+}
